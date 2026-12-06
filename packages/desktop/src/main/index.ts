@@ -1062,7 +1062,11 @@ ipcMain.handle('antumi:desktop-pet-action', (event, action: unknown) => {
 // a stand-in for GitHub's API (to try an update by hand). On macOS the app replaces its own bundle;
 // elsewhere the user downloads the installer.
 const updateApi = process.env.ANTUMI_UPDATE_API
-const updater = app.isPackaged || updateApi ? new AppUpdater({
+// This build targets macOS 12: official releases use Electron 44+ and cannot run on Monterey.
+const macOSMajor = process.platform === 'darwin'
+  ? Number((process as NodeJS.Process & { getSystemVersion?: () => string }).getSystemVersion?.()?.split('.')[0] ?? 0)
+  : 0
+const updater = (app.isPackaged || updateApi) && !(process.platform === 'darwin' && macOSMajor > 0 && macOSMajor < 13) ? new AppUpdater({
   current: app.getVersion(),
   platform: process.platform,
   arch: process.arch,

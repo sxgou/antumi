@@ -12,7 +12,9 @@ import { assertLinuxBindingCompatible } from './linux-binding-compatibility.mjs'
 const desktop = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
 const out = path.join(desktop, 'out', 'backend')
-await import('../../../scripts/build-plugins.mjs')
+if (!existsSync(path.join(repo, 'packages/dsh-runtime/dist/runtime.tgz'))) {
+  await import('../../../scripts/build-plugins.mjs')
+}
 
 rmSync(out, { recursive: true, force: true })
 mkdirSync(out, { recursive: true })

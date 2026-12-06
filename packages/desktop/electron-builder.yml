@@ -31,6 +31,7 @@ npmRebuild: false
 afterPack: scripts/mac-adhoc-sign.mjs
 mac:
   category: public.app-category.developer-tools
+  minimumSystemVersion: "12.0"
   extendInfo:
     NSMicrophoneUsageDescription: Antumi uses the microphone for built-in voice input in chat composers.
   # From docs/branding/antumi-icon-neural.png, laid on macOS's icon grid: an 824px rounded square on a
