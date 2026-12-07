@@ -13,13 +13,13 @@ import { latestProjects } from '../task-board'
 import { ChatPicker } from './ChatPicker'
 import { FolderIcon } from './icons'
 import { parentDir, projectName, projectNames } from './ProjectPicker'
-import { executorOptions } from './TaskExecutorPicker'
+import { executorOptions, executorValue, pickedExecutor, useTaskProfiles } from './TaskExecutorPicker'
 
 // What is being written, kept while the board is away so a half-written title is still there.
 // Projects and agent are null until the first open, which takes them from the latest task; after
 // that they stay as picked, since a batch of tasks usually shares them.
-type QuickAdd = { open: boolean; title: string; repos: readonly string[] | null; agent: AgentKind | null | undefined; squadId: string | null }
-const useQuickAdd = create<QuickAdd>(() => ({ open: false, title: '', repos: null, agent: undefined, squadId: null }))
+type QuickAdd = { open: boolean; title: string; repos: readonly string[] | null; agent: AgentKind | null | undefined; squadId: string | null; profileId: string | null }
+const useQuickAdd = create<QuickAdd>(() => ({ open: false, title: '', repos: null, agent: undefined, squadId: null, profileId: null }))
 
 export function openQuickAdd(): void {
   const { tasks, conversations } = useCore.getState()
@@ -36,7 +36,7 @@ export function TaskQuickAdd({ onCreated }: { onCreated: (id: string) => void })
   const quickAddKey = useShortcutLabel('quick-add-task')
   const submitKey = useShortcutLabel('quick-add-submit')
   const expandKey = useShortcutLabel('quick-add-expand')
-  const { open, title, repos, agent, squadId } = useQuickAdd()
+  const { open, title, repos, agent, squadId, profileId } = useQuickAdd()
   const providersSupported = useCore((state) => state.rpc?.features.includes('provider-selection-v2') ?? false)
   const defaults = usePreferences((state) => state.defaultProviders)
   const providerId = agent ? defaults[agent] ?? null : null
@@ -74,11 +74,11 @@ export function TaskQuickAdd({ onCreated }: { onCreated: (id: string) => void })
     )
   }
 
-  const draft = { title: title.trim(), repos: repos ?? [], agent: agent ?? null, squadId }
+  const draft = { title: title.trim(), repos: repos ?? [], agent: agent ?? null, squadId, profileId }
   const createTask = async () => {
     if (!draft.title || busy || !connected) return
     setBusy(true)
-    const task = await perform((rpc) => rpc.call('tasks.create', { title: draft.title, repos: [...draft.repos], agent: draft.agent, ...(draft.squadId ? { squadId: draft.squadId } : providersSupported ? { launch: { modelProvider: providerId } } : {}) }))
+    const task = await perform((rpc) => rpc.call('tasks.create', { title: draft.title, repos: [...draft.repos], agent: draft.agent, ...(draft.squadId ? { squadId: draft.squadId } : draft.profileId ? { profileId: draft.profileId } : providersSupported ? { launch: { modelProvider: providerId } } : {}) }))
     setBusy(false)
     if (!task) return
     useQuickAdd.setState({ title: '' })
@@ -114,8 +114,8 @@ export function TaskQuickAdd({ onCreated }: { onCreated: (id: string) => void })
       />
       <div className="task-quick-add-picks">
         <ProjectPick repos={draft.repos} />
-        <ExecutorPick agent={draft.agent} squadId={squadId} />
-        {providersSupported && agent && !squadId && <ProviderPicker agent={agent} value={providerId} onChange={() => {}} placement="below" />}
+        <ExecutorPick agent={draft.agent} squadId={squadId} profileId={profileId} />
+        {providersSupported && agent && !squadId && !profileId && <ProviderPicker agent={agent} value={providerId} onChange={() => {}} placement="below" />}
       </div>
       <div className="task-quick-add-hint">
         {submitKey && <span>{tr('TaskQuickAdd.create', { value1: <kbd>{submitKey}</kbd> })}</span>}
@@ -159,20 +159,24 @@ function ProjectPick({ repos }: { repos: readonly string[] }) {
   )
 }
 
-function ExecutorPick({ agent, squadId }: { agent: AgentKind | null; squadId: string | null }) {
+function ExecutorPick({ agent, squadId, profileId }: { agent: AgentKind | null; squadId: string | null; profileId: string | null }) {
   const installed = useInstalledAgents()
   const squads = useCore((s) => s.squads)
+  const profiles = useTaskProfiles()
   const choices = agent && !installed.includes(agent) ? [...installed, agent] : installed
   return (
     <ChatPicker
       label={t('NewTaskDialog.assignee')}
-      value={squadId ? `squad:${squadId}` : agent ?? ''}
+      value={executorValue({ agent, squadId, profileId })}
       placeholder={squadId ? t('NewTaskDialog.developmentSquad') : t('AgentPicker.chooseAgent')}
       placement="below"
-      options={executorOptions(choices, squads, squadId)}
+      options={executorOptions(choices, squads, squadId, null, profiles, profileId)}
       onChange={(value) => {
-        if (value.startsWith('squad:')) useQuickAdd.setState({ squadId: value.slice(6) })
-        else useQuickAdd.setState({ squadId: null, agent: choices.find((each) => each === value) ?? null })
+        const picked = pickedExecutor(value)
+        if (picked.kind === 'squad') useQuickAdd.setState({ squadId: picked.id, profileId: null })
+        // A saved agent's external agent is its own, and the task's with it.
+        else if (picked.kind === 'profile') useQuickAdd.setState({ squadId: null, profileId: picked.id, agent: profiles.find((each) => each.id === picked.id)?.agent ?? agent })
+        else useQuickAdd.setState({ squadId: null, profileId: null, agent: choices.find((each) => each === picked.agent) ?? null })
       }}
     />
   )

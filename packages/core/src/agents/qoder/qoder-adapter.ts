@@ -1,11 +1,26 @@
 import path from 'node:path'
 import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
-import type { AgentAdapter } from '../agent-adapter'
+import { launchDir, privateDir, writePrivateFile } from '../../stage-launch'
+import type { AgentAdapter, AgentLaunch, AgentStage } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { createQoderAccounts } from './qoder-account'
 import { detectQoderCli, qoderCatalog, qoderDefaultHome, qoderInstallation, qoderSignedIn, requireQoderCli } from './qoder-cli'
 import { createQoderDialect } from './qoder-dialect'
 import { QODER_VARIANTS, type QoderVariant } from './qoder-variant'
+
+// Its auto memory off (AgentLaunch.nativeMemory). Over ACP it runs as interactive, where its memory
+// follows these two settings, else a remote switch; --settings takes a file and outranks the
+// user's own (1.1.106). The file lives in the stage's private folder, gone with the process.
+const NO_AUTO_MEMORY = JSON.stringify({ autoMemoryEnabled: false, autoMemoryUserScopeEnabled: false })
+
+export async function qoderMemoryArgs(stage: AgentStage, launch: Pick<AgentLaunch, 'nativeMemory'>): Promise<string[]> {
+  if (launch.nativeMemory !== 'off') return []
+  const dir = launchDir(stage)
+  await privateDir(dir)
+  const file = path.join(dir, 'qoder-settings.json')
+  await writePrivateFile(file, NO_AUTO_MEMORY)
+  return ['--settings', file]
+}
 
 export function createQoderAdapter(variant: QoderVariant): AgentAdapter {
   const dialect = createQoderDialect(variant)
@@ -13,6 +28,14 @@ export function createQoderAdapter(variant: QoderVariant): AgentAdapter {
   return {
     kind: variant.kind,
     globalSkillDirs: (env) => [path.join(qoderDefaultHome(variant, env), 'skills')],
+    nativeRuleFiles: (env) => {
+      const home = qoderDefaultHome(variant, env)
+      return [
+        { path: path.join(home, 'AGENTS.md'), kind: 'AGENTS.md' },
+        { path: path.join(home, 'QODER.md'), kind: 'QODER.md' },
+        { path: path.join(home, 'rules'), kind: 'rules' }
+      ]
+    },
     maintenance: {
       packageName: variant.packageName,
       native: {
@@ -48,7 +71,7 @@ export function createQoderAdapter(variant: QoderVariant): AgentAdapter {
     installWithoutApplication: true,
     launch: {
       mcp: (server) => server,
-      prepare: async () => ({ command: await requireQoderCli(variant) }),
+      prepare: async (stage, _mcp, launch) => ({ command: await requireQoderCli(variant), args: await qoderMemoryArgs(stage, launch) }),
       ready: async () => {}
     },
     turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },

@@ -31,6 +31,17 @@ export function useChannelTaskCardsSupported(): boolean {
   return useCore((state) => state.rpc?.features.includes('channel-task-cards') ?? false)
 }
 
+// Whether a connection's conversations can be open (ChannelFields.open), the user's choice for each
+// connection. A core from before it read the choice off the agent (permissions.channels), which this
+// no longer offers: there every connection shows as locked down and can only stay as it is.
+export function useChannelOpenSupported(): boolean {
+  return useCore((state) => state.rpc?.features.includes('channel-connection-open') ?? false)
+}
+
+export function useChannelTaskProfileSupported(): boolean {
+  return useCore((state) => state.rpc?.features.includes('channel-task-profile') ?? false)
+}
+
 // Why a task from a chat platform was sent back on its card, kept current by core's word.
 export function useChannelTaskFeedback(taskId: string, fromChat: boolean): ChannelTaskFeedback[] {
   const rpc = useCore((state) => state.rpc)

@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { ProjectStarSettings } from './ProjectStarSettings'
 import { SettingsRow } from './SettingsControls'
 import { CheckIcon, CopyIcon } from './icons'
+import { SponsorDialog } from './SponsorDialog'
 import wechatContact from '../assets/wechat-contact.jpg'
 import { SupportActions, useSupportIssueUrl } from './ContactAuthor'
 
@@ -12,6 +13,7 @@ export function SupportSettings() {
   const [result, setResult] = useState<'idle' | 'success' | 'error'>('idle')
   const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const [copying, setCopying] = useState(false)
+  const [sponsorOpen, setSponsorOpen] = useState(false)
 
   useEffect(() => {
     if (copiedAt === null) return
@@ -48,6 +50,10 @@ export function SupportSettings() {
         {t(copiedAt !== null ? 'BranchStatus.copied' : 'SupportSettings.copyShare')}
       </button>
     )} />
+    <SettingsRow label={t('SupportSettings.sponsor')} description={t('SupportSettings.sponsorDescription')} control={() => (
+      <button type="button" className="button" onClick={() => setSponsorOpen(true)}>{t('SupportSettings.openSponsor')}</button>
+    )} />
+    {sponsorOpen && <SponsorDialog onClose={() => setSponsorOpen(false)} />}
     <SettingsRow label={t('SettingsPage.projectWebsite')} control={() => (
       <a className="settings-project-link" href={PROJECT_GITHUB_URL} target="_blank" rel="noreferrer">{PROJECT_GITHUB_URL}</a>
     )} />

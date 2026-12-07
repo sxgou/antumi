@@ -180,8 +180,10 @@ const Preferences = z.object({
   gitFoldedGroups: z.record(z.string(), z.array(z.string())).catch({}),
   gitPushRejectedUpdate: z.enum(['ask', 'merge', 'rebase']).catch('ask'),
   conversationGroup: z.enum(CONVERSATION_GROUPS).catch('project'),
-  // Saved agents kept immediately below the sidebar's Agents entry, in the order pinned.
+  // Saved agents kept atop the conversation list, in its 智能体 section, in the order pinned.
   pinnedAgentIds: z.array(z.string().uuid()).catch([]),
+  // Pinned agents whose conversations are folded under their row there; the rest show theirs.
+  foldedPinnedAgents: z.array(z.string()).catch([]),
   // Conversation groups folded in the sidebar, by grouping and group ("project:group:antumi").
   foldedConversationGroups: z.array(z.string()).catch([]),
   // Families in the list (a row with what was delegated, forked or drafted from it) opened by the

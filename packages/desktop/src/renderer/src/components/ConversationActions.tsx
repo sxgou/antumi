@@ -1,7 +1,7 @@
 import { editAgentProfile, openAgentProfile } from './AgentProfiles'
 import { t } from '../i18n'
 import { agentDescriptor, canReuseConversation, ChatPermissionMode, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type Conversation } from '@antumi/protocol'
-import { openBeside, openConversationDraft, perform, reusableAgentAccount, reusableAgentProfile, selectConversation, selectTask, showView, useConversationArchiveSupported, useConversationPinSupported, useCore } from '../core-store'
+import { openBeside, openConversationDraft, perform, readsByInstruction, reusableAgentAccount, reusableAgentProfile, selectConversation, selectTask, showView, useConversationArchiveSupported, useConversationPinSupported, useCore } from '../core-store'
 import { proposeHandoff } from '../chat-handoff'
 import { agentLabel } from '../labels'
 import { offerDraft } from '../chat-drafts'
@@ -104,7 +104,9 @@ export async function sendToNewConversation(conversation: Conversation, text: st
   if (!modelProvider && !await confirmQuota(agent)) return false
   const options = useCore.getState().rpc?.features.includes('chat-options') ?? false
   const mode = ChatPermissionMode.safeParse(configuration.permissionMode)
-  const permissionMode = profile?.capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : mode.success ? mode.data : undefined
+  // An older core fences one that only reads in its agent's read-only mode; a newer one tells it.
+  const fenced = profile?.capability === 'readOnly' && !readsByInstruction(state.rpc?.features)
+  const permissionMode = fenced ? agentDescriptor(agent).readOnlyMode : mode.success ? mode.data : undefined
   const deferred = deferredStartSupported()
   const created = await perform((rpc) => rpc.call('conversations.create', {
     agent,

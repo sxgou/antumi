@@ -6,6 +6,9 @@ const BindingRow = z.object({
   credential: z.string(), version: z.string(), conversation: z.string().nullable(),
   enabled: z.number().transform(Boolean), since: z.number(), cursor: z.string(), reauth: z.number().transform(Boolean),
   allowed: z.string().transform((value) => z.array(z.string().uuid()).parse(JSON.parse(value))),
+  // Saved agents by profile id, and the one whose home conversation is.
+  agents: z.string().transform((value) => z.array(z.string().uuid()).parse(JSON.parse(value))),
+  agent: z.string().nullable(),
   notifications: z.string().transform((value) => WechatRemoteNotifications.parse(JSON.parse(value)))
 })
 export type WechatBinding = z.infer<typeof BindingRow>
@@ -30,13 +33,20 @@ export class WechatRemoteStore {
   replace(binding: WechatBinding | null): void {
     this.transaction(() => {
       this.db.exec('DELETE FROM wechat_remote_binding; DELETE FROM wechat_remote_inbox; DELETE FROM wechat_remote_outbox')
-      if (binding) this.db.prepare('INSERT INTO wechat_remote_binding (singleton, credential, version, conversation, enabled, since, cursor, reauth, allowed, notifications) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-        binding.credential, binding.version, binding.conversation, Number(binding.enabled), binding.since, binding.cursor, Number(binding.reauth), JSON.stringify(binding.allowed), JSON.stringify(binding.notifications))
+      if (binding) this.db.prepare('INSERT INTO wechat_remote_binding (singleton, credential, version, conversation, enabled, since, cursor, reauth, allowed, notifications, agents, agent) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        binding.credential, binding.version, binding.conversation, Number(binding.enabled), binding.since, binding.cursor, Number(binding.reauth), JSON.stringify(binding.allowed), JSON.stringify(binding.notifications),
+        JSON.stringify(binding.agents), binding.agent)
     })
   }
 
-  setAllowed(version: string, allowed: readonly string[]): void {
-    this.db.prepare('UPDATE wechat_remote_binding SET allowed = ? WHERE version = ?').run(JSON.stringify(allowed), version)
+  setAllowed(version: string, allowed: readonly string[], agents: readonly string[]): void {
+    this.db.prepare('UPDATE wechat_remote_binding SET allowed = ?, agents = ? WHERE version = ?').run(JSON.stringify(allowed), JSON.stringify(agents), version)
+  }
+
+  // Moves the binding to the agent's new home conversation and keeps what WeChat sent meanwhile,
+  // which then goes there: unlike replace, the binding stays the same one.
+  retarget(version: string, conversation: string): void {
+    this.db.prepare('UPDATE wechat_remote_binding SET conversation = ? WHERE version = ?').run(conversation, version)
   }
 
   setNotification(version: string, notifications: WechatRemoteNotifications, kind: WechatRemoteNotification): void {

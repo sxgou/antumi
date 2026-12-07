@@ -6,7 +6,8 @@ import { CHANNEL_TOOLS } from './channel-tools'
 import { askOwnsProcess, processGate } from './mcp-process-gate'
 
 // Antumi's MCP server as an agent locked down for a chat platform's asker is given it: the tools
-// of the registry and nothing else. Every call is run by core, over a connection that says at its
+// of the registry and nothing else; an open one has it beside Antumi's full server, listing only
+// the platform's tools and task collection. Every call is run by core, over a connection that says at its
 // first word what it is for and is from then on held to that one conversation's tools: a fault
 // here cannot reach anything else of core (docs/CHANNELS.md).
 

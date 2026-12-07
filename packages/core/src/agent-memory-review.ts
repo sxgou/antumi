@@ -18,7 +18,7 @@ const MAX_CONTEXT_CHARS = 1_500
 const SAID = /[\p{L}\p{N}].*[\p{L}\p{N}].*[\p{L}\p{N}]/su
 
 export type ReviewDeps = {
-  memories: Pick<AgentMemoryService, 'profileOf' | 'reviewBasis' | 'proposed'>
+  memories: Pick<AgentMemoryService, 'profileOf' | 'readsOnly' | 'reviewBasis' | 'proposed'>
   chats: { get(id: string): Conversation; messages(id: string): ConversationMessage[] }
   calls(conversationId: string): AgentCall[]
   // The small model's answer, asked as the conversation's own small jobs are.
@@ -67,7 +67,7 @@ export class AgentMemoryReviews {
     let conversation: Conversation
     try { conversation = this.deps.chats.get(conversationId) } catch { return }
     const targets: Omit<Batch, 'said'>[] = []
-    const own = this.deps.memories.profileOf(conversation)
+    const own = this.deps.memories.readsOnly(conversation) ? null : this.deps.memories.profileOf(conversation)
     if (own) targets.push({ profileId: own, place: conversationId, source: { conversationId, ...(conversation.agentCallId ? { callId: conversation.agentCallId } : {}) }, call: false, context: this.lastReply(conversationId) })
     for (const call of this.ended(conversationId)) {
       this.heard.set(call.id, (this.heard.get(call.id) ?? 0) + 1)

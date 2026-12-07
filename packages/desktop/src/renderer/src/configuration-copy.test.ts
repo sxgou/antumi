@@ -38,6 +38,10 @@ it.each([
   expect(profile.callableProfiles).toEqual([id(2)])
 })
 
+it('leaves a copy the face its own id gives, not the one rerolled for the source', () => {
+  expect(agentProfileCopySeed({ ...source, avatar: { mascot: 'frog', color: 'mint' } }, [source])).not.toHaveProperty('avatar')
+})
+
 it('counts active and archived names case-insensitively and keeps the full localized suffix', () => {
   setLocale('en')
   const existing = [

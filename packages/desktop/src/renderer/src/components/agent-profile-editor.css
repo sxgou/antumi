@@ -7,10 +7,14 @@
 .profile-editor-avatar { display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: var(--radius-lg); background: var(--fill); }
 .profile-editor-avatar > svg { width: 24px; height: 24px; }
 .profile-editor-avatar .agent-avatar { width: 100%; height: 100%; }
+/* A mascot is frameless: no tile behind it. */
+.profile-editor-avatar:has(> .agent-avatar) { background: none; }
+.profile-editor-face { display: flex; flex-direction: column; align-items: center; gap: 4px; flex-shrink: 0; }
+.profile-editor-reroll { margin: 0; font-size: 12px; line-height: 1.2; }
+.profile-editor-reroll:disabled { color: var(--text-muted); text-decoration: none; cursor: default; }
 .profile-editor-summary > div { min-width: 0; }
 .profile-editor-summary h3 { margin: 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
 .profile-editor-summary p { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
-.profile-editor-draft { margin-left: auto; flex-shrink: 0; color: var(--text-muted); font-size: 12px; }
 .profile-editor-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); flex: 1; min-height: 0; }
 .profile-editor-nav { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 24px 16px 24px 0; border-right: 1px solid var(--border); overflow-y: auto; }
 .profile-editor-nav > button { display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-muted); font: inherit; text-align: left; cursor: pointer; }
@@ -19,7 +23,9 @@
 .profile-editor-nav > button > svg { width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0; }
 .profile-editor-nav strong { display: block; font-size: 14px; font-weight: 600; }
 .profile-editor-nav small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; }
-.profile-editor-content { min-width: 0; overflow-y: auto; padding: 24px 24px 32px; scrollbar-gutter: stable; }
+/* A hidden tip still takes room: one by the right edge would otherwise make the column scroll sideways.
+   InfoTip turns a tip that would not fit towards the room there is when it opens. */
+.profile-editor-content { min-width: 0; overflow-x: clip; overflow-y: auto; padding: 24px 24px 32px; scrollbar-gutter: stable; }
 .profile-editor-fields, .profile-editor-fields > fieldset, .profile-editor-basics { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 .profile-editor-fields > fieldset { border: 0; padding: 0; margin: 0; }
 .profile-editor [hidden] { display: none !important; }
@@ -53,15 +59,23 @@
 .profile-editor-resource > summary > span { float: right; color: var(--text-muted); font-size: 12px; font-weight: 400; }
 .profile-editor-resource-body { padding: 0 0 20px; font-size: 12px; }
 .profile-editor-resource-body .agent-profile-check { padding: 4px 0; }
+.agent-permissions-preset, .agent-home-actions { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.agent-permissions-preset > p, .agent-home-actions > p { margin: 0 auto 0 0; font-size: 12px; line-height: 1.6; }
+.agent-permissions-preset .button, .agent-home-actions .button { flex-shrink: 0; }
+.agent-home-actions { margin: 16px 0 0; }
 .profile-editor-note { padding: 12px 16px; background: var(--fill); border-radius: var(--radius); color: var(--text-muted); font-size: 12px; line-height: 1.7; margin: 16px 0; }
 .profile-editor-empty { padding: 32px 16px; text-align: center; }
 .profile-editor-empty h4 { margin: 0 0 8px; font-size: 14px; }
 .profile-editor-empty p { color: var(--text-muted); font-size: 12px; line-height: 1.7; }
 .profile-editor-connection > .agent-channels { padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
-.profile-editor-platforms .agent-card-head { flex-wrap: wrap; }
-.profile-editor-platforms .agent-card-head > .agent-card-icon { display: none; }
-.profile-editor-platforms .agent-card-head > div { flex-basis: 100%; }
-.profile-editor-platforms .agent-card-head > div > h3 { display: none; }
+.agent-routines-empty { display: flex; align-items: center; gap: 12px; }
+.agent-routines-empty > p { margin: 0 auto 0 0; font-size: 12px; line-height: 1.6; }
+.agent-routines-empty > .button { flex-shrink: 0; }
+/* The platforms section, outside the form because the connections keep their own forms. */
+.profile-editor-connections { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.profile-editor-connections .agent-card-head > .agent-card-icon { display: none; }
+.profile-editor-connections .agent-card-head h3 { font-size: 16px; font-weight: 650; }
+.profile-editor-connections .agent-card-head p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .profile-editor-save { display: flex; align-items: center; gap: 12px; flex-shrink: 0; padding: 16px 0; border-top: 1px solid var(--border-2); background: var(--bg); }
 .profile-editor-save > div { margin-right: auto; min-width: 0; }
 .profile-editor-save strong { display: block; font-size: 12px; font-weight: 550; }
@@ -85,6 +99,14 @@
   .profile-editor-audience { grid-template-columns: 1fr; }
   .profile-editor-save { flex-wrap: wrap; padding: 12px 0; }
   .profile-editor-save > div { flex-basis: 100%; }
-  .profile-editor-draft { display: none; }
 }
 .profile-editor-connection { border: 0; padding: 0; margin: 0; min-width: 0; }
+.agent-patrol-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.agent-patrol-switch .button { flex-shrink: 0; }
+
+/* Why a field or a section is as it is sits behind an info icon beside its name. */
+.profile-editor-label { display: inline-flex; align-items: center; gap: 4px; }
+.profile-editor .agent-profile-info, .agent-memories .agent-profile-info { position: relative; }
+.profile-editor h3 .agent-profile-info, .profile-editor h4 .agent-profile-info, .agent-memories h4 .agent-profile-info { margin-left: 6px; vertical-align: -2px; }
+.profile-editor-switch { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+.profile-editor-switch .switch { margin-left: auto; }

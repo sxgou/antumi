@@ -1,4 +1,4 @@
-import { memoryToolName, type AgentMemory } from '@antumi/protocol'
+import { hasMemoryChanges, memoryChanges, memoryToolName, type AgentMemory, type Conversation, type KnownMemory, type MemoryChanges } from '@antumi/protocol'
 import type { AgentMemoryService } from './agent-memory-service'
 import type { AgentMemoryNote } from './agent-memory-store'
 
@@ -33,6 +33,19 @@ export function memoryLine(memory: Pick<AgentMemory, 'id' | 'project' | 'text'>)
   return `[${memory.id}] (${memory.project === null ? '通用' : '本项目'}) ${memory.text.replace(/\s*[\r\n]+\s*/g, ' ').replace(CLOSING_TAG, '<\\/$1')}`
 }
 
+// The entries a note lists, as their lines: what a session given it knows.
+export function noteEntries(note: string): KnownMemory[] {
+  const start = note.indexOf(`${OPEN}\n`)
+  const end = note.indexOf(`\n${CLOSE}`)
+  if (start < 0 || end < start) return []
+  return note.slice(start + OPEN.length + 1, end).split('\n').flatMap((line) => {
+    const id = /^\[([^\]]+)\] /.exec(line)?.[1]
+    return id ? [{ id, line }] : []
+  })
+}
+const knownBy = (note: AgentMemoryNote): KnownMemory[] => note.known ?? noteEntries(note.note)
+const sameKnown = (a: readonly KnownMemory[], b: readonly KnownMemory[]) => a.length === b.length && a.every((entry, index) => entry.id === b[index]?.id && entry.line === b[index]?.line)
+
 // The note for these entries, in the order given, or null with nothing to say. room: how long it
 // may be; entries that do not fit go from the end, each whole or not at all. tools: whether the
 // agent can write to its memory, and is told what for.
@@ -51,7 +64,7 @@ export function memoryNote(entries: readonly Pick<AgentMemory, 'id' | 'project' 
   return saving && saving.length <= room ? saving : null
 }
 
-type Memories = Pick<AgentMemoryService, 'of' | 'inUse' | 'frozenNote' | 'freezeNote' | 'dropNote'>
+type Memories = Pick<AgentMemoryService, 'of' | 'inUse' | 'list' | 'frozenNote' | 'freezeNote' | 'dropNote'>
 
 // The note each conversation's agent starts with, kept as it was given: the process is told it
 // once on its command line and again by whatever takes its chat back, and both must say the same.
@@ -69,16 +82,20 @@ export class AgentMemoryNotes {
   // (AgentMemoryService.remember). That session's transcript holds what it read for as long as it
   // is gone on with, so the epoch stays the one it first read at however often its note is built
   // again: only a new provider session starts from the memory as it is now.
-  async prepare(conversationId: string, session: { providerSessionId: string | null; resume: boolean }, room: number, tools = false): Promise<string | null> {
+  // conversation: as it launches, which a start naming another agent's profile saves only once it is up.
+  async prepare(conversationId: string, session: { providerSessionId: string | null; resume: boolean }, room: number, tools = false, conversation?: Conversation): Promise<string | null> {
     let same: AgentMemoryNote | null = null
     try {
       const frozen = this.memories.frozenNote(conversationId)
       same = frozen !== null && session.resume && session.providerSessionId !== null && frozen.providerSessionId === session.providerSessionId ? frozen : null
-      const memory = await this.memories.of(conversationId)
+      const memory = await this.memories.of(conversationId, conversation)
       if (!memory) return this.without(conversationId, same)
       const kept = same !== null && this.now() - same.builtAt < MEMORY_NOTE_FRESH_MS && same.note.length <= room
       const note = kept && same ? same.note : memoryNote(this.memories.inUse(memory), room, tools) ?? ''
-      if (!kept) this.memories.freezeNote({ conversationId, providerSessionId: session.providerSessionId, epoch: same ? Math.min(same.epoch, memory.epoch) : memory.epoch, builtAt: this.now(), note })
+      // What the session knows stays what it was first given and told since, however its note is
+      // built again: a resumed session may keep the instructions it began with.
+      const known = same ? knownBy(same) : noteEntries(note)
+      if (!kept) this.memories.freezeNote({ conversationId, providerSessionId: session.providerSessionId, epoch: same ? Math.min(same.epoch, memory.epoch) : memory.epoch, builtAt: this.now(), note, known })
       this.started.set(conversationId, note || null)
       return note || null
     } catch (error) {
@@ -94,7 +111,7 @@ export class AgentMemoryNotes {
   // that read it then. A start on any other session leaves nothing kept.
   private without(conversationId: string, same: AgentMemoryNote | null): null {
     if (!same) this.memories.dropNote(conversationId)
-    else if (same.note) this.memories.freezeNote({ ...same, builtAt: this.now() - MEMORY_NOTE_FRESH_MS, note: '' })
+    else if (same.note) this.memories.freezeNote({ ...same, builtAt: this.now() - MEMORY_NOTE_FRESH_MS, note: '', known: knownBy(same) })
     this.started.set(conversationId, null)
     return null
   }
@@ -113,6 +130,37 @@ export class AgentMemoryNotes {
   named(conversationId: string, providerSessionId: string): void {
     const frozen = this.memories.frozenNote(conversationId)
     if (frozen && frozen.providerSessionId !== providerSessionId) this.memories.freezeNote({ ...frozen, providerSessionId })
+  }
+
+  // What changed in the memory since the conversation's session was given it or last told, for its
+  // next message (memoryUpdateMessage), with what the session knows once told; null when nothing
+  // did, the conversation runs without a memory, or its session was given none to go by. Entries
+  // its own agent wrote it knows already: they are taken as known without a word.
+  async changes(conversationId: string): Promise<{ changes: MemoryChanges; known: KnownMemory[] } | null> {
+    const frozen = this.memories.frozenNote(conversationId)
+    if (!frozen) return null
+    const memory = await this.memories.of(conversationId)
+    if (!memory) return null
+    const entries = this.memories.inUse(memory)
+    const current = entries.map((entry) => ({ id: entry.id, line: memoryLine(entry) }))
+    const own = new Set(entries.filter((entry) => entry.origin === 'agent' && entry.source?.conversationId === conversationId).map((entry) => entry.id))
+    const known = knownBy(frozen)
+    // One still in use that no longer applies here (its project read as none while git failed)
+    // was not deleted: it stays known, and is not told again once it applies once more.
+    const active = new Set(this.memories.list(memory.profileId).memories.filter((entry) => entry.status === 'active').map((entry) => entry.id))
+    const found = memoryChanges(known, current, own)
+    const elsewhere = found.removed.filter((entry) => active.has(entry.id))
+    const changes = { added: found.added, removed: found.removed.filter((entry) => !active.has(entry.id)) }
+    const next = [...current, ...elsewhere]
+    if (hasMemoryChanges(changes)) return { changes, known: next }
+    if (!sameKnown(known, next)) this.told(conversationId, next)
+    return null
+  }
+
+  // The session was told: a message carrying the changes went to it.
+  told(conversationId: string, known: readonly KnownMemory[]): void {
+    const frozen = this.memories.frozenNote(conversationId)
+    if (frozen) this.memories.freezeNote({ ...frozen, known: [...known] })
   }
 
   // The conversation is gone.

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react-native'
 import {
   CONTEXT_COMPACTED, agentDescriptor, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
-  isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
+  isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutMessageNotes,
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
 import { readableNotice, turnMetricValues, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from '../chat-text'
@@ -14,7 +14,7 @@ import { parseDiffLines } from '../diff-lines'
 import { strings, t } from '../i18n'
 import { agentName, isCommandRequest, modeName, relativePath } from '../labels'
 import { canOperate, computerOf, discardImageUri, imageUri, respond, retryTurn, useSession, viewsOnly } from '../session'
-import { runSummary, toolLabel } from '../tool-labels'
+import { runSummary, toolDetail, toolLabel } from '../tool-labels'
 import { mono, radius, space, type, useTheme } from '../theme'
 import { AgentMark } from './agent-mark'
 import { ImageViewer } from './image-viewer'
@@ -81,7 +81,7 @@ export function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: '
   const theme = useTheme()
   if (agentResultCallIds(item).length > 0) return <DelegationResults item={item} />
   const handoff = parseHandoffMessage(item.text)
-  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutBranchSwitchNote(withoutDelegationWritingNote(item.text))
+  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutMessageNotes(item.text)
   const { quotes, body } = parseQuotes(said)
   const label = handoff ? t('handoff') : item.steer ? t('steer') : null
   return (
@@ -247,6 +247,7 @@ function ToolTrail({ tool }: { tool: Tool }) {
 function ToolLine({ tool }: { tool: Tool }) {
   const theme = useTheme()
   const relative = useRelative()
+  const agents = useSession((s) => s.agents)
   const [open, setOpen] = useState(false)
   const Icon = toolIcon(tool)
   const subagent = isSubagent(tool.name)
@@ -259,7 +260,7 @@ function ToolLine({ tool }: { tool: Tool }) {
       <Pressable disabled={!details} onPress={() => setOpen(!open)} style={styles.stepRow}>
         <Icon size={15} color={toolDisplayStatus(tool) === 'failed' ? theme.danger : theme.textMuted} strokeWidth={2} />
         <Text style={[type.secondary, styles.stepName, styles.flexShrink, { color: theme.text }]} numberOfLines={1}>{kind ? `${toolLabel(tool.name, tool.display)} · ${kind}` : toolLabel(tool.name, tool.display)}</Text>
-        <Text style={[type.secondary, styles.stepDetail, { color: theme.textMuted }]} numberOfLines={1}>{relative(tool.description ?? tool.title)}</Text>
+        <Text style={[type.secondary, styles.stepDetail, { color: theme.textMuted }]} numberOfLines={1}>{relative(toolDetail(tool, agents))}</Text>
         <ToolTrail tool={tool} />
       </Pressable>
       {stopped ? <Text style={[type.caption, styles.stopped, { color: theme.waiting }]}>{stopped}</Text> : null}

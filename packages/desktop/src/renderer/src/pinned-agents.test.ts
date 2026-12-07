@@ -36,7 +36,7 @@ describe('pinned agents', () => {
     expect(useCore.getState().conversations[conversation.id]).toEqual(conversation)
   })
 
-  it('continues the latest ordinary chat, ignoring tasks, delegated, routine and archived chats', () => {
+  it('continues the latest ordinary chat, ignoring tasks, delegated, routine, chat platform and archived chats', () => {
     const older = chat(10)
     const latest = chat(11)
     const excluded = [
@@ -44,7 +44,8 @@ describe('pinned agents', () => {
       { ...chat(13), taskId: id(50) },
       { ...chat(14), parentConversationId: id(51) },
       { ...chat(15), routineId: id(52) },
-      chat(16, { ...agent, id: id(2) })
+      chat(16, { ...agent, id: id(2) }),
+      { ...chat(17), channel: { channelId: id(53), platform: 'slack' as const, asker: 'U1', place: 'C1', open: true } }
     ]
     expect(agentConversation(agent.id, [older, ...excluded, latest], null)).toEqual(latest)
     expect(agentConversation(agent.id, [older, latest], older.id)).toEqual(older)

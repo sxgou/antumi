@@ -10,6 +10,7 @@ import { ProjectRegistry } from './project-registry'
 import { ConversationStore } from './conversation-store'
 import { AgentRunStore } from './agent-run-store'
 import { AgentMemoryStore } from './agent-memory-store'
+import { ChannelStore } from './channel-store'
 
 function openLegacyConversation(db: DatabaseSync, taskId: string | null = null): string {
   const id = randomUUID()
@@ -448,6 +449,40 @@ describe('TaskStore migrations', () => {
       expect(schema.prepare('SELECT id, conversation_mode AS mode, conversation_id AS conversationId FROM routines').get())
         .toEqual({ id: 'routine', mode: 'new', conversationId: null })
     } finally { schema.close() }
+  })
+
+  it('makes each connection open where its agent had opened chat platforms, and locked everywhere else, leaving the agents as they were', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes("json_set(data, '$.open'"))
+    expect(upgrade).toBeGreaterThan(MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE channels')))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    const agents = [
+      ['open', { permissions: { channels: 'open', mode: 'bypass' } }],
+      ['locked', { permissions: { channels: 'locked' } }],
+      ['unset', { permissions: { memory: 'direct' } }],
+      ['none', { permissions: null }],
+      ['before', {}]
+    ] as const
+    const profiles = agents.map(([name, fields]) => {
+      const data = JSON.stringify({ id: name, name, agent: 'claude', audience: 'channels', archivedAt: null, createdAt: 1, updatedAt: 1, ...fields })
+      raw.prepare('INSERT INTO agent_profiles (id, data) VALUES (?, ?)').run(name, data)
+      return data
+    })
+    const insert = raw.prepare('INSERT INTO channels (id, profile_id, platform, data, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)')
+    const data = JSON.stringify({ enabled: true, projectPaths: [], allowedUsers: ['U1'], allowedPlaces: [], allowDirect: false, dailyPerUser: 20, dailyTotal: 200, maxConcurrent: 2, turnTimeoutSec: 300, tenant: null, tenantName: null, botUserId: null })
+    // Two connections of the open agent: both open.
+    for (const [id, profile] of [['c-open', 'open'], ['c-open-2', 'open'], ['c-locked', 'locked'], ['c-unset', 'unset'], ['c-none', 'none'], ['c-before', 'before'], ['c-gone', 'gone']] as const) insert.run(id, profile, 'slack', data)
+    raw.close()
+
+    new TaskStore(file).close()
+    const store = new ChannelStore(file)
+    expect(Object.fromEntries(store.channels().map((each) => [each.id, each.open]))).toEqual({
+      'c-open': true, 'c-open-2': true, 'c-locked': false, 'c-unset': false, 'c-none': false, 'c-before': false, 'c-gone': false
+    })
+    store.close()
+    const schema = new DatabaseSync(file)
+    expect(schema.prepare('SELECT data FROM agent_profiles ORDER BY rowid').all().map((row) => row.data)).toEqual(profiles)
+    schema.close()
   })
 
   it('keeps the issue a conversation looks into, and reads an unreadable one as none', () => {

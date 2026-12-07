@@ -8,6 +8,7 @@ import { getLocale, t } from '../i18n'
 import { agentLabel } from '../labels'
 import { conversationActivity } from '../work-activity'
 import { AgentIcon } from './icons'
+import { DiscussionMemberMark } from './DiscussionMemberMark'
 import { ContextUsage } from './ContextUsage'
 import { projectName } from './ProjectPicker'
 
@@ -155,7 +156,7 @@ export function DiscussionPeek({ discussion, row }: { discussion: Discussion; ro
         <dt>{t('DiscussionDraft.members')}</dt>
         <dd>{discussion.members.map((member) => (
           <span key={member.id} className="conversation-peek-agent">
-            <AgentIcon agent={member.agent} />
+            <DiscussionMemberMark member={member} />
             <span>{[member.name, member.model, member.id === discussion.chairId ? t('DiscussionPeek.chair') : null].filter(Boolean).join(' · ')}</span>
             {member.status !== 'idle' && <span className="conversation-peek-member-status" data-status={member.status}>{MEMBER_STATUS_LABEL[member.status]}</span>}
           </span>

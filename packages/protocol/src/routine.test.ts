@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { isValidSchedule, latestOccurrenceAtOrBefore, nextOccurrence, Routine, RoutineList, RoutineSchedule } from './routine'
 
 const at = (year: number, month: number, day: number, hour: number, minute = 0) => new Date(year, month - 1, day, hour, minute).getTime()
@@ -155,6 +156,20 @@ describe('RoutineList', () => {
   it('drops a routine this client does not understand and keeps the rest', () => {
     const odd = { ...routine, id: '00000000-0000-4000-8000-000000000002', schedule: { kind: 'lunar', phase: 'full' } }
     expect(RoutineList.parse([routine, odd]).map((each) => each.id)).toEqual([routine.id])
-    expect(Routine.parse(routine).target.agent).toBe('auto')
+    expect(Routine.parse(routine).target).toMatchObject({ kind: 'new', agent: 'auto' })
+  })
+
+  it('takes a routine that runs a saved agent, which a client from before leaves out', () => {
+    const profileId = '00000000-0000-4000-8000-000000000009'
+    const agents = { ...routine, id: '00000000-0000-4000-8000-000000000003', target: { kind: 'profile', profileId, into: 'new', projectPaths: [], text: '巡视' } }
+    expect(RoutineList.parse([routine, agents]).map((each) => each.target.kind)).toEqual(['new', 'profile'])
+    expect(Routine.parse(agents).target).toEqual({ kind: 'profile', profileId, into: 'new', projectPaths: [], text: '巡视' })
+    // The model is the agent's own: a routine names none for it.
+    expect(Routine.parse({ ...agents, target: { ...agents.target, model: 'opus' } }).target).not.toHaveProperty('model')
+    expect(Routine.safeParse({ ...agents, target: { ...agents.target, into: 'elsewhere' } }).success).toBe(false)
+    // What a client from before knows of targets: it reads the list one routine at a time.
+    const Before = Routine.extend({ target: z.object({ kind: z.literal('new') }) })
+    const list = (routines: unknown[]) => routines.flatMap((each) => { const parsed = Before.safeParse(each); return parsed.success ? [parsed.data.id] : [] })
+    expect(list([routine, agents])).toEqual([routine.id])
   })
 })

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
-import { WECHAT_MAX_CONVERSATIONS, WechatRemoteNotifications, canBindWechatConversation, isAntumiRequest, isCommandTool, isTerminalRunTool, isHostApproval, isPlanApproval, type ChatItem, type Conversation, type WechatRemoteNotification, type WechatRemoteStatus } from '@antumi/protocol'
+import { WECHAT_MAX_CONVERSATIONS, WechatRemoteNotifications, canBindWechatAgent, canBindWechatConversation, isAntumiRequest, isCommandTool, isHome, isTerminalRunTool, isHostApproval, isPlanApproval, type AgentProfile, type ChatItem, type Conversation, type WechatRemoteNotification, type WechatRemoteStatus } from '@antumi/protocol'
 import type { ChatAnswer } from './chat-driver'
 import { redact, withoutMachinePaths } from './channel-output'
 import type { CredentialStore } from './credential-store'
@@ -16,17 +16,21 @@ const FRESH = 10 * 60_000
 const APPROVAL_LIFE = 5 * 60_000
 const CONTEXT_LIFE = 30 * 60_000
 const HELP = [
-  '直接发文字给绑定的对话。',
+  '直接发文字给绑定的对话。智能体的常驻会话未启动时，发消息即可启动。',
   '发送 /status 查看当前动作和待确认请求。',
-  '发送 /sessions 查看已授权对话，用 /use <编号> 切换，发送 /resume 恢复当前已停止的对话。',
+  '发送 /sessions 查看已授权的智能体和对话，用 /use 加列表中的编号切换，发送 /resume 恢复当前已停止的对话。',
   '发送 /stop 打断正在运行的轮次。',
   '收到问题或审批码时，只回复提醒中的一条命令，带上对应的编号或验证码。其他请求请在桌面处理。'
 ].join('\n')
 const FILE_TOOLS = new Map([['Read', '读取文件'], ['Edit', '编辑文件'], ['Write', '写入文件']])
+// Turns no one started at the desktop: a scheduled or routine run's, and those work coming back
+// began (a handed-out member's, task's or team's result, a member's question), by their message's ref.
+const UNATTENDED_REFS = ['schedule:', 'agent-result:', 'agent-question:']
 
-function statusLine(conversation: Conversation): string {
+// home: an agent's home conversation, which a message starts.
+function statusLine(conversation: Conversation, home = false): string {
   if (conversation.starting) return '对话正在启动。'
-  if (!conversation.sessionId) return '对话已停止。发送 /resume 恢复。'
+  if (!conversation.sessionId) return home ? '常驻会话未启动，发送消息即可启动。' : '对话已停止。发送 /resume 恢复。'
   if (conversation.chat?.turn === 'awaiting') return '对话等待确认。'
   if (conversation.chat?.turn !== 'running' || conversation.chat.betweenTurns) return '对话空闲，可以发送消息。'
   const action = conversation.chat.doing
@@ -55,7 +59,8 @@ type RequestCode = { code: string; item: RemoteRequest; fingerprint: string }
 export type WechatOwnerActions = {
   send(id: string, text: string, ref: string, check: () => void): Promise<unknown>
   interrupt(id: string, check: () => void): Promise<unknown>
-  resume(id: string, check: () => void): Promise<unknown>
+  // agentId: the conversation is that agent's home, which starts under the agent's own permissions.
+  resume(id: string, check: () => void, agentId?: string): Promise<unknown>
   respond(id: string, requestId: string, answer: ChatAnswer): Promise<unknown>
 }
 type Options = {
@@ -66,6 +71,10 @@ type Options = {
   replyOf(id: string, ref: string): string
   sentRef(id: string, ref: string, since: number): boolean
   changed(status: WechatRemoteStatus): void
+  // A saved agent as saved, archived or not; null for one that is gone.
+  profile(id: string): AgentProfile | null
+  // Its home conversation, opened now where it has none (AgentProfileService.openHome).
+  openHome(id: string): Promise<Conversation>
   launch?: LaunchIlink
   now?: () => number
 }
@@ -125,7 +134,12 @@ export class WechatRemoteService {
       if (id !== this.binding?.credential) void this.options.credentials.delete(CREDENTIAL, id).catch(() => this.log('credential-cleanup'))
     }
     for (const id of this.binding?.allowed ?? []) if (!this.conversation(id)) this.conversationChanged(id, false)
+    for (const id of this.binding?.agents ?? []) {
+      const binding = this.binding
+      if (binding && !this.agent(id)) this.revokeAgent(binding, id, false)
+    }
     this.activate()
+    this.followLater()
   }
 
   stop(): void {
@@ -138,6 +152,7 @@ export class WechatRemoteService {
     return {
       state: this.phase, error: this.error, paired: this.binding !== null, enabled: this.binding?.enabled ?? false,
       conversationId: this.binding?.conversation ?? null, authorizedConversationIds: this.binding?.allowed ?? [],
+      authorizedAgentIds: this.binding?.agents ?? [], agentId: this.binding?.agent ?? null,
       notifications: this.binding?.notifications ?? WechatRemoteNotifications.parse({}),
       pairing: this.pairing ? { id: this.pairing.id, qr: this.pairing.qr } : null
     }
@@ -188,7 +203,7 @@ export class WechatRemoteService {
       try {
         this.currentPairing(id)
         this.requireConversation(conversationId)
-        this.replace({ credential, version: randomUUID(), conversation: conversationId, allowed: [conversationId], enabled: true, since: this.now(), cursor: '', reauth: false, notifications: this.binding?.notifications ?? WechatRemoteNotifications.parse({}) })
+        this.replace({ credential, version: randomUUID(), conversation: conversationId, allowed: [conversationId], agents: [], agent: null, enabled: true, since: this.now(), cursor: '', reauth: false, notifications: this.binding?.notifications ?? WechatRemoteNotifications.parse({}) })
       } catch (error) {
         await this.options.credentials.delete(CREDENTIAL, credential)
         throw error
@@ -204,12 +219,43 @@ export class WechatRemoteService {
       this.requireConversation(conversationId)
       const binding = this.requireBinding()
       const allowed = retainAllowed ? this.addAccess(binding, conversationId) : [conversationId]
-      if (binding.conversation === conversationId) {
-        this.updateAccess(binding, allowed)
+      const agents = retainAllowed ? binding.agents : []
+      if (binding.conversation === conversationId && !binding.agent) {
+        this.updateAccess(binding, allowed, agents)
         return
       }
-      this.replace({ ...binding, allowed, conversation: conversationId, version: randomUUID(), since: this.now() })
+      this.replace({ ...binding, allowed, agents, agent: null, conversation: conversationId, version: randomUUID(), since: this.now() })
       this.activate()
+    })
+  }
+
+  // WeChat talks to the agent's home conversation, whichever that is: opened now where it has none.
+  bindAgent(profileId: string, retainAllowed = false): Promise<WechatRemoteStatus> {
+    return this.configure(async () => {
+      this.requireAgent(profileId)
+      this.requireBinding()
+      const home = await this.options.openHome(profileId)
+      const binding = this.requireBinding()
+      this.requireAgent(profileId)
+      this.requireConversation(home.id)
+      const agents = retainAllowed ? this.addAgent(binding, profileId) : [profileId]
+      const allowed = retainAllowed ? binding.allowed : []
+      if (binding.agent === profileId && binding.conversation === home.id) {
+        this.updateAccess(binding, allowed, agents)
+        return
+      }
+      this.replace({ ...binding, allowed, agents, agent: profileId, conversation: home.id, version: randomUUID(), since: this.now() })
+      this.activate()
+    })
+  }
+
+  setAgentAccess(profileId: string, allowed: boolean): Promise<WechatRemoteStatus> {
+    return this.configure(() => {
+      const binding = this.requireBinding()
+      if (allowed) {
+        this.requireAgent(profileId)
+        this.updateAccess(binding, binding.allowed, this.addAgent(binding, profileId))
+      } else this.revokeAgent(binding, profileId, true)
     })
   }
 
@@ -225,21 +271,50 @@ export class WechatRemoteService {
 
   private addAccess(binding: WechatBinding, id: string): string[] {
     if (binding.allowed.includes(id)) return binding.allowed
-    if (binding.allowed.length >= WECHAT_MAX_CONVERSATIONS) throw new Rejection('wechat-too-many-conversations')
-    return [...binding.allowed, id]
+    const allowed = [...binding.allowed, id]
+    this.checkRoom(allowed, binding.agents)
+    return allowed
   }
 
-  private updateAccess(binding: WechatBinding, allowed: string[]): void {
-    this.store.setAllowed(binding.version, allowed)
+  private addAgent(binding: WechatBinding, id: string): string[] {
+    if (binding.agents.includes(id)) return binding.agents
+    const agents = [...binding.agents, id]
+    this.checkRoom(binding.allowed, agents)
+    return agents
+  }
+
+  // Agents and conversations share the limit; an agent's home authorized on its own too counts once.
+  private checkRoom(allowed: readonly string[], agents: readonly string[]): void {
+    const homes = new Set(agents.flatMap((id) => this.options.profile(id)?.homeConversationId ?? []))
+    if (agents.length + allowed.filter((id) => !homes.has(id)).length > WECHAT_MAX_CONVERSATIONS) throw new Rejection('wechat-too-many-conversations')
+  }
+
+  private updateAccess(binding: WechatBinding, allowed: string[], agents = binding.agents): void {
+    this.store.setAllowed(binding.version, allowed, agents)
     binding.allowed = allowed
+    binding.agents = agents
     this.options.changed(this.status())
   }
 
   private revokeAccess(binding: WechatBinding, id: string, activate: boolean): void {
-    const allowed = binding.allowed.filter((each) => each !== id && this.conversation(each))
-    if (binding.conversation && allowed.includes(binding.conversation)) return this.updateAccess(binding, allowed)
-    const conversation = allowed[0] ?? null
-    this.replace({ ...binding, allowed, conversation, enabled: Boolean(conversation) && binding.enabled, version: randomUUID(), since: this.now() })
+    this.settleAccess(binding, binding.allowed.filter((each) => each !== id && this.conversation(each)), binding.agents, activate)
+  }
+
+  private revokeAgent(binding: WechatBinding, id: string, activate: boolean): void {
+    this.settleAccess(binding, binding.allowed, binding.agents.filter((each) => each !== id && this.agent(each)), activate)
+  }
+
+  // Keeps the target while it is still authorized; otherwise moves to the first conversation, or
+  // the first agent with a home, still authorized.
+  private settleAccess(binding: WechatBinding, allowed: string[], agents: string[], activate: boolean): void {
+    const kept = binding.agent ? agents.includes(binding.agent) : Boolean(binding.conversation && allowed.includes(binding.conversation))
+    if (kept) return this.updateAccess(binding, allowed, agents)
+    const home = allowed.length ? undefined : agents.flatMap((id) => {
+      const conversation = this.currentHome(id)
+      return conversation ? [{ conversation: conversation.id, agent: id }] : []
+    })[0]
+    const target = home ?? { conversation: allowed[0] ?? null, agent: null }
+    this.replace({ ...binding, allowed, agents, ...target, enabled: Boolean(target.conversation) && binding.enabled, version: randomUUID(), since: this.now() })
     if (activate) this.activate()
   }
 
@@ -259,8 +334,11 @@ export class WechatRemoteService {
   }
 
   setEnabled(enabled: boolean): Promise<WechatRemoteStatus> {
-    return this.configure(() => {
+    return this.configure(async () => {
       if (!this.binding || this.pairing) throw new Rejection('wechat-pairing-required')
+      // An agent's home replaced while WeChat was off is the one it turns on with.
+      if (enabled) await this.followHome()
+      if (!this.binding) throw new Rejection('wechat-pairing-required')
       if (enabled && (this.binding.reauth || !this.binding.conversation || !this.conversation(this.binding.conversation))) throw new Rejection('wechat-binding-unavailable')
       if (this.binding.enabled === enabled) return
       this.replace({ ...this.binding, enabled, version: randomUUID(), since: this.now() })
@@ -280,8 +358,49 @@ export class WechatRemoteService {
 
   conversationChanged(id: string, activate = true): void {
     const binding = this.binding
-    if (this.closed || !binding?.allowed.includes(id) || this.conversation(id)) return
+    if (this.closed || !binding) return
+    if (binding.agent && binding.conversation === id) this.followLater()
+    if (!binding.allowed.includes(id) || this.conversation(id)) return
     this.revokeAccess(binding, id, activate)
+  }
+
+  // A saved agent saved, archived or given another home: one no longer fit goes as a deleted
+  // conversation does; the bound one is followed to its home.
+  agentChanged(profile: AgentProfile): void {
+    const binding = this.binding
+    if (this.closed || !binding?.agents.includes(profile.id)) return
+    if (!canBindWechatAgent(profile)) return this.revokeAgent(binding, profile.id, true)
+    if (binding.agent === profile.id) this.followLater()
+  }
+
+  // Moves WeChat on to the bound agent's home when that is another conversation now: reset, or
+  // opened anew for the agent's edit.
+  private followLater(): void {
+    const binding = this.binding
+    if (this.closed || !binding?.agent) return
+    const profile = this.agent(binding.agent)
+    if (profile && binding.conversation && this.currentHome(binding.agent, profile)?.id === binding.conversation) return
+    void this.configure(() => this.followHome()).catch(() => this.log('home follow'))
+  }
+
+  // Run in configure. Keeps the binding, so what WeChat sent meanwhile goes to the new home.
+  private async followHome(): Promise<void> {
+    const binding = this.binding
+    const agentId = binding?.agent
+    if (!binding || !agentId || this.pairing) return
+    if (!this.agent(agentId)) return this.revokeAgent(binding, agentId, true)
+    if (binding.conversation && this.currentHome(agentId)?.id === binding.conversation) return
+    const home = await this.options.openHome(agentId)
+    const profile = this.agent(agentId)
+    // Changed meanwhile: whatever changed it decided where WeChat goes.
+    if (this.binding !== binding || binding.agent !== agentId || home.id === binding.conversation || !profile || !this.conversation(home.id)) return
+    this.store.retarget(binding.version, home.id)
+    binding.conversation = home.id
+    for (const key of [...this.requests.keys()]) this.expireRequest(key)
+    this.post(`home:${home.id}`, `「${this.agentName(profile)}」的常驻会话已换新。`)
+    this.options.changed(this.status())
+    const run = this.running
+    if (run && this.isCurrent(run)) this.task(this.deliver(run), 'delivery', () => this.isCurrent(run))
   }
 
   observe(id: string, items: readonly ChatItem[]): void {
@@ -436,7 +555,7 @@ export class WechatRemoteService {
       for (const input of this.store.inbox('queued')) {
         if (!this.isCurrent(run)) return
         if (!this.context(run)) break
-        await this.action(run, id, input)
+        await this.action(run, input)
       }
       this.task(this.deliver(run), 'delivery', () => this.isCurrent(run))
       if (!result.value.messages.length) await this.delay(250)
@@ -450,15 +569,20 @@ export class WechatRemoteService {
       item.create_time_ms >= Math.max(run.binding.since, now - FRESH) && item.create_time_ms <= now + 60_000
   }
 
-  private async action(run: Running, id: string, input: { id: string; text: string | null; received: number }): Promise<void> {
+  private async action(run: Running, input: { id: string; text: string | null; received: number }): Promise<void> {
     const text = input.text ?? ''
     if (!text || input.received < this.now() - FRESH) return this.store.inputState(input.id, 'handled')
+    // One sent while the agent's home was being replaced goes to the new one.
+    if (run.binding.agent) await this.configure(() => this.followHome()).catch(() => this.log('home follow'))
+    const id = run.binding.conversation
+    if (!this.isCurrent(run) || !id) return
+    const agentId = run.binding.agent
     this.store.inputState(input.id, 'acting')
     let waiting = false
     const notice = (message: string) => { if (this.isCurrent(run)) this.post(`input:${input.id}`, message) }
     const actions = this.controls
     const check = () => {
-      if (!this.isCurrent(run) || this.requireConversation(id).sessionId === null) throw new Rejection('wechat-binding-unavailable')
+      if (!this.isTarget(run, id, agentId) || this.requireConversation(id).sessionId === null) throw new Rejection('wechat-binding-unavailable')
     }
     try {
       if (!actions) throw new Rejection('wechat-unavailable')
@@ -466,9 +590,9 @@ export class WechatRemoteService {
       const activity = conversation.chat?.turn ?? 'idle'
       if (text === '/sessions') notice(this.sessionList(run))
       else if (text.startsWith('/use ')) await this.switchSession(run, text.slice(5).trim(), input.id, notice)
-      else if (text === '/resume') await this.resumeSession(run, conversation, notice)
+      else if (text === '/resume') await this.resumeSession(run, conversation, notice, agentId)
       else if (text === '/status') {
-        notice(statusLine(conversation))
+        notice(statusLine(conversation, Boolean(agentId)))
         const pending = this.latestRequest(conversation)
         if (pending) this.request(run, pending, input.id)
       }
@@ -489,14 +613,16 @@ export class WechatRemoteService {
         else if (response) await this.answerQuestion(run, conversation, response[1]!.toLowerCase(), response[2]!, notice)
         else if (text === '/answer' || text.startsWith('/answer ')) notice('请发送 /answer 回答码 选项编号。多选用英文逗号分隔。')
         else notice(HELP)
-      } else if (!conversation.sessionId) notice('对话已停止。发送 /resume 恢复。')
+      } else if (!conversation.sessionId && !agentId) notice('对话已停止。发送 /resume 恢复。')
       else if (activity !== 'idle' && !conversation.chat?.betweenTurns || conversation.starting) notice('对话正在处理上一轮，请稍后再发。')
       else if (text.length > 6000) notice('消息过长，请分段发送。')
       else {
+        // An agent's home not running starts as its first message on the desktop starts it.
+        const target = conversation.sessionId || !agentId ? conversation : await this.startHome(run, id, agentId)
         await actions.send(id, text, input.id, () => {
           check()
           const current = this.options.get(id)
-          if (current.sessionId !== conversation.sessionId || current.starting || ((current.chat?.turn ?? 'idle') !== 'idle' && !current.chat?.betweenTurns)) throw new Rejection('chat-busy')
+          if (current.sessionId !== target.sessionId || current.starting || ((current.chat?.turn ?? 'idle') !== 'idle' && !current.chat?.betweenTurns)) throw new Rejection('chat-busy')
         })
         waiting = true
       }
@@ -521,26 +647,38 @@ export class WechatRemoteService {
   }
 
   private sessionList(run: Running): string {
+    // An agent's home stands for it, not as a conversation of its own as well.
+    const homes = new Set<string>()
+    const agents = run.binding.agents.flatMap((agentId) => {
+      const profile = this.agent(agentId)
+      if (!profile) return []
+      const home = this.currentHome(agentId, profile)
+      if (home) homes.add(home.id)
+      const state = agentId === run.binding.agent ? '当前' : home?.sessionId ? '已启动' : '未启动'
+      return [`「${this.agentName(profile)}」常驻会话（${state}）\n/use ${agentId}`]
+    })
     const entries = run.binding.allowed.flatMap((id) => {
       const conversation = this.conversation(id)
-      if (!conversation) return []
+      if (!conversation || homes.has(id)) return []
       const title = this.clean(run, id, conversation.title).replace(/\s+/g, ' ').slice(0, 70) || '未命名对话'
-      const state = id === run.binding.conversation ? '当前' : conversation.sessionId ? '已启动' : '已停止'
+      const state = id === run.binding.conversation && !run.binding.agent ? '当前' : conversation.sessionId ? '已启动' : '已停止'
       return [`${title}（${state}）\n/use ${id}`]
     })
-    return ['桌面已授权的对话。回复对应的 /use 命令切换。', ...entries].join('\n\n')
+    return ['桌面已授权的智能体和对话。回复对应的 /use 命令切换。', ...agents, ...entries].join('\n\n')
   }
 
   private async switchSession(run: Running, selection: string, inputId: string, notice: (text: string) => void): Promise<void> {
-    await this.configure(() => {
+    await this.configure(async () => {
       if (!this.isCurrent(run)) return
+      const agentId = run.binding.agents.find((each) => each === selection.toLowerCase())
+      if (agentId) return this.switchAgent(run, agentId, inputId, notice)
       const id = run.binding.allowed.find((each) => each === selection.toLowerCase())
       const conversation = id && this.conversation(id)
       if (!id || !conversation) return notice('该对话未授权或不可用。发送 /sessions 查看列表。')
-      if (id === run.binding.conversation) return notice('已在该对话中。')
+      if (id === run.binding.conversation && !run.binding.agent) return notice('已在该对话中。')
       const context = run.context
       const title = this.clean(run, id, conversation.title).replace(/\s+/g, ' ').slice(0, 70) || '未命名对话'
-      this.replace({ ...run.binding, conversation: id, version: randomUUID(), since: this.now() })
+      this.replace({ ...run.binding, conversation: id, agent: null, version: randomUUID(), since: this.now() })
       this.post(`switch:${inputId}`, `已切换到「${title}」。${conversation.sessionId ? '' : '发送 /resume 恢复。'}`)
       this.activate(context)
       const next = this.running
@@ -548,10 +686,41 @@ export class WechatRemoteService {
     })
   }
 
-  private async resumeSession(run: Running, conversation: Conversation, notice: (text: string) => void): Promise<void> {
+  // Run in configure.
+  private async switchAgent(run: Running, agentId: string, inputId: string, notice: (text: string) => void): Promise<void> {
+    if (!this.agent(agentId)) return notice('该智能体未授权或不可用。发送 /sessions 查看列表。')
+    if (run.binding.agent === agentId) {
+      await this.followHome()
+      return notice('已在该智能体的常驻会话中。')
+    }
+    const home = await this.options.openHome(agentId)
+    const profile = this.agent(agentId)
+    if (!this.isCurrent(run) || !run.binding.agents.includes(agentId) || !profile || !this.conversation(home.id)) return notice('该智能体未授权或不可用。发送 /sessions 查看列表。')
+    const context = run.context
+    this.replace({ ...run.binding, conversation: home.id, agent: agentId, version: randomUUID(), since: this.now() })
+    this.post(`switch:${inputId}`, `已切换到「${this.agentName(profile)}」的常驻会话。${home.sessionId ? '' : '发送消息即可启动。'}`)
+    this.activate(context)
+    const next = this.running
+    if (next) this.task(this.deliver(next), 'delivery', () => this.isCurrent(next))
+  }
+
+  // Starts the agent's home under the agent's own permissions, which the user gave WeChat with the agent.
+  private async startHome(run: Running, id: string, agentId: string): Promise<Conversation> {
+    if (!this.controls) throw new Rejection('wechat-unavailable')
+    await this.controls.resume(id, () => {
+      if (!this.isTarget(run, id, agentId)) throw new Rejection('wechat-binding-unavailable')
+    }, agentId)
+    return this.requireConversation(id)
+  }
+
+  private async resumeSession(run: Running, conversation: Conversation, notice: (text: string) => void, agentId: string | null): Promise<void> {
     if (!this.isCurrent(run) || !this.controls) return
     const current = this.requireConversation(conversation.id)
     if (current.sessionId) return notice('对话已启动。')
+    if (agentId) {
+      await this.startHome(run, current.id, agentId)
+      return notice('常驻会话已启动，可以发送消息。')
+    }
     if (current.chatOptions?.permissionMode === 'bypass') return notice('此对话需要在 Antumi 中恢复。')
     await this.controls.resume(current.id, () => {
       if (!this.isCurrent(run)) throw new Rejection('wechat-binding-unavailable')
@@ -565,7 +734,9 @@ export class WechatRemoteService {
     if (!id) return
     const ref = item.id.startsWith('turn:') ? item.id.slice(5) : ''
     const ours = ref.startsWith('wechat-') && this.store.isWaiting(ref)
-    const text = ours && item.state === 'completed' ? this.options.replyOf(id, ref) : ''
+    // In an agent's home, what it said with nobody at the desktop to start it goes out in full.
+    const unattended = !ours && Boolean(run.binding.agent) && UNATTENDED_REFS.some((prefix) => ref.startsWith(prefix))
+    const text = (ours || unattended) && item.state === 'completed' ? this.options.replyOf(id, ref) : ''
     const summary = item.state === 'failed' ? '对话运行失败，请在 Antumi 中查看。' : item.state === 'interrupted' ? '本轮已打断。' : ours ? '本轮已完成。' : 'Antumi 中的对话已完成。'
     const notification: WechatRemoteNotification | undefined = ours ? undefined : item.state === 'failed' ? 'failed' : 'completed'
     this.post(`turn:${item.stageId}:${item.id}`, text ? this.clean(run, id, text) : summary, { ref: ours ? ref : undefined, notification })
@@ -769,6 +940,33 @@ export class WechatRemoteService {
     const conversation = this.conversation(id)
     if (!conversation) throw new Rejection('wechat-conversation-unavailable')
     return conversation
+  }
+
+  private agent(id: string): AgentProfile | null {
+    const profile = this.options.profile(id)
+    return profile && canBindWechatAgent(profile) ? profile : null
+  }
+
+  private requireAgent(id: string): AgentProfile {
+    const profile = this.agent(id)
+    if (!profile) throw new Rejection('wechat-agent-unavailable')
+    return profile
+  }
+
+  // Its home conversation as it is now, where it has one WeChat may talk to.
+  private currentHome(id: string, profile = this.agent(id)): Conversation | null {
+    const home = profile?.homeConversationId ? this.conversation(profile.homeConversationId) : null
+    return home && profile && isHome(home, profile) ? home : null
+  }
+
+  private agentName(profile: AgentProfile): string {
+    return redact(profile.name.replace(/\s+/g, ' ').trim().slice(0, 40)).text || '智能体'
+  }
+
+  // Whether WeChat still talks to that conversation: for an agent, still its authorized home.
+  private isTarget(run: Running, id: string, agentId: string | null): boolean {
+    if (!this.isCurrent(run) || run.binding.conversation !== id || run.binding.agent !== agentId) return false
+    return !agentId || (run.binding.agents.includes(agentId) && this.currentHome(agentId)?.id === id)
   }
 
   private replace(binding: WechatBinding | null): void {

@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatItem } from '@antumi/protocol'
 import { ChatApprovalCard, ChatQuestionCard, ChatRequestLine } from './ChatRequestCards'
 
-vi.mock('../core-store', () => ({ perform: vi.fn() }))
+const saved = vi.hoisted(() => ({ agentProfiles: {} as Record<string, { id: string; name: string }> }))
+vi.mock('../core-store', () => ({ perform: vi.fn(), useCore: (select: (state: typeof saved) => unknown) => select(saved) }))
 vi.mock('../appearance', () => ({ isDarkTheme: () => false, onThemeChange: () => () => {} }))
 
 type ApprovalItem = Extract<ChatItem, { kind: 'approval' }>
@@ -31,6 +32,18 @@ describe('approval card', () => {
       expect(html).toContain('calc-1-plus-2')
       expect(html).not.toContain('antumi-antumi_agent_dispatch')
     }
+  })
+  it('names the saved agent a delegation asks to go to, not its id', () => {
+    const id = 'fb17b355-1111-4111-8111-111111111111'
+    saved.agentProfiles = { [id]: { id, name: '审阅员' } }
+    try {
+      const item: ApprovalItem = { ...approval, tool: 'antumi.antumi_agent_dispatch', title: 'antumi: antumi_agent_dispatch', detail: null, toolItemId: 'tool:call' }
+      const tool: ToolItem = { id: 'tool:call', stageId: 'stage', revision: 1, at: 0, kind: 'tool', name: 'antumi.antumi_agent_dispatch', title: 'x', input: JSON.stringify({ profileId: id, instruction: '审阅' }), status: 'running', output: null, diffs: [] }
+      expect(renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool }))).toContain('审阅员')
+      const line = renderToStaticMarkup(createElement(ChatRequestLine, { item, tool }))
+      expect(line).toContain('审阅员')
+      expect(line).not.toContain(id)
+    } finally { saved.agentProfiles = {} }
   })
   it('knows a call to Antumi\'s tools by the call where the request names only an MCP call', () => {
     const input = JSON.stringify({ agent: 'claude', instruction: '计算 1+2', ref: 'calc-1-plus-2' })

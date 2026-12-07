@@ -217,7 +217,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**Kiro CLI**](docs/KIRO.md)（3.0+） | 监督确认 · 自动执行 | — | ✓ | ✓ | — |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。
-- 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行，新安装默认「全部放行」，可在设置 → 权限改成更谨慎的「稳妥」。
+- 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行一律「全部放行」：什么都不问，能一口气做完。
 - ZCode 用桌面版（装在默认位置即可，不需要命令行）或 `zcode-app-cli`；Antigravity 在设置 → 外部智能体里下载。那一页还会列出 Antumi 认识、但尚未接入的 Agent CLI。
 - 每种 Agent 是怎么接进来的，见[技术架构](docs/ARCHITECTURE.md)和[接入新的 Agent](docs/ADDING-AN-AGENT.md)。
 
@@ -321,6 +321,27 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 
 - 用下来哪里别扭、想接哪个 Agent，欢迎提 [issue](https://github.com/flyhero/antumi/issues)。
 - 感谢 [LINUX DO](https://linux.do) 和 [V2EX](https://www.v2ex.com) 社区的支持。
+
+## 赞助
+
+Antumi 免费开源。如果它帮到了你，欢迎赞助支持。赞助会用于 Antumi 的持续开发，包括中继服务，以及全端研发与证书。
+
+<table>
+  <tr>
+    <th>微信赞赏</th>
+    <th>支付宝</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="packages/desktop/src/renderer/src/assets/sponsor-wechat.jpg" alt="Antumi 微信赞赏码" width="200" />
+    </td>
+    <td align="center">
+      <img src="packages/desktop/src/renderer/src/assets/sponsor-alipay.jpg" alt="Antumi 支付宝收款码" width="200" />
+    </td>
+  </tr>
+</table>
+
+赞助时留言写上昵称或 GitHub 账号，之后会在这里致谢。
 
 ## 参与
 

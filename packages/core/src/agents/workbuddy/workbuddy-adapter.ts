@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import type { AgentCliInstallation, ChatCatalog } from '@antumi/protocol'
 import type { AccountSupport, AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
@@ -68,6 +70,11 @@ export function setWorkbuddyPlugins(store: { dirs(): Promise<string[]> } | null)
 export const workbuddy: AgentAdapter = {
   ...shared,
   kind: 'workbuddy',
+  nativeRuleFiles: (env) => [
+    { path: path.join(os.homedir(), '.workbuddy', 'WORKBUDDY.md'), kind: 'WORKBUDDY.md' },
+    { path: path.join(os.homedir(), '.workbuddy', 'rules'), kind: 'rules' },
+    { path: path.join(codebuddyHome(env), 'CODEBUDDY.md'), kind: 'CODEBUDDY.md' }
+  ],
   // The WorkBuddy app's own sessions, of both its builds, offered for import; each continues on an account of its site.
   transcripts: workbuddyTranscripts(undefined, (edition) => accountOfSite?.(edition) ?? null),
   accounts: workbuddyAccounts,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AgentCall, RpcRequest, createRpcClient, type RpcConnection } from '@antumi/protocol'
-import { agentCallsFeed } from './agent-calls'
+import { agentCallsFeed, isAgentCallDelivery, isAgentCallQuestion, isAgentCallResult } from './agent-calls'
 
 const call = AgentCall.parse({ result: null, error: null, delivered: false,
   id: '11111111-1111-4111-8111-111111111111', parentId: '22222222-2222-4222-8222-222222222222', conversationId: '33333333-3333-4333-8333-333333333333',
@@ -55,5 +55,15 @@ describe('delegation live feed', () => {
     expect(feed.getSnapshot().calls?.[0]?.state).toBe('completed')
     expect(agentCallsFeed(connection().rpc, call.parentId).getSnapshot().calls).toBeNull()
     close()
+  })
+})
+
+describe('what core hands the caller of its members', () => {
+  it('tells a question apart from a result, and both from the user\'s own words', () => {
+    const asked = { kind: 'user' as const, id: `u:agent-question:${call.id}#1` }
+    const returned = { kind: 'user' as const, id: `u:agent-result:${call.id}` }
+    expect([isAgentCallQuestion(asked), isAgentCallResult(asked), isAgentCallDelivery(asked)]).toEqual([true, false, true])
+    expect([isAgentCallQuestion(returned), isAgentCallResult(returned), isAgentCallDelivery(returned)]).toEqual([false, true, true])
+    expect(isAgentCallDelivery({ kind: 'user', id: 'u:my-message' })).toBe(false)
   })
 })

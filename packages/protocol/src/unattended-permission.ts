@@ -19,9 +19,12 @@ export function defaultStartMode(agent: AgentKind, offered: readonly ChatPermiss
 }
 
 // The agent's own mode a run nobody watches works in, of those offered (a running chat's, or
-// startModes); null where it offers none of them.
+// startModes); null where it offers none of them. A run that may do anything takes the mode that
+// allows it where there is one, and else the widest the agent has (Hermes asks before a dangerous
+// command in every mode): what that still asks, core answers for the user.
 export function unattendedPermission(agent: AgentKind, mode: UnattendedMode, offered: readonly string[]): ChatPermissionMode | null {
-  const wanted = mode === 'bypass' ? ['bypass' as const] : agentDescriptor(agent).unattendedModes ?? ['acceptEdits' as const]
+  const careful = agentDescriptor(agent).unattendedModes ?? ['acceptEdits' as const]
+  const wanted = mode === 'bypass' ? ['bypass' as const, ...careful] : careful
   return wanted.find((each) => offered.includes(each)) ?? null
 }
 

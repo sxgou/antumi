@@ -717,6 +717,19 @@ export function RobotIcon() {
   )
 }
 
+// A round-headed robot: the user's saved agents (智能体), set apart from the installed agents' square one.
+export function AgentsIcon() {
+  return (
+    <svg {...stroked}>
+      <rect x="3.6" y="6.4" width="12.8" height="10" rx="5" />
+      <path d="M10 6.4V4.2M2.2 11v1.6M17.8 11v1.6" />
+      <circle cx="10" cy="3.4" r="1" />
+      <circle cx="7.7" cy="11" r="0.8" fill="currentColor" />
+      <circle cx="12.3" cy="11" r="0.8" fill="currentColor" />
+    </svg>
+  )
+}
+
 // A bolt: the skills an agent picks up.
 export function BoltIcon() {
   return (
@@ -1377,6 +1390,16 @@ export function MicIcon() {
       <rect x="7.5" y="2.6" width="5" height="8.6" rx="2.5" />
       <path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0" />
       <path d="M10 15v2.4M7.2 17.4h5.6" />
+    </svg>
+  )
+}
+
+// Shield with a check mark on the 20px grid for unified coding rules.
+export function RulesIcon() {
+  return (
+    <svg {...stroked}>
+      <path d="M10 2.7 4.2 5v4.6c0 3.7 2.4 6.5 5.8 7.7 3.4-1.2 5.8-4 5.8-7.7V5L10 2.7Z" />
+      <path d="m7.5 10.1 1.7 1.7 3.5-3.6" />
     </svg>
   )
 }

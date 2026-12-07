@@ -5,7 +5,7 @@ import { isCompaction } from './chat-notices'
 import { diffCounts, isSubagent } from './chat-tools'
 import { isBackgroundCommand, keepsInView } from './background-work'
 import { browserOperation } from './browser-activity'
-import { agentDescriptor, appendChatText, chatItemKey, mergeChatItems, prependChatItems, replaceChatStage, parseHandoffMessage, withoutBranchSwitchNote, withoutDelegationWritingNote, type AgentCall, type SquadCall, type AgentKind, type ChatDiff, type ChatItem, type ChatQuestion, type ChatTodo, type ConversationStage, browserToolKind, isPlanApproval, isPreviewTool, previewRequest, toolImagePath, CODEX_IMAGE_GENERATION, terminalToolKind, todoToolKind } from '@antumi/protocol'
+import { agentDescriptor, appendChatText, chatItemKey, mergeChatItems, prependChatItems, replaceChatStage, parseHandoffMessage, withoutMessageNotes, type AgentCall, type SquadCall, type TaskCall, type AgentKind, type ChatDiff, type ChatItem, type ChatQuestion, type ChatTodo, type ConversationStage, browserToolKind, isPlanApproval, isPreviewTool, previewRequest, toolImagePath, CODEX_IMAGE_GENERATION, terminalToolKind, todoToolKind } from '@antumi/protocol'
 import { isMemoryTool } from './memory-tool-presentation'
 
 // A conversation's chat items as this window holds them, in the order core first saw them;
@@ -126,9 +126,9 @@ export function dropChat(conversationId: string): void {
 
 // What the user said in a message: of the one that starts a handoff, only their note, as Antumi's
 // instruction to read the handoff file is its own, and past a note that a delegated member is
-// editing or that a branch was switched.
+// editing, that a branch was switched or that the agent was edited.
 export function saidText(text: string): string {
-  return parseHandoffMessage(text)?.note ?? withoutBranchSwitchNote(withoutDelegationWritingNote(text))
+  return parseHandoffMessage(text)?.note ?? withoutMessageNotes(text)
 }
 
 // Who answers in a turn: the agent, and the model (by its label where the agent gives one) and
@@ -245,6 +245,7 @@ type TurnReply = { key: string; text: string }
 export type ChatBlock =
   // The calls one turn dispatched at the same place, drawn as one fan-out from the caller.
   | { kind: 'teamDelegation'; key: string; calls: SquadCall[] }
+  | { kind: 'taskDelegation'; key: string; calls: TaskCall[] }
   | { kind: 'delegation'; key: string; calls: AgentCall[] }
   | { kind: 'entry'; key: string; entry: TimelineEntry }
   | { kind: 'tools'; key: string; tools: ToolItem[] }
@@ -339,7 +340,7 @@ function itemOf(block: ChatBlock): ChatItem | null {
 // its reply rather than among its steps: a preview the agent showed, a picture it drew, and the
 // browser's page, a way into the browser panel (its history is already folded).
 function deliverable(block: ChatBlock): boolean {
-  if (block.kind === 'browser' || block.kind === 'delegation' || block.kind === 'teamDelegation' || block.kind === 'previews') return true
+  if (block.kind === 'browser' || block.kind === 'delegation' || block.kind === 'teamDelegation' || block.kind === 'taskDelegation' || block.kind === 'previews') return true
   const item = itemOf(block)
   if (item?.kind !== 'tool') return false
   return isPreviewTool(item.name) || (item.name === CODEX_IMAGE_GENERATION && item.status === 'done' && toolImagePath(item) !== null)
@@ -519,14 +520,28 @@ export function chatBlocks(entries: readonly TimelineEntry[], { foldTurns = true
   return [...blocks, ...gatherMemory(body)]
 }
 
+// macOS reaches /tmp, /var and /etc through /private, and agents report either spelling.
+function aliases(root: string): string[] {
+  const own = /^\/(?:tmp|var|etc)(?:\/|$)/.test(root) ? [`/private${root}`] : []
+  const real = /^\/private\/(?:tmp|var|etc)(?:\/|$)/.test(root) ? [root.slice('/private'.length)] : []
+  return [root, ...own, ...real]
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 // Paths inside the conversation's projects read relative to them; with several projects, each
-// keeps its folder's name in front.
+// keeps its folder's name in front. A root counts only where a path starts: not in the middle of
+// a longer one, which would cut /private/tmp/x down to /privatex.
 export function pathShortener(roots: readonly string[]): (text: string) => string {
   const sorted = [...new Set(roots.filter(Boolean))].sort((a, b) => b.length - a.length)
   const name = (root: string) => root.split(/[\\/]/).filter(Boolean).at(-1) ?? root
   // A Windows root is followed by either separator, as agents there write both.
   const below = (root: string) => /^[a-zA-Z]:[\\/]|^\\\\/.test(root) ? [`${root}\\`, `${root}/`] : [`${root}/`]
-  return (text) => sorted.reduce((current, root) => below(root).reduce((each, prefix) => each.split(prefix).join(sorted.length > 1 ? `${name(root)}/` : ''), current), text)
+  const rules = sorted.map((root) => {
+    const prefixes = aliases(root).flatMap(below).map(escapeRegExp).join('|')
+    return { pattern: new RegExp(`(?<![\\w.~/\\\\-])(?:${prefixes})`, 'g'), replacement: sorted.length > 1 ? `${name(root)}/` : '' }
+  })
+  return (text) => rules.reduce((current, { pattern, replacement }) => current.replace(pattern, () => replacement), text)
 }
 
 // An answer as the question card shows it: an option picked, or words of the user's own.

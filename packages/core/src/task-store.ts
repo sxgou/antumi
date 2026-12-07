@@ -592,11 +592,77 @@ export const MIGRATIONS = [
   // Reusable named group chat configurations (#257).
   `CREATE TABLE IF NOT EXISTS discussion_presets (id TEXT PRIMARY KEY, data TEXT NOT NULL);`,
   // Groups saved agents are filed under (#278); a profile names its own in its data.
-  `CREATE TABLE agent_groups (id TEXT PRIMARY KEY, data TEXT NOT NULL);`
+  `CREATE TABLE agent_groups (id TEXT PRIMARY KEY, data TEXT NOT NULL);`,
+  // The saved agent a task is given to (Task.profileId).
+  `ALTER TABLE tasks ADD COLUMN profile_id TEXT;`,
+  // Each turn a returned result brought to a conversation open on a chat platform, by its user
+  // message's ref: its reply goes to the thread once, however often the turn is seen again.
+  `CREATE TABLE channel_result_posts (conversation_id TEXT NOT NULL, ref TEXT NOT NULL, channel_id TEXT NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (conversation_id, ref));`,
+  // The board tasks conversations handed out (TaskCall), one link each, by the caller's ref.
+  `CREATE TABLE task_calls (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, ref TEXT NOT NULL,
+     task_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, UNIQUE(parent_id, ref));`,
+  // What each caller was last told of the work it handed out (workNote's signature).
+  `CREATE TABLE caller_work_notes (conversation_id TEXT PRIMARY KEY, signature TEXT NOT NULL);`,
+  // Why core paused a routine by itself (Routine.pausedReason), and when the user last resumed it:
+  // runs that failed before then do not count towards pausing it again.
+  `ALTER TABLE routines ADD COLUMN paused_reason TEXT;
+   ALTER TABLE routines ADD COLUMN resumed_at INTEGER;`,
+  // The routine an agent's patrol switch turned on (Routine.patrol).
+  `ALTER TABLE routines ADD COLUMN patrol INTEGER NOT NULL DEFAULT 0;`,
+  // The memory entries a conversation's provider session knows (AgentMemoryNote.known), as JSON;
+  // empty on notes kept before, whose own entries say.
+  `ALTER TABLE agent_memory_notes ADD COLUMN known TEXT;`,
+  // Locked or open became each connection's (ChannelFields.open): a connection of an agent its
+  // user had opened chat platforms for stays open, every other one is locked. The agent's own
+  // permissions.channels is left as it was, for clients from before.
+  `UPDATE channels SET data = json_set(data, '$.open', json(CASE WHEN EXISTS (SELECT 1 FROM agent_profiles p WHERE p.id = channels.profile_id
+     AND json_valid(p.data) AND json_extract(p.data, '$.permissions.channels') = 'open') THEN 'true' ELSE 'false' END))
+   WHERE json_valid(data);`,
+  // The saved agent a group chat member is (DiscussionMember.profileId).
+  `ALTER TABLE discussion_members ADD COLUMN profile_id TEXT;`,
+  // Saved agents personal WeChat may talk to (WechatBinding.agents), and the one it talks to now.
+  `ALTER TABLE wechat_remote_binding ADD COLUMN agents TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE wechat_remote_binding ADD COLUMN agent TEXT;`,
+  // Unified cross-agent coding rules (#290): opt-in global/project rules and frozen per-stage snapshots.
+  `ALTER TABLE conversations ADD COLUMN coding_rules_disabled INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE coding_rules (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     description TEXT NOT NULL DEFAULT '',
+     content TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     project_path TEXT,
+     agents TEXT,
+     work_mode TEXT NOT NULL,
+     precedence TEXT NOT NULL,
+     trigger TEXT NOT NULL,
+     enabled INTEGER NOT NULL DEFAULT 1,
+     sort_order INTEGER NOT NULL,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE TABLE conversation_rule_snapshots (
+     conversation_id TEXT NOT NULL,
+     stage_id TEXT NOT NULL,
+     agent TEXT NOT NULL,
+     delivery TEXT NOT NULL,
+     built_at INTEGER NOT NULL,
+     total_chars INTEGER NOT NULL,
+     budget_chars INTEGER NOT NULL,
+     rendered_note TEXT NOT NULL,
+     applied_json TEXT NOT NULL,
+     skipped_json TEXT NOT NULL,
+     unmatched_json TEXT NOT NULL,
+     PRIMARY KEY (conversation_id, stage_id)
+   );
+   CREATE INDEX idx_rule_snapshots_conversation ON conversation_rule_snapshots(conversation_id, built_at);`,
+  // Per-conversation explicit coding rule selection (Conversation.codingRuleIds, JSON array of UUIDs).
+  `ALTER TABLE conversations ADD COLUMN coding_rule_ids TEXT;`
 ]
 
 
-const SELECT = `SELECT id, title, slug, details, status, agent, squad_id AS squadId,
+const SELECT = `SELECT id, title, slug, details, status, agent, squad_id AS squadId, profile_id AS profileId,
   derived_from AS derivedFrom, abandon_reason AS abandonReason, source, source_snapshot AS sourceSnapshot, channel_source AS channelSource, images,
   awaiting_input AS awaitingInput, auto_run AS autoRun, plan, launch, attempts,
   source_investigation_conversation_id AS sourceInvestigationConversationId,
@@ -674,6 +740,7 @@ export type TaskPatch = Partial<
     | 'details'
     | 'status'
     | 'squadId'
+    | 'profileId'
     | 'agent'
     | 'derivedFrom'
     | 'abandonReason'
@@ -699,6 +766,7 @@ const SCALAR_KEYS = [
   'status',
   'agent',
   'squadId',
+  'profileId',
   'derivedFrom',
   'abandonReason'
 ] as const
@@ -710,6 +778,7 @@ const SCALAR_COLUMNS: Record<(typeof SCALAR_KEYS)[number], string> = {
   status: 'status',
   agent: 'agent',
   squadId: 'squad_id',
+  profileId: 'profile_id',
   derivedFrom: 'derived_from',
   abandonReason: 'abandon_reason'
 }
@@ -877,12 +946,12 @@ export class TaskStore {
     return this.many(`${SELECT} WHERE json_extract(channel_source, '$.channelId') = ? AND json_extract(channel_source, '$.tenant') = ? AND json_extract(channel_source, '$.place') = ? AND json_extract(channel_source, '$.messageId') = ?`, source.channelId, source.tenant, source.place, source.messageId)[0] ?? null
   }
 
-  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'images' | 'agent' | 'squadId' | 'source' | 'sourceSnapshot' | 'launch' | 'dependsOn'> = {}, link?: TaskCreationLink): Task {
+  create(title: string, initial: Pick<TaskPatch, 'details' | 'repos' | 'channelSource' | 'images' | 'agent' | 'squadId' | 'profileId' | 'source' | 'sourceSnapshot' | 'launch' | 'dependsOn'> = {}, link?: TaskCreationLink): Task {
     const id = link?.id ?? randomUUID()
     const at = this.now()
     this.transaction(() => {
-      this.db.prepare(`INSERT INTO tasks (id, title, details, channel_source, status, created_at, updated_at, agent, squad_id, images, source, source_snapshot, launch)
-        VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, title, initial.details ?? '', initial.channelSource ? JSON.stringify(initial.channelSource) : null, at, at, initial.agent ?? null, initial.squadId ?? null, JSON.stringify(initial.images ?? []), initial.source ? JSON.stringify(initial.source) : null, initial.sourceSnapshot ? JSON.stringify(initial.sourceSnapshot) : null, JSON.stringify(initial.launch ?? {}))
+      this.db.prepare(`INSERT INTO tasks (id, title, details, channel_source, status, created_at, updated_at, agent, squad_id, profile_id, images, source, source_snapshot, launch)
+        VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, title, initial.details ?? '', initial.channelSource ? JSON.stringify(initial.channelSource) : null, at, at, initial.agent ?? null, initial.squadId ?? null, initial.profileId ?? null, JSON.stringify(initial.images ?? []), initial.source ? JSON.stringify(initial.source) : null, initial.sourceSnapshot ? JSON.stringify(initial.sourceSnapshot) : null, JSON.stringify(initial.launch ?? {}))
       for (const [position, repo] of (initial.repos ?? []).entries()) {
         this.db.prepare('INSERT INTO task_repos (task_id, position, path, worktree_path, branch, start_ref, is_reference) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(id, position, repo.path, repo.worktreePath, repo.branch, repo.startRef, repo.reference ? 1 : 0)

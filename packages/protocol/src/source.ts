@@ -207,7 +207,11 @@ export const AutoInvestigationConfig = z.object({
   // What the investigation is told to do; empty, DEFAULT_INVESTIGATION_PROMPT.
   note: z.string().trim().max(100000).default(''),
   dailyLimit: z.number().int().min(1).max(100).default(10),
-  autoFix: SourceFixConfig.optional()
+  autoFix: SourceFixConfig.optional(),
+  // The saved agent the hub runs as (feature source-profiles): its instructions, memory and model,
+  // on its agent, which core writes into agent. A client from before leaves it out and keeps it,
+  // unless it picks another agent; null runs the bare agent.
+  profileId: z.string().uuid().nullable().optional()
 })
 export type AutoInvestigationConfig = z.infer<typeof AutoInvestigationConfig>
 

@@ -55,6 +55,7 @@ CLI 里带着 OpenCode 1 的 ACP 服务（启动脚本也专门处理 `codearts 
 - 模型列表显示每个模型的计费倍率（如 `0.12x`）和上下文窗口，可按模型切换推理档位；档位来自服务端给出的 variants，另加 `default`（和 OpenCode 自己的 ACP 一样）。选 `default` 时不传 variant，由服务决定，新会话和换模型后都是它；没有档位的模型不显示。
 - 斜杠命令来自服务端的命令列表，技能作为单独一组，和命令同名的技能不列出（选不中）。和其他 Agent 一样只在消息开头输入 `/` 时弹出；选中命令直接发送，选中技能先填进输入框接着写要做的事。发送时由桥展开（命令只替换模板里的 `$ARGUMENTS`，技能按“使用技能”指向它的 `SKILL.md`），服务端不解析 `/name`。
 - 插话：桥在 `initialize` 里声明插话扩展（`_meta.steering`），回合进行中收到的 `_session/steering` 用 `prompt_async` 写进会话，服务端循环在下一步前重读消息就看到了；会话空闲时回 `promptRequired`，消息改为排队。这是按它底下 OpenCode 1.x 的源码实现的，尚未在码道真机上验证。
+- 记忆：以智能体身份运行时，`OPENCODE_MEMORY_DIR` 指向这一阶段私有目录里写着关的 `status.json`，不读也不写 `~/.codeartsdoer/memory` 下用户的记忆；用户自己的会话照旧（见 ARCHITECTURE.md「不带外部智能体自带的记忆」）。
 - 用量：每轮的 token 和上下文占用来自服务；花费按它报告的美元数，套餐额度请在华为云控制台看。
 - 暂不支持 Antumi 托管的模型服务商、在 Antumi 里保存 AK/SK、额度查询和接着聊终端里的码道会话。
 

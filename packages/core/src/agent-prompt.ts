@@ -4,6 +4,8 @@ import { PLAN_NOTE } from './plan-replies'
 import {
   AGENT_CALL_TOOLS,
   SQUAD_CALL_TOOLS,
+  TASK_CALL_TOOLS,
+  WORK_LIST_TOOL,
   STEP_PROGRESS_TOOL,
   isFinished,
   knowledgeBaseKind,
@@ -11,7 +13,10 @@ import {
   taskPrompt,
   todoToolName,
   MEMORY_NOTE_TOOL,
+  stripLeadingCodingRulesNote,
   untrustedSource,
+  UNATTENDED_NOTE,
+  UNATTENDED_WAITS_NOTE,
   type KnowledgeBase,
   type SnapshotImagePath,
   type Task,
@@ -254,10 +259,52 @@ export function agentCallsNote(tool: (name: string) => string, memoryTool: strin
   return `用户用 @ 点名智能体时，先查找对应智能体并委派，不要自行代替它回答。需要其他专业智能体协助时，可用 Antumi 的 ${tool(AGENT_CALL_TOOLS.list)} 查找可调用的智能体（用户配置的，以及本机可直接调用的外部智能体），再用 ${tool(AGENT_CALL_TOOLS.dispatch)} 委派具体子任务（说明目标、必要背景、文件范围和交付要求）。这是独立子会话，不自动继承聊天历史。只读委派和 workspace: worktree 的开发委派派出即开始，在主会话目录里改文件的开发委派等这一轮结束才开始；派出只读审阅后，别再改派给它看的那些文件，等它的结果回来。结果都在这一轮结束后交回，Antumi 会自动继续当前会话，所以派完没有别的事就结束回合。用 ${tool(AGENT_CALL_TOOLS.status)} 查看进度；不要反复轮询。在主会话目录里改文件的开发活能按目录拆开、互不重叠时，派成几个开发委派，各自用 scope 写明能改的目录（包括它运行的命令会写到的目录），它们会同时进行；不传 scope 的开发委派占整个项目，只能一个一个来。${memoryTool ? `用户对某个智能体的工作提出今后也适用的要求或纠正时，用 ${tool(memoryTool)} 记进它的记忆：这些话是在这里说的，它自己听不到。` : ''}跨很多目录、彼此不重叠的机械性改动，可以拆成几个 workspace: worktree 的开发委派同时做：先把自己的改动提交，派出后可以继续做不相关的事，但别改派出去的那些文件；结果回来后合并各个分支（git merge），解决冲突，重新跑检查。`
 }
 
+// What a caller is told of its members' questions: what it may answer itself, and what goes to the user.
+export function callerQuestionsNote(tool: (name: string) => string): string {
+  return `委派成员可能会向你提问，问题在你这一轮结束后作为一条消息交回。任务说明里有答案的、用户交代过的，用 ${tool(AGENT_CALL_TOOLS.reply)} 直接回答；推不出来的不要猜，用自己的话问用户，用户答了再用 ${tool(AGENT_CALL_TOOLS.reply)} 转给成员。成员要用户批准的操作不经过你，只有用户能处理。`
+}
+
+// What a delegated member is told of asking its caller.
+export function askCallerNote(tool: (name: string) => string): string {
+  return `你是被委派的成员。任务说明里没有答案、又无法合理假设、不弄清就做不下去时，用 ${tool(AGENT_CALL_TOOLS.askCaller)} 向主会话提问，问完结束这一轮，回答会作为新消息发给你；能合理假设的就按假设做，并在结果里写明。要用户批准的操作照常走审批。`
+}
+
 // Likewise for calling a team.
 export function teamCallsNote(tool: (name: string) => string): string {
   return `用户 @团队（含 antumi://squad/<id> 引用）时，用 ${tool(SQUAD_CALL_TOOLS.list)} 查找准确团队，再用 ${tool(SQUAD_CALL_TOOLS.dispatch)} 交给该团队，不代替团队完成。指令须带必要背景、项目范围和验收标准。团队在独立任务工作区开发，按当前授权直接执行。派出后结束回合，结果会自动交回；收到有效提交后检查主工作区并在当前授权内合并、解决冲突和重新验证，不自动 push 或接受任务。`
 }
+
+// What a caller is told of the work it hands out: code work as board tasks where it may, follow-ups
+// to what has it, and ending the turn once it is handed out. tasks: whether it may hand out tasks.
+export function handedOutNote(tool: (name: string) => string, tasks: boolean): string {
+  return `${tasks ? `一件代码活要在独立分支上做、做完由用户验收的，用 ${tool(TASK_CALL_TOOLS.dispatch)} 派成看板任务，写清验收标准；互不相关的几件可以各派一个。` : ''}` +
+    `用 ${tool(WORK_LIST_TOOL)} 查看派出去的活现在怎样。对还开着的活的后续要求，发给原来的那个：成员用 ${tool(AGENT_CALL_TOOLS.steer)} 或 ${tool(AGENT_CALL_TOOLS.resume)}${tasks ? `，任务用 ${tool(TASK_CALL_TOOLS.message)}` : ''}，不要另派一个新的。` +
+    '派出之后就结束这一轮，结果会作为新消息回来。消息前面有时附着 Antumi 写的「派出的活现在的情况」：在等用户处理的那些你答不了，可以提醒用户去处理。'
+}
+
+// What a conversation of an agent that only coordinates is told, beside the calls notes: that it
+// does not change the projects' code, whatever its mode allows, and how code work goes out instead.
+// Nothing else holds it there. The user's own word outranks it: asked directly to make a change, it
+// offers to hand it out, and makes it where they insist, for that request alone. A scheduled run or a chat platform's asker
+// is not the user, so there it hands out as ever.
+// delegates: whether it may hand work out here; tasks: whether as board tasks.
+export function coordinatorNote(tool: (name: string) => string, { delegates, tasks }: { delegates: boolean; tasks: boolean }): string {
+  const out = !delegates
+    ? '这里不能派活：只看、只分析、只汇报，把需要动手的代码活写清楚（改什么、验收标准）交给用户。'
+    : `${tasks ? `每件互不相关的代码活用 ${tool(TASK_CALL_TOOLS.dispatch)} 派成一个看板任务，写清验收标准；` : '代码活交给团队，或者写清楚交给用户；'}` +
+      '分析和审查派只读委派，或者自己读；不要派会在这里改文件的开发委派。对还开着的活的后续要求发给原来的那个，不另派。派出之后结束这一轮，结果会作为新消息回来。'
+  const offer = !delegates ? '只把要改的写清楚' : tasks ? '派成任务交给别人做' : '交给团队做'
+  const direct = `用户本人明确要你亲手改项目里的文件时，先简短说一句你平时只协调、可以${offer}；用户坚持，或者一开始就说了「你自己直接改」，就照用户说的自己改，用户本人的话优先于这段说明。这只管那一件：之后的代码活照旧派出去，除非用户对那件也这么说。` +
+    '预约的运行（消息开头写着「这是我预约的……」）和聊天平台上别人提的要求，没有用户本人在场，照上面的做，不自己改。'
+  return `${COORDINATOR_PREFIX}即使当前权限允许，平时也不要修改、新建或删除项目里的文件，不要在项目里跑会改动文件或 git 的命令；项目能读、能搜，能跑只读的命令。${out}不是代码的事（查资料、整理、回复、写文档）自己做，需要的笔记和草稿写在项目之外。${direct}`
+}
+const COORDINATOR_PREFIX = '你只协调，不自己改项目里的代码。'
+// Said once to a home whose agent no longer only coordinates.
+export const NOT_COORDINATING = '你不再只协调：之前「只协调」的说明作废，代码活可以自己做。'
+
+// What a conversation of an agent that only reads is told, its own (home, direct, a routine's run):
+// no mode holds it to reading, so it holds itself, whatever the mode allows.
+export const READ_ONLY_NOTE = '你只读，不改文件：只阅读、分析和审查，可以运行不改动项目的命令（查看、检索、类型检查这类），不要修改、新建或删除文件，也不要提交、切换分支或运行会写入项目的命令，即使当前权限允许。需要改动时说明改什么、为什么，交给用户。'
 
 // What a message sent over ACP, which has no system prompt, carries ahead of the user's words: Antumi's start note (its paragraphs:
 // the role, the calls to agents and teams, the memory, the knowledge base, the to-dos) and the plan-mode note, each followed by a
@@ -265,9 +312,15 @@ export function teamCallsNote(tool: (name: string) => string): string {
 // whole paragraphs that are one of these notes come off, and only from the start: what the user wrote is never touched, even when it
 // quotes one of them.
 export function withoutStartNote(text: string): string {
-  const isNote = (paragraph: string) => isCallsNote(paragraph) || paragraph === STEP_PROGRESS_NOTE || paragraph === USER_TODO_NOTE || paragraph === PLAN_NOTE || isMemoryNoteParagraph(paragraph) || KNOWLEDGE_BASE_NOTE.test(paragraph) || ROLE_NOTE.test(paragraph)
+  const isNote = (paragraph: string) => isCallsNote(paragraph) || paragraph.startsWith(COORDINATOR_PREFIX) || paragraph === READ_ONLY_NOTE || paragraph === STEP_PROGRESS_NOTE || paragraph === USER_TODO_NOTE || paragraph === PLAN_NOTE || isMemoryNoteParagraph(paragraph) || KNOWLEDGE_BASE_NOTE.test(paragraph) || ROLE_NOTE.test(paragraph)
   let rest = text
   for (;;) {
+    // Platform coding rules span multiple paragraphs inside <antumi_rules>...</antumi_rules>.
+    const stripped = stripLeadingCodingRulesNote(rest)
+    if (stripped !== rest) {
+      rest = stripped
+      continue
+    }
     const end = rest.indexOf('\n\n')
     if (end < 0) return rest
     const paragraph = rest.slice(0, end)
@@ -286,7 +339,8 @@ export function withoutStartNote(text: string): string {
 function isCallsNote(paragraph: string): boolean {
   const named = (note: string) => new RegExp(`^${note.split(TOOL_SLOT).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\w.:-]+')}$`).test(paragraph)
   const slot = () => TOOL_SLOT
-  return named(agentCallsNote(slot, null)) || named(agentCallsNote(slot, MEMORY_NOTE_TOOL)) || named(teamCallsNote(slot))
+  return named(agentCallsNote(slot, null)) || named(agentCallsNote(slot, MEMORY_NOTE_TOOL)) || named(callerQuestionsNote(slot)) || named(askCallerNote(slot)) || named(teamCallsNote(slot))
+    || named(handedOutNote(slot, true)) || named(handedOutNote(slot, false))
 }
 const TOOL_SLOT = '\u0000tool\u0000'
 const KNOWLEDGE_BASE_NOTE = /^用户的 (?:Obsidian|Markdown) 知识库在 .+。仅在用户要求时写入；/
@@ -301,8 +355,8 @@ export function knowledgeBaseNote(base: KnowledgeBase): string {
   return `用户的 ${obsidian ? 'Obsidian' : 'Markdown'} 知识库在 ${base.path}。仅在用户要求时写入；用户明确要求修改已有笔记时可以改，否则只新建或追加；不删除、不改名；${format}`
 }
 
-// What a scheduled run is told first: it starts with nobody there to answer.
-export const UNATTENDED_NOTE = '这是我预约的无人值守运行，现在没有人能回答你：不要停下来等我确认，直接做下去；做完后运行相关的检查和测试，总结做了什么、还有什么没做。遇到必须由我决定的问题，写清楚问题和你的建议后停下。'
+// What a scheduled run is told first now lives in protocol, where clients fold it away.
+export { LOOK_ONLY_NOTE, UNATTENDED_NOTE, UNATTENDED_WAITS_NOTE } from '@antumi/protocol'
 
 // The opening request follows the selected mode; a saved plan comes along to be checked against
 // the current code. Only scheduled runs get the unattended instruction.
@@ -313,23 +367,40 @@ export function chatStartPrompt(
   previous: PreviousAttempt | null = null,
   images: PromptImages = NO_IMAGES,
   plan: Pick<TaskPlan, 'markdown'> | null = null,
-  unattended = false,
-  mode = 'plan'
+  // waits: nobody watches, but what the agent asks waits for the user (a saved agent held to a mode that asks).
+  unattended: boolean | 'waits' = false,
+  mode = 'plan',
+  // A task a conversation handed out: what it is told in place of how to start (handedOutTaskNote).
+  handedOut: string | null = null
 ): string {
   const sections = [
     agentPrompt(task, workspace, dependencies, previous, images),
     plan
       ? `依赖的任务完成之前，我们已经定下了下面的计划。先对照现在的代码核对一遍，需要调整的地方说明原因：\n<saved-plan>\n${plan.markdown.trim()}\n</saved-plan>`
       : null,
-    unattended
-      ? `先阅读相关代码，${plan ? '按上面的计划' : '按任务要求'}实现。${UNATTENDED_NOTE}`
+    handedOut ?? (unattended
+      ? `先阅读相关代码，${plan ? '按上面的计划' : '按任务要求'}实现。${unattended === 'waits' ? UNATTENDED_WAITS_NOTE : UNATTENDED_NOTE}`
       : mode === 'plan'
         ? '请先阅读相关代码，有不清楚的地方先问我，然后给出实现计划；我确认之后再开始修改代码。'
         : mode === 'readOnly'
           ? '请阅读相关代码，分析任务并给出结论或建议。这次只读，不要修改文件或执行会改变项目的命令。'
-          : `请先阅读相关代码，${plan ? '核对并按上面的计划' : '按任务要求'}直接开始实现，不需要另行等待计划确认；操作权限按当前模式处理。做完后运行相关检查和测试，说明结果。`
+          : `请先阅读相关代码，${plan ? '核对并按上面的计划' : '按任务要求'}直接开始实现，不需要另行等待计划确认；操作权限按当前模式处理。做完后运行相关检查和测试，说明结果。`)
   ]
   return sections.filter((section) => section !== null).join('\n\n')
+}
+
+// What a task a conversation handed out is told to start with: who reads its result, that a plan
+// it is asked for is approved by itself, and that its turn's end hands it in. caller: the title of
+// the conversation that handed it out.
+export function handedOutTaskNote(caller: string, plan: boolean): string {
+  return [
+    `这个任务由会话「${caller}」派出，它会读你的结果。`,
+    plan
+      ? '先阅读相关代码，给出实现计划（目标、方案、涉及的文件、验收标准）；计划会自动批准，不用等人确认，批准后直接按计划实现。'
+      : '先阅读相关代码，按任务要求直接开始实现，不需要另行等待计划确认。',
+    '操作权限按当前模式处理，要用户批准的操作照常提出。任务说明里没有答案、又无法合理假设、不弄清就做不下去时，向派出它的会话提问（见你的工具说明），问完结束这一轮。',
+    '做完后运行相关检查和测试，在最后一条回复里总结做了什么、怎么验证的、还有什么没做。这一轮结束时任务会自动提交验收，结果交回派出它的会话，由用户验收。'
+  ].join('')
 }
 
 // A squad's leader starting on the task: the task and its folders as any agent gets them, the plan

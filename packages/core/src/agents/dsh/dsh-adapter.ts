@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import { dshTranscripts } from './dsh-transcripts'
 import { DSH_MODES } from '@antumi/protocol'
 import type { AgentAdapter } from '../agent-adapter'
@@ -8,6 +10,7 @@ import { detectDsh, dshCatalog, dshInstallation, prepareDsh } from './dsh-cli'
 
 export const dsh: AgentAdapter = {
   kind: 'dsh',
+  nativeRuleFiles: () => [{ path: path.join(os.homedir(), '.dsh', 'AGENTS.md'), kind: 'AGENTS.md' }],
   transcripts: dshTranscripts(),
   createDriver: (stageId, options) => new AcpDriver(dshDialect, stageId, options),
   command: dshCommand,

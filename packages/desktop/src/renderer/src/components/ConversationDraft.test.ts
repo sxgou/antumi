@@ -229,6 +229,11 @@ describe('default permission mode in ConversationDraft', () => {
     expect(resolveDraftPermissionMode({ ...base, reused: true, rememberedMode: 'ask', globalDefault: 'bypass' })).toEqual({ mode: 'ask', fallbackFrom: null })
     const readOnlyProfile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: 'Reviewer', agent: 'codex', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 })
     expect(resolveDraftPermissionMode({ ...base, profile: readOnlyProfile, globalDefault: 'bypass' })).toEqual({ mode: 'readOnly', fallbackFrom: null })
+    // Held to reading by its instructions, it starts in the read-only mode where its agent has one, and the pick goes.
+    expect(resolveDraftPermissionMode({ ...base, profile: readOnlyProfile, globalDefault: 'bypass', readsByInstruction: true })).toEqual({ mode: 'readOnly', fallbackFrom: null })
+    expect(resolveDraftPermissionMode({ ...base, profile: readOnlyProfile, explicitMode: 'bypass', readsByInstruction: true })).toEqual({ mode: 'bypass', fallbackFrom: null })
+    const geminiReader = AgentProfile.parse({ ...readOnlyProfile, agent: 'gemini' })
+    expect(resolveDraftPermissionMode({ ...base, agent: 'gemini', offeredModes: ['ask', 'acceptEdits', 'plan'], profile: geminiReader, readsByInstruction: true })).toEqual({ mode: 'ask', fallbackFrom: null })
   })
 
   it('preselects the global default, explains fallback clearly, and highlights auto/bypass descriptions', () => {

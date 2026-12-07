@@ -1,6 +1,6 @@
 import type { AgentProfile, WorkFailureNotice, WorkFailureReason } from '@antumi/protocol'
 import { randomUUID } from 'node:crypto'
-import { agentDescriptor, agentSupportsReadOnly, agentSupportsSquadPlanning, checkSquadStart, type ChatPermissionMode, SquadFields, squadModes, squadReadOnlyIssues, squadWorkOpen, squadWorkActive, type AgentKind, type ChatItem, type Conversation, type Squad, type SquadPlanRef, type SquadReadOnlyIssue, type SquadRun, type SquadWork, type Task, type TaskLaunchOptions } from '@antumi/protocol'
+import { takesWork, agentSupportsSquadPlanning, checkSquadStart, type ChatPermissionMode, SquadFields, squadModes, squadWorkOpen, squadWorkActive, type AgentKind, type ChatItem, type Conversation, type Squad, type SquadPlanRef, type SquadRun, type SquadWork, type Task, type TaskLaunchOptions } from '@antumi/protocol'
 import { readerMode } from './agent-profile-service'
 import type { ConversationService } from './conversation-service'
 import type { TaskService } from './task-service'
@@ -13,13 +13,6 @@ type Chats = Pick<ConversationService, 'get' | 'create' | 'continue' | 'send' | 
 const failure = (error: unknown) => error instanceof Rejection ? error.reason : error instanceof Error ? error.message : String(error)
 const refOf = (work: SquadWork) => `squad:${work.id}`
 const openingRef = (runId: string) => `squad-opening:${runId}`
-
-export function squadReadOnlyReason(issue: SquadReadOnlyIssue): string {
-  const label = agentDescriptor(issue.agent).label
-  return issue.leader
-    ? `队长「${issue.memberName}」使用的 ${label} 不支持只读模式，请在团队设置中更换为支持只读的外部智能体`
-    : `只读成员「${issue.memberName}」使用的 ${label} 不支持只读模式，请在团队设置中更换为支持只读的外部智能体，或将该成员切换为开发测试`
-}
 
 type SquadRunPolicy = {
   snapshot(taskId: string): Squad | null
@@ -45,6 +38,7 @@ export class SquadService {
       if (!this.profileFor) throw new Rejection('profile-unavailable')
       const profile = this.profileFor(member.profileId)
       if (member.capability === 'develop' && profile.capability !== 'develop') throw new Rejection('agent-call-forbidden', '只读智能体不能作为开发成员')
+      if (!takesWork(profile)) throw new Rejection('profile-coordinator', `「${profile.name}」只协调，不能当团队成员`)
       return { ...member, profile, agent: profile.agent, model: profile.model, effort: profile.effort, modelProvider: profile.modelProvider }
     }) }
   }
@@ -57,13 +51,10 @@ export class SquadService {
   private memberAllowed(member: Squad['members'][number]): void { for (const policy of this.runPolicies) policy.memberAllowed(member) }
   async close(): Promise<void> { this.closed = true; await Promise.allSettled([...this.chains.values()]); this.store.close() }
   list(): Squad[] { return this.store.list() }
-  private assertReadOnlySupported(squad: Pick<Squad, 'members' | 'leaderId'>): void {
-    const issue = squadReadOnlyIssues(squad)[0]
-    if (issue) throw new Rejection('squad-read-only-unsupported', squadReadOnlyReason(issue))
-  }
+  // Its leader and read-only work are held to their role by their instructions, so any agent kind
+  // takes a seat: the roster is checked as resolve checks it.
   private validateFields(fields: SquadFields): void {
-    const squad = this.resolve({ ...SquadFields.parse(fields), id: '', archivedAt: null, createdAt: 0, updatedAt: 0 })
-    this.assertReadOnlySupported(squad)
+    this.resolve({ ...SquadFields.parse(fields), id: '', archivedAt: null, createdAt: 0, updatedAt: 0 })
   }
   create(fields: SquadFields): Squad {
     this.validateFields(fields)
@@ -131,7 +122,6 @@ export class SquadService {
       if (this.busy(task.id)) throw new Rejection('squad-busy')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
-      this.assertReadOnlySupported(squad)
       for (const policy of this.runPolicies) await policy.beforeStart(task.id)
       const mode = options.permissionMode ?? 'ask'
       if (!squadModes(squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
@@ -215,7 +205,6 @@ export class SquadService {
       if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
-      this.assertReadOnlySupported(squad)
       const mode = options.permissionMode ?? 'ask'
       if (!squadModes(squad, allowBypass).includes(mode)) throw new Rejection('chat-option-invalid', '团队开发成员不共同支持此权限模式')
       const leader = squad.members.find((member) => member.id === squad.leaderId)!
@@ -285,10 +274,6 @@ export class SquadService {
       if (run.summary) throw new Rejection('squad-finishing')
       const member = run.squad.members.find((each) => each.id === memberId)
       if (!member || memberId === run.squad.leaderId || (capability === 'develop' && member.capability !== 'develop')) throw new Rejection('squad-member-invalid')
-      if (capability === 'readOnly' && !agentSupportsReadOnly(member.agent)) {
-        const suffix = member.capability === 'develop' ? '或选择开发测试' : ''
-        throw new Rejection('squad-read-only-unsupported', `成员「${member.name}」使用的 ${agentDescriptor(member.agent).label} 不支持只读模式，请改派支持只读的成员${suffix}`)
-      }
       this.memberAllowed(member)
       if (retryOf && !this.retryableWork(run, retryOf)) {
         throw new Rejection('squad-work-not-retryable', '只能重试失败或已取消的工作；派新工作时不要传 retryOf，直接重新派单')
@@ -317,9 +302,6 @@ export class SquadService {
       if (run.state !== 'running' && run.state !== 'paused') throw new Rejection('not-running')
       const target = run.works.find((each) => each.id === workId)
       const member = run.squad.members.find((each) => each.id === target?.memberId)
-      if (target?.capability === 'readOnly' && member && !agentSupportsReadOnly(member.agent)) {
-        throw new Rejection('squad-read-only-unsupported', `成员「${member.name}」使用的 ${agentDescriptor(member.agent).label} 不支持只读模式，无法重试这项只读工作`)
-      }
       const work = this.retireRetry(run, workId)
       const at = Date.now()
       this.announce(this.store.patchRun(id, { works: [...this.store.run(id).works, { ...work, id: randomUUID(), retryOf: work.id, conversationId: null, state: 'queued', result: null, error: null, delivered: false, createdAt: at, updatedAt: at }] }))
@@ -404,7 +386,6 @@ export class SquadService {
     const task = this.tasks.get(taskId)
     if (task.status === 'abandoned' || task.status === 'pending') throw new Rejection('not-running')
     const leader = latest.squad.members.find((member) => member.id === latest.squad.leaderId)
-    if (leader) this.assertReadOnlySupported({ members: [leader], leaderId: leader.id })
     if (this.tasks.isLaunching(taskId)) throw new Rejection('run-in-progress')
     const run = this.reconcileOpening(latest)
     if (!run.openingPending) {

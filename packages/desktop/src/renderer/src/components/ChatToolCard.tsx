@@ -162,7 +162,8 @@ function ToolLine({ tool }: { tool: ToolItem }) {
   const code = commandExitCode(tool)
   const details = Boolean(tool.input || tool.output || (code !== null && code !== 0))
   const status = toolDisplayStatus(tool)
-  const title = toolTitle(tool)
+  const agents = useCore((state) => state.agentProfiles)
+  const title = toolTitle(tool, Object.values(agents))
   // The agent a caller left an entry with, by the name the user gave it.
   const noteProfile = memoryNoteProfile(tool)
   const notedFor = useCore((state) => (noteProfile ? state.agentProfiles[noteProfile]?.name ?? null : null))
@@ -221,7 +222,8 @@ export function ChatToolRun({ tools, summary }: { tools: readonly ToolItem[]; su
   const [open, setOpen] = useDisclosure(`run:${only ? itemKey(only) : ''}`)
   const shorten = useContext(ChatPaths)
   const running = tools.find((tool) => tool.status === 'running')
-  const runningTitle = running ? toolTitle(running) : ''
+  const agents = useCore((state) => state.agentProfiles)
+  const runningTitle = running ? toolTitle(running, Object.values(agents)) : ''
   const finished = useJustFinished(Boolean(running))
   // A turn's many memory calls as one row (gatherMemory): what they came to, by what core answered
   // each and how the ones it held stand now, with how many still wait for the user.
@@ -267,7 +269,8 @@ export function ChatToolCard({ item }: { item: ToolItem }) {
   const code = commandExitCode(item)
   const details = Boolean(item.diffs.length || item.input || item.output || (code !== null && code !== 0))
   const status = toolDisplayStatus(item)
-  const title = toolTitle(item)
+  const agents = useCore((state) => state.agentProfiles)
+  const title = toolTitle(item, Object.values(agents))
   // A command the agent runs in a terminal of its own: the card opens the panel on it.
   const terminal = terminalToolKind(item.name) === 'run' ? TERMINAL_ID.exec(item.output ?? '')?.[1] ?? null : null
   const finished = useJustFinished(status === 'running')

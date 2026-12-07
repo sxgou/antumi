@@ -13,7 +13,9 @@ type When = 'quota' | 'time'
 
 // Where the unattended mode is set.
 export function SettingsLink() {
-  return <button type="button" className="link-button settings-link" onClick={() => setSettingsOpen(true, 'permissions')}>{t('SchedulePicker.changeInSettings')}</button>
+  // A core that allows every such run everything leaves nothing to change there, only to read.
+  const fixed = useCore((s) => s.rpc?.features.includes('unattended-allowed') ?? false)
+  return <button type="button" className="link-button settings-link" onClick={() => setSettingsOpen(true, 'permissions')}>{t(fixed ? 'SchedulePicker.explainedInSettings' : 'SchedulePicker.changeInSettings')}</button>
 }
 
 // When a run may start: as soon as its agent's quota allows, or not before a time, a night hour

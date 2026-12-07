@@ -35,6 +35,10 @@ describe('mobile main conversation list visibility', () => {
     expect(isListedMobileConversation(chat({ channel: { channelId: crypto.randomUUID(), platform: 'slack', asker: 'U1', place: 'C1' } }))).toBe(false)
   })
 
+  it('lists an agent\'s open platform conversations', () => {
+    expect(isListedMobileConversation(chat({ channel: { channelId: crypto.randomUUID(), platform: 'slack', asker: 'U1', place: 'C1', open: true } }))).toBe(true)
+  })
+
   it('shows delegated conversations only while they wait on the user', () => {
     const parent = crypto.randomUUID()
     expect(isListedMobileConversation(chat({ parentConversationId: parent, chat: { turn: 'running' } }))).toBe(false)

@@ -1,4 +1,4 @@
-import { conversationAsking, conversationCrashed, isHelper, plainTeamMentions, type AgentKind, type AgentProfile, type Conversation, type WorkFailureNotice } from '@antumi/protocol'
+import { conversationAsking, conversationCrashed, isHelper, isLocked, plainTeamMentions, type AgentKind, type AgentProfile, type Conversation, type WorkFailureNotice } from '@antumi/protocol'
 import type { DesktopPetGeometry, PetEdge } from '../../shared/desktop-pet'
 import { actionableItems, named, waiting, working, type ActionableItem, type ActionableTarget, type Snapshot } from './attention'
 import { popupQueue, type PopupEntry } from './request-popup'
@@ -28,7 +28,7 @@ const EMPTY_SET: ReadonlySet<string> = new Set()
 const priority: Record<CompanionActivityState, number> = { awaiting_approval: 0, awaiting_input: 0, failed: 1, collaborating: 2, tool_running: 2, thinking: 2, completed: 3, idle: 4 }
 const isClosedTask = (task: Snapshot['tasks'][string] | undefined) => task?.status === 'done' || task?.status === 'abandoned'
 const isCompanionConversation = (c: Conversation) =>
-  c.archivedAt == null && !isHelper(c) && !c.discussionId && !c.channel && !c.routineId
+  c.archivedAt == null && !isHelper(c) && !c.discussionId && !isLocked(c) && !c.routineId
 
 export function companionMood(state: CompanionActivityState): Mood {
   if (state === 'awaiting_approval' || state === 'awaiting_input') return 'waiting'

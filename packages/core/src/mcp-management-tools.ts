@@ -77,8 +77,11 @@ function editTool<M extends RpcMethod>(name: string, feature: string, descriptio
 const EditId = z.object({ id: z.string().uuid() })
 // The mode a profile works in when delegated to is the user's to set: an agent setting it could hand
 // its own work to a member asking nothing. Who it answers is the user's too: an agent could put
-// one on a chat platform, or take one off. An edit keeps what the user set.
-const ProfileInput = AgentProfileFields.omit({ delegationMode: true, audience: true })
+// one on a chat platform, or take one off. Its permissions least of all: an agent could allow
+// itself everything. Nor where its home conversation works: an agent could point one at any folder.
+// Nor whether it only coordinates: that is how far the user lets it go in the projects.
+// Nor its face, which the user rerolls. An edit keeps what the user set.
+const ProfileInput = AgentProfileFields.omit({ delegationMode: true, audience: true, permissions: true, projectPaths: true, coordinator: true, avatar: true })
 
 const tools = [
   tool(MANAGEMENT_TOOLS.profileList, 'agent-profiles',
@@ -88,7 +91,7 @@ const tools = [
     '创建「我的智能体」配置，不会启动会话或修改已有配置。name 和 agent 必填，其余沿用现有默认值；capability 默认只读，开发角色需显式设为 develop。创建前先查已有配置；成功返回配置和 ID。',
     'agentProfiles.save', ProfileInput.strict()),
   editTool(MANAGEMENT_TOOLS.profileUpdate, 'agent-profiles',
-    '修改已保存的「我的智能体」配置。id 必填，只传要改的字段，未传的字段保持原值；数组字段（skills、mcpServers、callableProfiles）整体替换。先查询配置获取 ID 和当前值；不会启动会话，已在运行的会话不受影响。成功返回修改后的配置。',
+    '修改已保存的「我的智能体」配置。id 必填，只传要改的字段，未传的字段保持原值；数组字段（skills、mcpServers、callableProfiles）整体替换。先查询配置获取 ID 和当前值；不会启动会话，已在运行的会话不受影响，智能体的常驻会话从下一条消息起按新配置。成功返回修改后的配置。',
     ProfileInput.partial().extend(EditId.shape).strict(), '智能体配置', (rpc) => rpc.call('agentProfiles.list', {}),
     'agentProfiles.save', rpcMethods['agentProfiles.save'].params),
   tool(MANAGEMENT_TOOLS.squadList, 'squads',
@@ -114,11 +117,11 @@ const tools = [
     '列出周期例程，包含 ID、周期、任务指令、启用状态、下次执行时间及最近一次结果。只读。',
     'routines.list', rpcMethods['routines.list'].params),
   tool(MANAGEMENT_TOOLS.routineCreate, 'routines',
-    '创建例程，每次执行新开会话。schedule 支持 hourly、daily、weekdays、weekly 和 manual；hourly 可指定 minute（0 到 59 的整数，省略时在整点触发）。时刻按 Antumi core 所在机器的本地时区，weekly.days 中 0 是周日。target.kind 为 new，指定外部智能体 agent（或 auto）、项目绝对路径 projectPaths 和工作指令 text；enabled 默认 true。返回例程和下次执行时间。',
-    'routines.create', rpcMethods['routines.create'].params.strict()),
+    '创建例程，默认每次执行新开会话。schedule 支持 hourly、daily、weekdays、weekly 和 manual；hourly 可指定 minute（0 到 59 的整数，省略时在整点触发）。时刻按 Antumi core 所在机器的本地时区，weekly.days 中 0 是周日。target.kind 为 new，指定外部智能体 agent（或 auto）、项目绝对路径 projectPaths 和工作指令 text；kind 为 profile 时交给已保存的智能体 profileId 执行，into 取 new（每次新开会话）或 home（发到它的常驻会话，projectPaths 传空数组）。enabled 默认 true。返回例程和下次执行时间。',
+    'routines.create', rpcMethods['routines.create'].params.omit({ patrol: true }).strict()),
   tool(MANAGEMENT_TOOLS.routineUpdate, 'routines',
     '修改例程。id 必填，只传要改的字段：title、schedule、target 或 enabled（false 暂停、true 恢复），未传的保持原值；schedule 和 target 整体替换，格式同 antumi_routine_create；替换 hourly 调度时省略 minute 会恢复整点触发。先查询例程获取 ID 和当前设置；正在执行的那次不受影响。返回修改后的例程和下次执行时间。',
-    'routines.update', rpcMethods['routines.update'].params.strict()),
+    'routines.update', rpcMethods['routines.update'].params.omit({ patrol: true }).strict()),
   tool(MANAGEMENT_TOOLS.skillList, 'skills-library',
     '列出 Antumi 已安装的技能仓库、仓库 ID、可用技能和启用策略。安装前检查是否已有，启用前从结果选择技能名称。只读。',
     'skills.list', rpcMethods['skills.list'].params),

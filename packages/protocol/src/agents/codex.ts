@@ -25,6 +25,7 @@ export const codex: AgentDescriptor = {
   inlineVisualizations: 'codex',
   builtInChatCommands: Object.values(CODEX_CHAT_COMMANDS),
   cli: 'codex',
+  instructionDelivery: 'developer-instructions',
   setup: 'account',
   modes: {
     ask: { label: '逐项确认', description: '每一步都先问你' },

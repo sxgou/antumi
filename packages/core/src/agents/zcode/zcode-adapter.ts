@@ -13,6 +13,11 @@ export const zcode: AgentAdapter = {
   kind: 'zcode',
   // Its own, winning a name, then the Agent Skills folder (adapters/src/skills/roots.ts in ZCode).
   globalSkillDirs: () => [path.join(os.homedir(), '.zcode', 'skills'), path.join(os.homedir(), '.agents', 'skills')],
+  nativeRuleFiles: () => [
+    { path: path.join(os.homedir(), '.zcode', 'AGENTS.md'), kind: 'AGENTS.md' },
+    { path: path.join(os.homedir(), '.zcode', 'CLAUDE.md'), kind: 'CLAUDE.md' },
+    { path: path.join(os.homedir(), '.zcode', 'rules'), kind: 'rules' }
+  ],
   maintenance: { packageName: 'zcode-app-cli' },
   createDriver: (stageId, options) => new ZCodeAppServer(stageId, options),
   command: zcodeCommand,

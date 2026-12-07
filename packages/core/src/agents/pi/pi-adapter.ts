@@ -22,6 +22,13 @@ export const pi: AgentAdapter = {
   kind: 'pi',
   // Its agent folder's, then the Agent Skills folder; not Claude Code's (config.js in Pi 1.3).
   globalSkillDirs: (env) => [path.join(env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent'), 'skills'), path.join(os.homedir(), '.agents', 'skills')],
+  nativeRuleFiles: (env) => {
+    const root = env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent')
+    return [
+      { path: path.join(root, 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(root, 'SYSTEM.md'), kind: 'SYSTEM.md' }
+    ]
+  },
   transcripts: piTranscripts(),
   maintenance: {
     packageName: '@earendil-works/pi-coding-agent',

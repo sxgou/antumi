@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { agentSupportsReadOnly, type AgentKind, type ChatPermissionMode, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
+import { agentSupportsReadOnly, squadReadOnlyIssues, type AgentKind, type ChatPermissionMode, type AgentProfile, type Squad, type SquadFields, type SquadMember, type SquadReadOnlyIssue, type SquadRun } from '@antumi/protocol'
 import { perform, selectSquad, useCore } from './core-store'
 import { setPreference, usePreferences } from './preferences'
 import { replaySummaryChanges } from './attention-summaries'
@@ -95,4 +95,13 @@ export function useSquadRuns(taskId: string): SquadRun[] {
     return () => { current = false; off() }
   }, [rpc, taskId])
   return Object.values(runs).filter((run) => run.taskId === taskId).sort((a, b) => b.createdAt - a.createdAt)
+}
+
+// What keeps a team's leader or read-only member off its agent kind: nothing on a core that holds them
+// to their role by their instructions (feature read-only-by-instruction); else a kind with no read-only mode.
+export function squadSeatIssues(squad: Pick<Squad, 'members' | 'leaderId'>, byInstruction: boolean): SquadReadOnlyIssue[] {
+  return byInstruction ? [] : squadReadOnlyIssues(squad)
+}
+export function readOnlySeat(agent: AgentKind, byInstruction: boolean): boolean {
+  return byInstruction || agentSupportsReadOnly(agent)
 }

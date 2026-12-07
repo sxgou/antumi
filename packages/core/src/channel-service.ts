@@ -9,34 +9,45 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_CHANNEL_IMAGES,
   agentDescriptor,
+  agentQuestionCallIds,
+  agentResultCallIds,
   allowsChannels,
   channelPlatform,
+  channelTurnTimeoutSec,
+  checkChannelProfile,
+  checkTaskProfile,
+  isLocked,
+  routineProfileRun,
   type AgentKind,
   type AgentProfile,
   type Channel,
+  type ChatPermissionMode,
+  type Conversation,
   type ChannelCredentialKey,
   type ChannelInput,
   type ChannelReadiness,
   type ChannelRequest,
   type ChannelState,
   type ChannelTaskFeedback,
-  type ChannelPlatform,
   type ChannelTaskReport,
   type ChannelToolCall,
   type ChannelToolSpec,
   type ChatItem,
+  type RoutineProfileRun,
   type Task
 } from '@antumi/protocol'
+import { midTurn } from './delegation-delivery-service'
 import { ChannelGatewayToCore, type ChannelAction, type ChannelEvent, type CoreToChannelGateway, type PlatformAnswer, type PlatformGrant, type PlatformMcpCall, type DeliveryFailure, type WecomPost, type WecomReply } from './channel-gateway-ipc'
 import { channelMessages, channelNotice, redact, withoutMachinePaths } from './channel-output'
 import type { ChannelStore, ChannelThread, OutboxOp, OutboxPayload, StoredChannel, StoredRequest } from './channel-store'
 import type { CardOut, ChannelTaskCards } from './channel-task-cards'
 import type { ChannelTaskReports, ReportPost } from './channel-task-reports'
+import { named } from './channel-prompt'
 import { CHANNEL_TOOLS, CHANNEL_TOOL_NAMES, ChannelToolError, runChannelTool } from './channel-tools'
 import { PLATFORM_PREFIX, agentToolName, callTarget, createdDoc, givenTools, placed, platformSpecs, platformToolOf, resultText, writesWith } from './channel-tools/platform'
 import type { TaskService } from './task-service'
 import { projectsOf } from './channel-tools/project'
-import type { ConversationService } from './conversation-service'
+import type { ConversationService, OwnerRequest } from './conversation-service'
 import type { CredentialStore } from './credential-store'
 import { Rejection } from './rejection'
 import { isSqliteBusy } from './sqlite-busy'
@@ -62,11 +73,6 @@ const TITLE_CHARS = 60
 // How long core waits on the platform for one of its tools, and keeps the tools it listed.
 const PLATFORM_WAIT_MS = 60_000
 const PLATFORM_LIST_KEPT_MS = 10 * 60_000
-// A platform's name within Chinese text: a Latin one (Lark) set apart by spaces, as the interface writes it.
-const named = (platform: ChannelPlatform) => {
-  const { label } = channelPlatform(platform)
-  return /^[A-Za-z]/.test(label) ? ` ${label} ` : label
-}
 // Said to the agent of a channel that gives it the platform's tools, after the fixed rules.
 const platformRules = (platform: string) => [
   `你还可以用 lark_ 开头的工具，以机器人的身份读写${platform}文档；只能读写分享给机器人的文档。`,
@@ -84,6 +90,9 @@ const SAY = {
   otherFiles: '只支持图片，其他文件请贴文字。',
   failed: '现在答不了，请稍后再试。',
   timeout: '这个问题查太久了，换个更具体的问法试试。',
+  // An open conversation's agent waits on an approval only the owner may give, in Antumi.
+  ownerWaits: '这一步需要主人确认，已经通知主人，确认后会继续。',
+  ownerTimeout: '等主人确认超时了，这次没有做完。',
   restarted: '我刚才重启了，这个问题没答完，请再问一次。',
   noAnswer: '没有查到可以回答的内容。',
   redactedNote: '（回答里有疑似密钥的内容，已隐藏）'
@@ -117,9 +126,12 @@ export const forkChannelGateway: ChannelGatewayLauncher = (onMessage, onExit) =>
 }
 
 export type ChannelServiceOptions = {
-  conversations: Pick<ConversationService, 'create' | 'get' | 'continue' | 'send' | 'interrupt' | 'replyOf' | 'chatPage' | 'delete' | 'capacityAvailable' | 'stop'>
+  conversations: Pick<ConversationService, 'create' | 'get' | 'continue' | 'send' | 'interrupt' | 'replyOf' | 'chatPage' | 'delete' | 'capacityAvailable' | 'stop' | 'unattendedStartMode' | 'markUnattended' | 'markHeld' | 'awaitsApproval' | 'turnOver'>
   // The agent a channel speaks as; null once it is gone.
   profile: (id: string) => AgentProfile | null
+  // The mode the user holds an agent to, as its agent has it (AgentProfileService.heldMode): what an
+  // open conversation of one that waits for the user runs in.
+  heldMode?: (profile: AgentProfile) => Promise<ChatPermissionMode | null>
   credentials: Pick<CredentialStore, 'get' | 'set' | 'delete'>
   recentProjects: () => readonly string[]
   isRepo: (dir: string) => Promise<boolean>
@@ -141,9 +153,14 @@ export type ChannelServiceOptions = {
   launch?: ChannelGatewayLauncher
   now?: () => number
   home?: string
+  // The conversation that handed out the task a conversation works on, or the team it works in,
+  // null for any other: what its agent leaves for the owner is said in that one's thread, as a member's is.
+  handedOutBy?: (conversation: Conversation) => string | null
 }
 
 type ReplyAddress = { place: string; thread: string | null; wecom?: WecomReply }
+// The question a tool's call is made for, and what refuses it at the moment it is asked.
+type Calling = { request: StoredRequest | null; refused: () => string | null }
 
 function permitted(channel: StoredChannel, user: string, direct: boolean, place: string): boolean {
   return channel.allowedUsers.includes(user) && (direct ? channel.allowDirect : channel.allowedPlaces.includes(place))
@@ -191,6 +208,8 @@ export class ChannelService {
   private readonly listed = new Map<string, { key: string; at: number; specs: ChannelToolSpec[] }>()
   // Conversations whose agent started with other tools than its channel now gives: started again before their next question.
   private readonly retooled = new Set<string>()
+  // Questions whose asker was told their answer waits on the owner: once is enough.
+  private readonly toldWaiting = new Set<string>()
 
   constructor(private readonly store: ChannelStore, private readonly options: ChannelServiceOptions) {
     this.now = options.now ?? Date.now
@@ -253,6 +272,11 @@ export class ChannelService {
     return this.store.channels().some((each) => each.profileId === profileId)
   }
 
+  // Whether each of an agent's connections is open: what its agent kind must stay able to do.
+  openings(profileId: string): boolean[] {
+    return this.store.channels().filter((each) => each.profileId === profileId).map((each) => each.open === true)
+  }
+
   async save(input: ChannelInput): Promise<Channel> {
     const { id, credentials = {}, ...fields } = input
     const existing = id ? this.store.channel(id) : null
@@ -261,7 +285,19 @@ export class ChannelService {
     const profile = this.options.profile(fields.profileId)
     if (!profile || profile.archivedAt != null) throw new Rejection('agent-profile-not-found', 'the agent is gone')
     if (!allowsChannels(profile)) throw new Rejection('profile-not-for-channels', 'the agent is not set to answer from chat platforms')
-    if (!agentDescriptor(profile.agent).capabilities.lockdown) throw new Rejection('agent-no-lockdown', `${agentDescriptor(profile.agent).label} cannot answer from a chat platform`)
+    // Locked or open is the user's for each connection. Left out, as a client from before leaves
+    // it, it stays as stored; a new one left out is locked.
+    const open = fields.open ?? existing?.open ?? false
+    const unfit = checkChannelProfile(profile, open)
+    if (unfit) throw new Rejection(unfit, `${agentDescriptor(profile.agent).label} cannot answer from a chat platform`)
+    // The agent its tasks are given to is one that takes tasks; one named before that no longer
+    // does stays named, and its tasks then go to no saved agent (TaskService.createChannelTask).
+    const taskProfileId = fields.taskProfileId !== undefined ? fields.taskProfileId : existing?.taskProfileId
+    const openTurnTimeoutSec = fields.openTurnTimeoutSec !== undefined ? fields.openTurnTimeoutSec : existing?.openTurnTimeoutSec
+    if (taskProfileId && taskProfileId !== existing?.taskProfileId) {
+      const unfit = checkTaskProfile(this.options.profile(taskProfileId))
+      if (unfit) throw new Rejection(unfit, 'the agent its tasks are given to cannot take a task')
+    }
     // One it already reads stays though it has fallen out of the recent list, or every later save would fail.
     const recent = new Set([...this.options.recentProjects(), ...(existing?.projectPaths ?? [])])
     const projectPaths = [...new Set(fields.projectPaths ?? [])]
@@ -306,8 +342,12 @@ export class ChannelService {
       taskCards: fields.taskCards !== undefined ? fields.taskCards : existing?.taskCards,
       // A client from before it leaves it out: what was chosen stays.
       reportTasks: fields.reportTasks ?? existing?.reportTasks,
+      ...(taskProfileId ? { taskProfileId } : {}),
       dailyPerUser: fields.dailyPerUser ?? 20, dailyTotal: fields.dailyTotal ?? 200, maxConcurrent: fields.maxConcurrent ?? 2,
       turnTimeoutSec: fields.turnTimeoutSec ?? 300,
+      open,
+      // Left out keeps it, as a client from before leaves it; null clears it.
+      ...(openTurnTimeoutSec != null ? { openTurnTimeoutSec } : {}),
       tenant: botId ? `wecom:${botId}` : reconnects ? null : existing.tenant, tenantName: reconnects ? null : existing.tenantName, botUserId: reconnects ? null : existing.botUserId,
       id: existing?.id ?? randomUUID(), profileId: fields.profileId, platform: fields.platform, createdAt: existing?.createdAt ?? now, updatedAt: now
     }
@@ -319,9 +359,12 @@ export class ChannelService {
       if (botId) this.savingBots.delete(botId)
     }
     if (reconnects || !next.enabled) this.states.delete(next.id)
-    if (existing && givenTools(next.platform, existing.platformTools).join() !== givenTools(next.platform, next.platformTools).join()) {
-      this.listed.delete(next.id)
-      for (const conversation of this.store.conversationsOf(next.id)) this.retooled.add(conversation)
+    const platformTools = existing && givenTools(next.platform, existing.platformTools).join() !== givenTools(next.platform, next.platformTools).join()
+    // An open conversation is given task_create only where tasks may be collected.
+    const taskTools = existing && Boolean(existing.allowTaskCreation) !== Boolean(next.allowTaskCreation)
+    if (platformTools) this.listed.delete(next.id)
+    if (platformTools || taskTools) {
+      for (const conversation of this.store.conversationsOf(next.id)) if (platformTools || this.answering(conversation)?.open) this.retooled.add(conversation)
     }
     this.sync()
     this.tick()
@@ -400,10 +443,18 @@ export class ChannelService {
   // channel has now, and written down against the question it is answering.
   // The tools a conversation's agent is started with: the registry's and those its channel gives.
   toolNames(conversationId: string): string[] {
-    const channel = this.channelOf(conversationId)
-    const own = channel && channelPlatform(channel.platform).features.tasks !== false
-      ? CHANNEL_TOOL_NAMES : CHANNEL_TOOLS.filter((tool) => tool.readOnly !== false).map((tool) => tool.name)
+    const answering = this.answering(conversationId)
+    const channel = answering?.channel ?? null
+    const own = answering?.open ? this.openOwn(answering.channel).map((tool) => tool.name)
+      : channel && channelPlatform(channel.platform).features.tasks !== false
+        ? CHANNEL_TOOL_NAMES : CHANNEL_TOOLS.filter((tool) => tool.readOnly !== false).map((tool) => tool.name)
     return [...own, ...(channel ? givenTools(channel.platform, channel.platformTools).map(agentToolName) : [])]
+  }
+
+  // The registry's tools an open conversation is given beside the platform's: it has the projects
+  // themselves, so only collecting tasks, where its channel lets it.
+  private openOwn(channel: StoredChannel): typeof CHANNEL_TOOLS {
+    return channel.allowTaskCreation && channelPlatform(channel.platform).features.tasks !== false ? CHANNEL_TOOLS.filter((tool) => tool.readOnly === false) : []
   }
 
   // What its agent is told of the platform's tools, where its channel gives some.
@@ -415,9 +466,10 @@ export class ChannelService {
   // The tools as its MCP server lists them. The platform's are described as the platform last
   // described them; where it cannot be asked, they are left out rather than guessed.
   async toolSpecs(conversationId: string): Promise<ChannelToolSpec[]> {
-    const channel = this.channelOf(conversationId)
-    const own = CHANNEL_TOOLS
-      .filter((tool) => tool.readOnly !== false || (channel && channelPlatform(channel.platform).features.tasks !== false))
+    const answering = this.answering(conversationId)
+    const channel = answering?.channel ?? null
+    const own = (answering?.open ? this.openOwn(answering.channel) : CHANNEL_TOOLS
+      .filter((tool) => tool.readOnly !== false || (channel && channelPlatform(channel.platform).features.tasks !== false)))
       .map(({ name, description, inputSchema, readOnly }) => ({ name, description, inputSchema, readOnly: readOnly !== false }))
     const given = channel ? givenTools(channel.platform, channel.platformTools) : []
     if (!channel || given.length === 0) return own
@@ -432,23 +484,45 @@ export class ChannelService {
   }
 
   private channelOf(conversationId: string): StoredChannel | null {
-    let channelId: string | undefined
-    try { channelId = this.options.conversations.get(conversationId).channel?.channelId } catch { return null }
-    return channelId ? this.store.channel(channelId) : null
+    return this.answering(conversationId)?.channel ?? null
+  }
+
+  // The channel a conversation answers for, and whether its agent was opened there (isLocked).
+  private answering(conversationId: string): { channel: StoredChannel; open: boolean } | null {
+    let conversation: Conversation
+    try { conversation = this.options.conversations.get(conversationId) } catch { return null }
+    const channel = conversation.channel ? this.store.channel(conversation.channel.channelId) : null
+    return channel ? { channel, open: !isLocked(conversation) } : null
   }
 
   // Whether the question a conversation is answering may still have what it is asking for: its
   // channel on, that question still the one running, the asker and the chat still let in, the same
   // workspace. Asked at each call that does something, since settings change mid-answer. Null when it may.
   private refusedNow(channelId: string, conversationId: string, request: StoredRequest | null): string | null {
+    if (!this.store.channel(channelId)?.enabled) return '这个接入当前停用了。'
+    if (!request || this.store.runningIn(conversationId)?.id !== request.id) return '只能在处理当前提问时使用。'
+    return this.refusedFor(channelId, request)
+  }
+
+  // The same but for the question running: its channel on, its asker and chat still let in. What an
+  // open conversation does in any turn is checked so, against its latest question.
+  private refusedFor(channelId: string, request: StoredRequest): string | null {
     const current = this.store.channel(channelId)
-    const active = this.store.runningIn(conversationId)
     if (!current?.enabled) return '这个接入当前停用了。'
-    if (!request || active?.id !== request.id) return '只能在处理当前提问时使用。'
     if (request.tenant !== current.tenant || !current.allowedUsers.includes(request.asker) || (request.direct ? !current.allowDirect : !current.allowedPlaces.includes(request.place))) {
       return '提问人或聊天已不在接入的授权范围内。'
     }
     return null
+  }
+
+  // The question a tool's call is made for, and what refuses it now. Locked, only the question
+  // running, while it runs. Open, any turn is the asker's work, whoever began it: the question
+  // running or else the latest, while its asker is let in.
+  private callingFor(conversationId: string, channelId: string, open: boolean): Calling {
+    const running = this.store.runningIn(conversationId)
+    if (!open) return { request: running, refused: () => this.refusedNow(channelId, conversationId, running) }
+    const request = running ?? this.store.latestIn(conversationId)
+    return { request, refused: () => (request ? this.refusedFor(channelId, request) : '只能在处理当前提问时使用。') }
   }
 
   // What was asked of a gateway that is gone gets no answer.
@@ -480,7 +554,7 @@ export class ChannelService {
   // channel, the asker still let in, a document going only where the channel says, and the asker
   // let into a document the bot made for them. Nothing failed is tried again: a document made twice
   // is worse than one not made.
-  private async callPlatform(conversationId: string, channel: StoredChannel, request: StoredRequest | null, tool: string, args: unknown): Promise<{ text: string; isError: boolean }> {
+  private async callPlatform(channel: StoredChannel, { request, refused: refusal }: Calling, tool: string, args: unknown): Promise<{ text: string; isError: boolean }> {
     const given = givenTools(channel.platform, channel.platformTools)
     const name = platformToolOf(tool, given)
     const input: Record<string, unknown> = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {}
@@ -490,7 +564,7 @@ export class ChannelService {
       return { text, isError }
     }
     if (!name) return done('主人没有开放这个工具。', true, tool)
-    const refused = this.refusedNow(channel.id, conversationId, request)
+    const refused = refusal()
     if (refused || !request) return done(refused ?? '只能在处理当前提问时使用。', true, name)
     const sent = name === 'create-doc' ? placed(input, channel.docLocation) : input
     const answer = await this.askPlatform({ type: 'mcp', channelId: channel.id, method: 'tools/call', allowed: given, tool: name, arguments: sent })
@@ -512,7 +586,11 @@ export class ChannelService {
     const conversation = this.options.conversations.get(conversationId)
     const channel = conversation.channel ? this.store.channel(conversation.channel.channelId) : null
     if (!channel) throw new Rejection('channel-not-found', 'this conversation answers no channel')
-    const request = this.store.runningIn(conversationId)
+    // Open, it reads the projects itself: none of the registry's other tools, whatever its server lists.
+    const open = !isLocked(conversation)
+    if (open && !this.toolNames(conversationId).includes(tool)) return { text: '主人没有开放这个工具。', isError: true }
+    const calling = this.callingFor(conversationId, channel.id, open)
+    const { request } = calling
     if (channelPlatform(channel.platform).features.tasks === false) {
       const refused = this.refusedNow(channel.id, conversationId, request)
       if (refused || !request || request.wecom?.projects !== projectScope(channel) ||
@@ -520,7 +598,7 @@ export class ChannelService {
         return { text: refused ?? '主人没有开放这个工具。', isError: true }
       }
     }
-    if (tool.startsWith(PLATFORM_PREFIX)) return this.callPlatform(conversationId, channel, request, tool, args)
+    if (tool.startsWith(PLATFORM_PREFIX)) return this.callPlatform(channel, calling, tool, args)
     const tasks = this.options.tasks
     const result = await runChannelTool({
       roots: channel.projectPaths,
@@ -529,13 +607,13 @@ export class ChannelService {
           // Recheck at the write: settings or the running question may have changed meanwhile.
           const current = this.store.channel(channel.id)
           if (!current?.enabled || !current.allowTaskCreation) throw new ChannelToolError('这个接入当前不允许创建任务。')
-          if (!request || this.store.runningIn(conversationId)?.id !== request.id) throw new ChannelToolError('只能在处理当前提问时创建任务。')
-          const refused = this.refusedNow(channel.id, conversationId, request)
+          if (!request || (!open && this.store.runningIn(conversationId)?.id !== request.id)) throw new ChannelToolError('只能在处理当前提问时创建任务。')
+          const refused = calling.refused()
           if (refused) throw new ChannelToolError(refused)
           const allowed = projectsOf({ roots: current.projectPaths })
           const repos = projects.map((name) => allowed.find((project) => project.name === name)?.root)
           if (repos.some((repo) => repo === undefined)) throw new ChannelToolError('只能为当前授权项目创建任务。')
-          const task = tasks.createChannelTask({ title, details, repos: repos.filter((repo) => repo !== undefined), agent: this.options.taskAgent?.() ?? null, source: {
+          const task = tasks.createChannelTask({ title, details, repos: repos.filter((repo) => repo !== undefined), agent: this.options.taskAgent?.() ?? null, profileId: current.taskProfileId ?? null, source: {
             channelId: channel.id, requestId: request.id, conversationId, platform: channel.platform,
             tenant: request.tenant, asker: request.asker, place: request.place, messageId: request.messageId,
             thread: this.store.threadById(request.threadId)?.replyThread ?? null, direct: request.direct, text: request.text, createdAt: request.createdAt
@@ -549,10 +627,97 @@ export class ChannelService {
   }
 
   // A chat item of any conversation: the end of a turn may be the answer to a question.
+  // In an open conversation, a turn a returned result brought, once no question runs there, is
+  // posted to the thread; and any turn ending there may let a question waiting behind it start.
   conversationItems(conversationId: string, items: readonly ChatItem[]): void {
     if (!items.some((item) => item.kind === 'turn')) return
     const request = this.store.runningIn(conversationId)
     if (request) this.settle(request)
+    if (!this.answering(conversationId)?.open) return
+    if (!request) void this.postResults(conversationId, items).catch((error: unknown) => console.error('[antumi-core] posting a returned result failed', error))
+    queueMicrotask(() => this.tick())
+  }
+
+  // An approval in an open conversation is left for the owner while a question runs there: its
+  // asker is told once that it waits on them. What Antumi answers itself is never said.
+  // What an agent left for the owner (ConversationService.setOwnerAsked). An open conversation's
+  // own approvals are said in its thread (its tool questions with nobody there were answered
+  // already); so is any request of a member it delegated to, which only the owner may answer.
+  requestsLeft(conversationId: string, requests: readonly OwnerRequest[]): void {
+    if (requests.some((request) => request.kind === 'approval')) this.ownerAsked(conversationId)
+    let member: Conversation | null = null
+    try { member = this.options.conversations.get(conversationId) } catch { return }
+    const caller = member.agentCallId ? member.parentConversationId : this.options.handedOutBy?.(member)
+    if (!caller) return
+    for (const request of requests) this.ownerAsked(caller, `${conversationId}:${request.requestId}`)
+  }
+
+  // waiting: a request a member it delegated to left for the owner, by a key of its own. Said
+  // once a question too, while one runs; with none running, once for that request, to the thread
+  // of the latest question, while its asker is let in.
+  ownerAsked(conversationId: string, waiting?: string): void {
+    const answering = this.answering(conversationId)
+    const running = answering?.open ? this.store.runningIn(conversationId) : null
+    const request = running ?? (answering?.open && waiting ? this.store.latestIn(conversationId) : null)
+    const thread = request ? this.store.threadById(request.threadId) : null
+    const told = running ? running.id : `member:${waiting}`
+    if (!answering || !request || !thread || this.toldWaiting.has(told)) return
+    if (!running && (this.refusedFor(answering.channel.id, request) || (request.wecom && !this.wecomAllowed(answering.channel, request.place, request.wecom)))) return
+    this.toldWaiting.add(told)
+    const reply = this.replyTo(request, thread)
+    // On WeCom a message of its own, leaving the reply's stream open for the answer.
+    this.enqueue(answering.channel, running ? request.id : null, 'post', { ...reply, target: null, text: channelNotice(answering.channel.platform, SAY.ownerWaits), emoji: null, wecom: reply.wecom ? { ...reply.wecom, phase: 'extra' } : undefined })
+  }
+
+  // The replies of the turns returned results brought (delegations', teams'), or a member's
+  // question, which the caller may put to the thread in its own words, each posted once to
+  // the thread as an answer is, addressed as its latest question was. Nothing is charged and no
+  // question's record changes; only while its channel is on and that asker and chat are let in.
+  private async postResults(conversationId: string, items: readonly ChatItem[]): Promise<void> {
+    const ended = items.filter((item) => item.kind === 'turn' && item.state === 'completed')
+    if (ended.length === 0) return
+    let page: readonly ChatItem[]
+    try { page = this.options.conversations.chatPage(conversationId).items } catch { return }
+    for (const turn of ended) {
+      const at = page.findIndex((item) => item.id === turn.id && item.stageId === turn.stageId)
+      const asked = at < 0 ? undefined : page.slice(0, at).findLast((item) => item.kind === 'user')
+      // Only a turn a result or a member's question began: not the owner's, nor an asker's.
+      if (!asked || (agentResultCallIds(asked).length === 0 && agentQuestionCallIds(asked).length === 0)) continue
+      await this.postResult(conversationId, asked.id.slice('u:'.length))
+    }
+  }
+
+  private async postResult(conversationId: string, ref: string): Promise<void> {
+    const latest = this.store.latestIn(conversationId)
+    const channel = latest ? this.store.channel(latest.channelId) : null
+    const thread = latest ? this.store.threadById(latest.threadId) : null
+    if (!latest || !channel || !thread) return
+    const text = this.options.conversations.replyOf(conversationId, ref)
+    const email = await this.options.identity?.(this.options.profile(channel.profileId)?.agent ?? 'claude').catch(() => null) ?? null
+    const current = this.store.channel(channel.id)
+    if (!current) return
+    // A turn that said nothing has nothing to post.
+    const allowed = Boolean(text) && !this.refusedFor(current.id, latest) && (!latest.wecom || this.wecomAllowed(current, latest.place, latest.wecom))
+    const roots = projectsOf({ roots: current.projectPaths }).map(({ name, root }) => ({ name, root }))
+    const secret = latest.wecom ? this.options.credentials.get(credentialProvider(current), current.id)?.payload.secret : null
+    const hide = [email, secret].filter((value): value is string => !!value)
+    const { messages, redacted } = channelMessages(current.platform, text, { home: this.home, roots, hide })
+    const pieces = redacted ? [...messages, SAY.redactedNote] : messages
+    const addressed = this.replyTo(latest, thread)
+    // Taken once whether or not it may go now: a turn seen again later is not posted then.
+    const posted = this.store.transaction(() => {
+      if (!this.store.claimResult(conversationId, ref, current.id, this.now()) || !allowed || pieces.length === 0) return false
+      for (const message of pieces) {
+        this.store.addOutbox({ id: randomUUID(), channelId: current.id, requestId: null, op: 'post', payload: {
+          ...addressed, target: null, text: message, emoji: null, wecom: addressed.wecom ? { ...addressed.wecom, phase: 'extra' } : undefined
+        } }, this.now())
+      }
+      return true
+    })
+    if (!posted) return
+    this.pump()
+    // A task it collected meanwhile gets its card now, after the reply.
+    this.options.reports?.answered(latest.id)
   }
 
   // Its agent is gone (stopped, crashed, the conversation deleted): a question running in it ends.
@@ -571,7 +736,7 @@ export class ChannelService {
     const perChannel = new Map<string, number>()
     for (const each of running) perChannel.set(each.channelId, (perChannel.get(each.channelId) ?? 0) + 1)
     for (const request of this.store.requestsIn('queued')) {
-      if (this.fetching.has(request.id) || this.starting.has(request.id) || busyThreads.has(request.threadId)) continue
+      if (this.fetching.has(request.id) || this.starting.has(request.id) || busyThreads.has(request.threadId) || this.threadWorking(request.threadId)) continue
       const channel = this.store.channel(request.channelId)
       if (!channel) continue
       if (request.wecom && !this.wecomAllowed(channel, request.place, request.wecom)) {
@@ -598,12 +763,22 @@ export class ChannelService {
     this.pump()
   }
 
+  // Whether a thread's open conversation is in a turn no question began (a returned result's, the
+  // owner's), as a delegation's result waits for one (midTurn): a question waits for it to end.
+  private threadWorking(threadId: string): boolean {
+    const id = this.store.threadById(threadId)?.conversationId
+    if (!id) return false
+    let conversation: Conversation
+    try { conversation = this.options.conversations.get(id) } catch { return false }
+    return !isLocked(conversation) && conversation.archivedAt == null && midTurn(conversation, (each) => this.options.conversations.turnOver(each))
+  }
+
   private shown(channel: StoredChannel): Channel {
     const payload = this.options.credentials.get(credentialProvider(channel), channel.id)?.payload ?? {}
     const stored = channelPlatform(channel.platform).credentials.flatMap(({ key }) => (payload[key] ? [key] : []))
     const live = this.states.get(channel.id)
     const { id, profileId, platform, createdAt, updatedAt, ...rest } = channel
-    return { ...rest, id, profileId, platform, stored, state: channel.enabled ? live?.state ?? (this.ready(channel) ? 'connecting' : 'off') : 'off', error: channel.enabled ? live?.error ?? null : null, createdAt, updatedAt }
+    return { ...rest, open: channel.open === true, id, profileId, platform, stored, state: channel.enabled ? live?.state ?? (this.ready(channel) ? 'connecting' : 'off') : 'off', error: channel.enabled ? live?.error ?? null : null, createdAt, updatedAt }
   }
 
   // Whether it has everything a connection needs.
@@ -852,18 +1027,34 @@ export class ChannelService {
     const thread = this.store.threadById(queued.threadId)
     if (!thread) throw new Error('thread gone')
     let conversationId = thread.conversationId
-    // The user may have deleted it: the thread then goes on in a new one.
+    // The user may have deleted it, or archived it: the thread then goes on in a new one.
     if (conversationId) {
-      try { conversations.get(conversationId) } catch { conversationId = null }
+      try { if (conversations.get(conversationId).archivedAt != null) conversationId = null } catch { conversationId = null }
     }
     if (!conversationId) {
       const title = `${queued.asker}：${queued.text || '（图片）'}`.replace(/\s+/g, ' ').slice(0, TITLE_CHARS)
-      const created = await conversations.create(profile.agent, [], false, {
-        deferStart: true, title, modelProvider: profile.modelProvider ?? undefined, model: profile.model ?? undefined, effort: profile.effort ?? undefined,
-        // As the agent is, without what it would bring from the user's side.
-        profile: { ...profile, capability: 'readOnly', skills: [], mcpServers: [], callableProfiles: [], callableSquads: [], delegationMode: null },
-        channel: { channelId: channel.id, platform: channel.platform, asker: queued.asker, place: queued.place }
-      })
+      const where = { channelId: channel.id, platform: channel.platform, asker: queued.asker, place: queued.place }
+      const opening = { deferStart: true, title, modelProvider: profile.modelProvider ?? undefined, model: profile.model ?? undefined, effort: profile.effort ?? undefined }
+      let created: Conversation
+      // As the connection is set now: a thread begun before it was changed goes on as it began.
+      const open = channel.open === true
+      const unfit = checkChannelProfile(profile, open)
+      if (unfit) throw new Rejection(unfit, `${agentDescriptor(profile.agent).label} cannot answer from a chat platform`)
+      if (open) {
+        // Opened, it is the agent as saved, in the channel's projects (or a folder of its own), and
+        // starts as a routine's run of it does.
+        const { how, permission } = await this.openRun(profile)
+        created = await conversations.create(profile.agent, channel.projectPaths, how.kind === 'allowed', {
+          ...opening, permissionMode: permission, profile, unlisted: true, channel: { ...where, open: true }
+        })
+      } else {
+        created = await conversations.create(profile.agent, [], false, {
+          ...opening,
+          // As the agent is, without what it would bring from the user's side.
+          profile: { ...profile, capability: 'readOnly', skills: [], mcpServers: [], callableProfiles: [], callableSquads: [], delegationMode: null, permissions: null },
+          channel: where
+        })
+      }
       conversationId = created.id
       if (queued.wecom && !this.store.request(queued.id)) {
         await conversations.delete(conversationId).catch(() => {})
@@ -879,9 +1070,14 @@ export class ChannelService {
       }
     }
     this.store.updateRequest(queued.id, { state: 'running', conversationId, startedAt: this.now() })
-    const timer = setTimeout(() => this.timedOut(queued.id), channel.turnTimeoutSec * 1000)
-    timer.unref()
-    this.timeouts.set(queued.id, timer)
+    // None where an open conversation's channel sets no limit: it still ends with its agent, its
+    // turn, or the owner stopping it.
+    const seconds = channelTurnTimeoutSec(channel, conversations.get(conversationId))
+    if (seconds !== null) {
+      const timer = setTimeout(() => this.timedOut(queued.id), seconds * 1000)
+      timer.unref()
+      this.timeouts.set(queued.id, timer)
+    }
     // Started with other tools than its channel now gives: started again, with them.
     if (this.retooled.delete(conversationId)) await conversations.stop(conversationId).catch(() => {})
     await conversations.continue(conversationId)
@@ -896,9 +1092,11 @@ export class ChannelService {
     }
     const request = stored ?? queued
     const text = request.text || '请看图片。'
+    await this.markOpen(conversationId)
     try {
       await conversations.send(conversationId, text, request.images, false, false, request.id)
     } catch (error) {
+      if (this.requeued(request, conversationId, error)) return
       // A model that takes no pictures still gets the words.
       if (request.images.length === 0) throw error
       if (request.wecom && !request.text) {
@@ -911,6 +1109,41 @@ export class ChannelService {
     // It may have ended before this returned.
     const now = this.store.request(queued.id)
     if (now?.state === 'running') this.settle(now)
+  }
+
+  // A returned result (or the owner) began a turn in an open conversation after tick found it idle:
+  // the question goes back in line, saying nothing, and tick starts it once that turn ends
+  // (conversationItems ticks then; threadWorking holds it until). A locked one has no such turns.
+  private requeued(request: StoredRequest, conversationId: string, error: unknown): boolean {
+    if (!(error instanceof Rejection) || error.reason !== 'chat-busy') return false
+    let conversation: Conversation
+    try { conversation = this.options.conversations.get(conversationId) } catch { return false }
+    if (isLocked(conversation) || !midTurn(conversation, (each) => this.options.conversations.turnOver(each))) return false
+    this.clearTimeout(request.id)
+    this.store.updateRequest(request.id, { state: 'queued', startedAt: null })
+    return true
+  }
+
+  // How an open conversation of the agent goes, nobody watching, as a routine's run of it does
+  // (routineProfileRun): everything allowed, or waiting for the user in the mode they hold it to; and
+  // the mode it runs in. One that only reads is told so in its instructions, not fenced.
+  private async openRun(profile: AgentProfile): Promise<{ how: RoutineProfileRun; permission: ChatPermissionMode }> {
+    const how = routineProfileRun(profile, {})
+    const permission = how.kind === 'waits' ? await this.options.heldMode?.(profile) ?? how.mode
+      : await this.options.conversations.unattendedStartMode(profile.agent, how.mode, profile.model, profile.modelProvider ?? undefined)
+    return { how, permission }
+  }
+
+  // Each question in an open conversation is a run nobody watches, until the owner acts in it
+  // (attend): marked before it is sent, by the agent the conversation was opened with, so a thread
+  // goes on as it began whatever the agent has been changed to since.
+  private async markOpen(conversationId: string): Promise<void> {
+    const { conversations } = this.options
+    const conversation = conversations.get(conversationId)
+    if (isLocked(conversation) || !conversation.profile) return
+    const { how, permission } = await this.openRun(conversation.profile)
+    if (how.kind === 'allowed') conversations.markUnattended(conversationId, how.mode, permission)
+    else conversations.markHeld(conversationId, { permission, waits: true })
   }
 
   // The turn that answers the question has ended, if it has: its reply is posted, or its failure said.
@@ -986,13 +1219,16 @@ export class ChannelService {
   private timedOut(requestId: string): void {
     const request = this.store.request(requestId)
     if (request?.state !== 'running') return
-    this.fail(request, 'timeout', SAY.timeout)
+    const id = request.conversationId
+    const waiting = id !== null && this.answering(id)?.open === true && this.options.conversations.awaitsApproval(id)
+    this.fail(request, 'timeout', waiting ? SAY.ownerTimeout : SAY.timeout)
     if (request.conversationId) void this.options.conversations.interrupt(request.conversationId).catch(() => {})
   }
 
   private clearTimeout(requestId: string): void {
     clearTimeout(this.timeouts.get(requestId))
     this.timeouts.delete(requestId)
+    this.toldWaiting.delete(requestId)
   }
 
   // A sentence of core's own, in the thread it answers.

@@ -2,9 +2,11 @@ import { create } from 'zustand'
 
 export type ConfirmRequest = {
   message: string
+  // A heading of its own, for a message that asks nothing: the message is then all explanation.
+  title?: string
   // The action itself, as the button names it: 「删除」, not 「确定」.
   confirm: string
-  cancel?: string
+  cancel?: string | false
   // Losing something the user cannot get back.
   danger?: boolean
   // Something more to do along with it, ticked or not to begin with; askConfirmWithOption reads it back.

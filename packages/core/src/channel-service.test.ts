@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentProfile, MAX_CHANNEL_ANSWER_CHARS, type Channel } from '@antumi/protocol'
+import { AgentProfile, MAX_CHANNEL_ANSWER_CHARS, conversationAlert, isLocked, waitingCount, type Channel, type ChatItem, type Conversation } from '@antumi/protocol'
 import { AttachmentStore } from './attachment-store'
 import type { ChannelAction, ChannelEvent, ChannelGatewayToCore, CoreToChannelGateway } from './channel-gateway-ipc'
 import { ChannelService, type ChannelServiceOptions } from './channel-service'
@@ -47,6 +47,10 @@ describe('ChannelService', () => {
   let reported: string[]
   // Clicks on cards handed to what answers them.
   let clicked: ChannelAction[]
+  // Every state of a conversation core's main would hear of.
+  let changes: Conversation[]
+  // The conversation that handed out the task each conversation works on.
+  let handedOut: Map<string, string>
 
   const profile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: '答疑', instructions: '简短回答。', agent: 'claude', audience: 'channels', archivedAt: null, createdAt: 1, updatedAt: 1 })
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
@@ -108,8 +112,11 @@ describe('ChannelService', () => {
       if (change.type === 'changed' && change.conversation.channel && change.conversation.sessionId === null) channels.conversationEnded(change.conversation.id)
       if (change.type === 'deleted') channels.conversationEnded(change.id)
       if (change.type === 'chatItems') channels.conversationItems(change.conversationId, change.items)
+      if (change.type === 'changed') changes.push(change.conversation)
     }, projects, attachments, null)
     conversations.setChannelTools({ mcp: (id) => ({ command: 'node', args: ['mcp.mjs', '--conversation', id, '--tool-set', 'channel'] }), tools: (id) => channels.toolNames(id) })
+    conversations.setOwnerAsked((id, requests) => channels.requestsLeft(id, requests))
+    changes = []
     daemon.deliver = (delivered) => {
       if (delivered.event === 'data') conversations.handleData(delivered)
       else if (delivered.event === 'exit') conversations.handleExit(delivered.sessionId, delivered.exitCode)
@@ -124,19 +131,23 @@ describe('ChannelService', () => {
     keepImage = (bytes) => attachments.put(bytes)
     reported = []
     clicked = []
+    const taskService = new TaskService(tasks, projects, path.join(root, 'worktrees'), () => {}, attachments, conversations)
+    taskService.setProfiles({ saved: (id) => profiles.find((each) => each.id === id) ?? null, heldMode: async () => null })
+    handedOut = new Map()
     channels = new ChannelService(store, {
       reports: { posted: (id) => reported.push(id), list: () => [], answered: () => {} },
       // As core's main picks it: the agent the owner last set to work.
       taskAgent: () => 'codex',
       cards: { click: async (event) => { clicked.push(event); return { kind: 'success', text: '已开始执行。' } }, feedback: () => [], continueTask: async () => [] },
       conversations, credentials,
-      tasks: new TaskService(tasks, projects, path.join(root, 'worktrees'), () => {}, attachments, conversations),
+      tasks: taskService,
       profile: (id) => profiles.find((each) => each.id === id) ?? null,
       recentProjects: () => projects.recent(),
       isRepo: async (dir) => dir === repo,
       keepImage: (bytes) => keepImage(bytes),
       changed: (list) => announced.push(list),
       identity: async () => 'owner@example.com',
+      handedOutBy: (conversation) => handedOut.get(conversation.id) ?? null,
       now: () => now,
       home: '/Users/owner',
       launch: (onMessage, onExit) => {
@@ -338,6 +349,426 @@ describe('ChannelService', () => {
     const command = daemon.spawns[0]!
     expect(command.args).toContain('--restricted')
     expect(command.args[command.args.indexOf('--tools') + 1]).toBe('')
+  })
+
+  describe('on a connection the user opened', () => {
+    const developer = AgentProfile.parse({ ...profile, capability: 'develop', mcpServers: ['mine'], callableProfiles: [profile.id] })
+    beforeEach(async () => {
+      channel = await channels.save({ ...channel, open: true })
+    })
+    // Its agent asks before running a command, and waits for the answer.
+    const asksFirst = () => {
+      daemon.reply = (sessionId) => daemon.emit(sessionId, { type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'git push' }, tool_use_id: 'toolu_1' } })
+    }
+    const approval = (conversationId: string) => conversations.chatPage(conversationId).items.find((item) => item.kind === 'approval')
+    // The conversation the latest question went to, once it has been sent there.
+    const asked = () => vi.waitFor(() => {
+      const request = channels.requests(channel.id, null, 1).items[0]
+      expect(request).toMatchObject({ state: 'running', conversationId: expect.any(String) })
+      return conversations.get(request!.conversationId!)
+    })
+    const answered = () => vi.waitFor(() => {
+      const request = channels.requests(channel.id, null, 1).items[0]
+      expect(request).toMatchObject({ state: 'answered' })
+      return conversations.get(request!.conversationId!)
+    })
+
+    it('answers from a conversation of the agent as saved, in the channel\'s projects, with nobody watching', async () => {
+      profiles = [developer]
+      await ask()
+      const conversation = await answered()
+      await deliverAll()
+      expect(posts()).toContain('echo: 登录在哪实现的？')
+      expect(conversation).toMatchObject({ channel: { channelId: channel.id, asker: 'U1', place: 'C1', open: true }, projectPaths: [repo], workspacePath: repo, profile: developer })
+      expect(conversation.workspaceReadOnly).toBeFalsy()
+      expect(daemon.clean.has(0)).toBe(false)
+      expect(daemon.spawns[0]!.args).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions']))
+      expect(conversations.isUnattended(conversation.id)).toBe(true)
+      expect(conversations.list(true, true, true).map((each) => each.id)).toEqual([conversation.id])
+      // The projects are its own to read: of the registry's tools it has none, and no server for them.
+      expect(channels.toolNames(conversation.id)).toEqual([])
+      expect(JSON.stringify(daemon.spawns[0]!.args)).not.toContain('antumiChannel')
+      expect(await channels.callTool(conversation.id, 'project_read', { project: 'app', path: 'src/auth.ts' })).toEqual({ text: '主人没有开放这个工具。', isError: true })
+    })
+
+    it('collects tasks where its channel lets it, on a server beside Antumi\'s, started again when that changes', async () => {
+      profiles = [developer]
+      const first = await ask()
+      const conversation = await answered()
+      channel = await channels.save({ ...channel, allowTaskCreation: true })
+      expect(channels.toolNames(conversation.id)).toEqual(['task_create'])
+      expect((await channels.toolSpecs(conversation.id)).map(({ name }) => name)).toEqual(['task_create'])
+      await ask({ thread: first.messageId, text: '建个任务' })
+      expect((await answered()).id).toBe(conversation.id)
+      expect(daemon.spawns).toHaveLength(2)
+      expect(JSON.stringify(daemon.spawns[1]!.args)).toContain('antumiChannel')
+      const prompt = daemon.spawns[1]!.args[daemon.spawns[1]!.args.indexOf('--append-system-prompt') + 1]
+      expect(prompt).toContain('task_create')
+    })
+
+    it('answers what its agent asks for the asker where it is allowed everything, and leaves it to the owner where it is held to a mode that asks', async () => {
+      profiles = [developer]
+      asksFirst()
+      await ask()
+      const allowed = await asked()
+      await vi.waitFor(() => expect(approval(allowed.id)).toMatchObject({ resolution: 'allowed' }))
+      profiles = [{ ...developer, permissions: { mode: 'ask' } }]
+      await ask({ text: '再推一次' })
+      const waiting = await asked()
+      expect(waiting.id).not.toBe(allowed.id)
+      await vi.waitFor(() => expect(approval(waiting.id)).toMatchObject({ requestId: 'ask-1' }))
+      await settle()
+      expect(approval(waiting.id)).toMatchObject({ resolution: null })
+      expect(conversations.isUnattended(waiting.id)).toBe(true)
+      expect(daemon.spawns[1]!.args).toEqual(expect.arrayContaining(['--permission-mode', 'default']))
+    })
+
+    it('tells an agent that only reads to read, running it as any other open one, nothing fenced', async () => {
+      profiles = [{ ...developer, capability: 'readOnly' }]
+      asksFirst()
+      await ask()
+      const reading = await asked()
+      expect(reading).toMatchObject({ projectPaths: [repo], workspaceReadOnly: true, readOnlyByInstruction: true })
+      await vi.waitFor(() => expect(approval(reading.id)).toMatchObject({ resolution: expect.stringMatching(/^allow/) }))
+    })
+
+    it('goes on in a thread as the agent was when the thread began, and in a new conversation once the owner archives it', async () => {
+      profiles = [developer]
+      channel = await channels.save({ ...channel, dailyPerUser: 10, dailyTotal: 10 })
+      const first = await ask()
+      const conversation = await answered()
+      expect(conversation.channel?.open).toBe(true)
+      // Locked down since: the thread goes on open, a new one is locked.
+      channel = await channels.save({ ...channel, open: false })
+      conversations.attend(conversation.id)
+      await ask({ thread: first.messageId, text: '那登出呢？' })
+      expect((await answered()).id).toBe(conversation.id)
+      expect(conversations.isUnattended(conversation.id)).toBe(true)
+      await ask({ text: '另一个问题' })
+      expect((await answered()).channel?.open).toBeUndefined()
+      // Put away by the owner: the thread goes on in a new conversation, as when it is deleted.
+      channel = await channels.save({ ...channel, open: true })
+      await conversations.setArchived(conversation.id, true)
+      await ask({ thread: first.messageId, text: '还在吗？' })
+      const next = await answered()
+      expect(next.channel?.open).toBe(true)
+      expect(next.id).not.toBe(conversation.id)
+    })
+
+    const OWNER_WAITS = '这一步需要主人确认，已经通知主人，确认后会继续。'
+    const asking = { ...developer, permissions: { mode: 'ask' as const } }
+    // A question's turn timers set since the spy was made, by what they run.
+    const questionTimers = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter((call) => String(call[0]).includes('timedOut'))
+    const timers = (spy: { mock: { calls: unknown[][] } }) => questionTimers(spy).map((call) => call[1])
+
+    it('tells the asker once that a step waits on the owner, and goes on and answers once the owner allows it in Antumi', async () => {
+      profiles = [asking]
+      const echo = daemon.reply
+      asksFirst()
+      await ask()
+      const waiting = await asked()
+      await vi.waitFor(() => expect(approval(waiting.id)).toMatchObject({ requestId: 'ask-1', resolution: null }))
+      await deliverAll()
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(1)
+      // The same approval seen again is not said again.
+      channels.ownerAsked(waiting.id)
+      await deliverAll()
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(1)
+      // The owner is told as of any conversation: listed, waiting, a phone's alert and count.
+      const now = conversations.get(waiting.id)
+      expect(now.chat?.turn).toBe('awaiting')
+      expect(isLocked(now)).toBe(false)
+      expect(conversations.list().map((each) => each.id)).toContain(waiting.id)
+      const states = changes.filter((each) => each.id === waiting.id)
+      expect(states.some((each, index) => index > 0 && conversationAlert(states[index - 1], each, () => false) === 'waiting')).toBe(true)
+      expect(waitingCount([now])).toBe(1)
+      // Allowed in Antumi: the turn goes on, and its reply is the answer.
+      conversations.userAnswers(waiting.id, 'ask-1')
+      await conversations.respond(waiting.id, 'ask-1', { decision: 'allow' })
+      echo(now.sessionId!, '已推送')
+      await answered()
+      await deliverAll()
+      expect(posts().at(-1)).toBe('echo: 已推送')
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(1)
+    })
+
+    it('says nothing of a step Antumi answers itself', async () => {
+      profiles = [developer]
+      asksFirst()
+      await ask()
+      const allowed = await asked()
+      await vi.waitFor(() => expect(approval(allowed.id)).toMatchObject({ resolution: 'allowed' }))
+      await deliverAll()
+      expect(posts()).not.toContain(OWNER_WAITS)
+    })
+
+    it('answers a question its agent asks at once while nobody watches, and leaves one to the owner once they have acted', async () => {
+      profiles = [developer]
+      const question = (id: string) => ({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which database?', header: 'DB', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }] }, tool_use_id: `toolu_${id}` } })
+      daemon.reply = (sessionId) => daemon.emit(sessionId, question('q-1'))
+      await ask()
+      const conversation = await asked()
+      const asked1 = () => conversations.chatPage(conversation.id).items.find((item) => item.kind === 'question')
+      await vi.waitFor(() => expect(asked1()?.resolution).not.toBeNull())
+      expect(JSON.stringify(daemon.written(conversation.sessionId!))).toContain('提问人在聊天平台上，看不到这个提问。')
+      // The owner acted in it: the next question is theirs, and waits.
+      conversations.attend(conversation.id)
+      daemon.emit(conversation.sessionId!, question('q-2'))
+      await settle()
+      const second = conversations.chatPage(conversation.id).items.findLast((item) => item.kind === 'question')
+      expect(second).toMatchObject({ requestId: 'q-2', resolution: null })
+    })
+
+    it('says the owner did not confirm in time when the turn runs out waiting on them, and stops the turn', async () => {
+      profiles = [asking]
+      asksFirst()
+      const spy = vi.spyOn(globalThis, 'setTimeout')
+      await ask()
+      const waiting = await asked()
+      await vi.waitFor(() => expect(approval(waiting.id)).toMatchObject({ requestId: 'ask-1', resolution: null }))
+      const call = questionTimers(spy).find((each) => each[1] === 300_000)
+      spy.mockRestore()
+      const fire = call?.[0]
+      expect(fire).toBeTypeOf('function')
+      const interrupt = vi.spyOn(conversations, 'interrupt')
+      if (typeof fire === 'function') fire()
+      await deliverAll()
+      expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'timeout' })
+      expect(posts().at(-1)).toBe('等主人确认超时了，这次没有做完。')
+      expect(interrupt).toHaveBeenCalledWith(waiting.id)
+    })
+
+    it('gives an open conversation its own time, or none, and a locked one the channel\'s', async () => {
+      const spy = vi.spyOn(globalThis, 'setTimeout')
+      profiles = [developer]
+      channel = await channels.save({ ...channel, dailyPerUser: 10, dailyTotal: 10, openTurnTimeoutSec: 7200 })
+      expect(channel.openTurnTimeoutSec).toBe(7200)
+      await ask()
+      await answered()
+      expect(timers(spy)).toEqual([7_200_000])
+      // Saved without it, as a client from before saves, it stays, and so does the connection's open; null clears it.
+      channel = await channels.save({ id: channel.id, profileId: profile.id, platform: 'slack', projectPaths: [repo], allowedUsers: ['U1', 'U2'], allowedPlaces: ['C1'], allowDirect: true, dailyPerUser: 10, dailyTotal: 10 })
+      expect(channel).toMatchObject({ openTurnTimeoutSec: 7200, open: true })
+      channel = await channels.save({ ...channel, openTurnTimeoutSec: null })
+      expect(channel.openTurnTimeoutSec).toBeUndefined()
+      channel = await channels.save({ ...channel, openTurnTimeoutSec: 0 })
+      spy.mockClear()
+      await ask({ text: '另一个' })
+      await answered()
+      expect(timers(spy)).toEqual([])
+      // Locked down: the channel's own, whatever an open one is given.
+      channel = await channels.save({ ...channel, open: false })
+      spy.mockClear()
+      await ask({ text: '第三个' })
+      await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'answered' }))
+      expect(timers(spy)).toEqual([300_000])
+      spy.mockRestore()
+    })
+
+    it('ends a question with no time limit when the owner stops its agent, and says so', async () => {
+      profiles = [developer]
+      channel = await channels.save({ ...channel, openTurnTimeoutSec: 0 })
+      daemon.reply = () => {}
+      await ask()
+      const running = await asked()
+      await conversations.stop(running.id)
+      await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'failed' }))
+      await deliverAll()
+      expect(posts().at(-1)).toBe('现在答不了，请稍后再试。')
+    })
+
+    // A delegation's result, handed back as DelegationDeliveryService hands it.
+    const RESULT_REF = 'agent-result:55555555-5555-4555-8555-555555555555'
+    const handBack = (conversationId: string, text = '委派结果：登录在 src/auth.ts') => conversations.send(conversationId, text, [], false, false, RESULT_REF)
+
+    it('posts the reply to a returned result in the thread once, charging nothing and changing no question', async () => {
+      profiles = [developer]
+      const first = await ask()
+      const conversation = await answered()
+      await deliverAll()
+      const before = channels.requests(channel.id, null, 10).items
+      await handBack(conversation.id)
+      await vi.waitFor(() => expect(posts()).toContain('echo: 委派结果：登录在 src/auth.ts'))
+      await deliverAll()
+      const post = sent('deliver').findLast((message) => message.text === 'echo: 委派结果：登录在 src/auth.ts')
+      expect(post).toMatchObject({ place: 'C1', thread: first.messageId })
+      expect(channels.requests(channel.id, null, 10).items).toEqual(before)
+      // Seen again, or by a core started since, it is not posted again.
+      const items = conversations.chatPage(conversation.id).items
+      const turn = items.findLast((item): item is Extract<ChatItem, { kind: 'turn' }> => item.kind === 'turn')!
+      const count = store.outboxStates().length
+      channels.conversationItems(conversation.id, [turn])
+      const restarted = new ChannelService(store, { conversations, credentials, profile: (id) => profiles.find((each) => each.id === id) ?? null, recentProjects: () => [repo], isRepo: async () => true, keepImage: async () => ({ id: 'x' }), changed: () => {} })
+      restarted.conversationItems(conversation.id, [turn])
+      await settle()
+      expect(store.outboxStates()).toHaveLength(count)
+      // The owner's own turn is theirs: nothing posted.
+      await conversations.send(conversation.id, '主人插话', [], false, false, 'owner-ref')
+      await settle()
+      expect(posts()).not.toContain('echo: 主人插话')
+    })
+
+    it('posts the reply to a member\'s question in the thread, where the caller may put it to the asker', async () => {
+      profiles = [developer]
+      const first = await ask()
+      const conversation = await answered()
+      await deliverAll()
+      await conversations.send(conversation.id, '成员问：用哪个分支？', [], false, false, 'agent-question:55555555-5555-4555-8555-555555555555#1')
+      await vi.waitFor(() => expect(posts()).toContain('echo: 成员问：用哪个分支？'))
+      await deliverAll()
+      expect(sent('deliver').findLast((message) => message.text === 'echo: 成员问：用哪个分支？')).toMatchObject({ place: 'C1', thread: first.messageId })
+    })
+
+    it('tells the thread once per request that a member it delegated to waits on the owner, while its asker is let in', async () => {
+      profiles = [developer]
+      const first = await ask()
+      const conversation = await answered()
+      await deliverAll()
+      const member = await conversations.create('claude', [repo], false, { permissionMode: 'ask', profile: developer, parentId: conversation.id, callId: '66666666-6666-4666-8666-666666666666' })
+      asksFirst()
+      await conversations.send(member.id, '推一下')
+      await vi.waitFor(() => expect(approval(member.id)).toMatchObject({ requestId: 'ask-1', resolution: null }))
+      await deliverAll()
+      expect(sent('deliver').filter((message) => message.text === OWNER_WAITS)).toEqual([expect.objectContaining({ place: 'C1', thread: first.messageId })])
+      // Told of again, or of a tool question with it, it is not said twice for the same request.
+      channels.requestsLeft(member.id, [{ requestId: 'ask-1', kind: 'approval' }])
+      await deliverAll()
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(1)
+      // Another request is said again; not once the asker is no longer let in.
+      channels.requestsLeft(member.id, [{ requestId: 'ask-2', kind: 'question' }])
+      await deliverAll()
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(2)
+      channel = await channels.save({ ...channel, allowedUsers: ['U2'] })
+      channels.requestsLeft(member.id, [{ requestId: 'ask-3', kind: 'approval' }])
+      await deliverAll()
+      expect(posts().filter((text) => text === OWNER_WAITS)).toHaveLength(2)
+    })
+
+    it('tells the thread a task it handed out waits on the owner, as a member\'s request is', async () => {
+      profiles = [developer]
+      const first = await ask()
+      const conversation = await answered()
+      await deliverAll()
+      // A task's conversation, as TaskCallService links it to the conversation that handed it out.
+      const task = await conversations.create('claude', [repo], false, { permissionMode: 'ask' })
+      handedOut.set(task.id, conversation.id)
+      asksFirst()
+      await conversations.send(task.id, '推一下')
+      await vi.waitFor(() => expect(approval(task.id)).toMatchObject({ requestId: 'ask-1', resolution: null }))
+      await deliverAll()
+      expect(sent('deliver').filter((message) => message.text === OWNER_WAITS)).toEqual([expect.objectContaining({ place: 'C1', thread: first.messageId })])
+    })
+
+    it('posts no returned result once its asker is no longer let in', async () => {
+      profiles = [developer]
+      await ask()
+      const conversation = await answered()
+      channel = await channels.save({ ...channel, allowedUsers: ['U2'] })
+      await handBack(conversation.id)
+      await settle()
+      await deliverAll()
+      expect(posts()).not.toContain('echo: 委派结果：登录在 src/auth.ts')
+    })
+
+    it('holds a question asked while a returned result is being worked on, then answers it', async () => {
+      profiles = [developer]
+      channel = await channels.save({ ...channel, dailyPerUser: 10, dailyTotal: 10 })
+      const first = await ask()
+      const conversation = await answered()
+      const echo = daemon.reply
+      // The result's turn goes on until the test ends it.
+      daemon.reply = (sessionId, text) => { if (!text.startsWith('委派结果')) echo(sessionId, text) }
+      await handBack(conversation.id)
+      await vi.waitFor(() => expect(conversations.get(conversation.id).chat?.turn).toBe('running'))
+      await ask({ thread: first.messageId, text: '进展如何？' })
+      expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'queued' })
+      echo(conversations.get(conversation.id).sessionId!, '委派结果：登录在 src/auth.ts')
+      await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'answered', conversationId: conversation.id }))
+      await deliverAll()
+      expect(posts().slice(-2)).toEqual(['echo: 委派结果：登录在 src/auth.ts', 'echo: 进展如何？'])
+    })
+
+    it('puts a question back in line when a returned result begins a turn just before it is sent, and answers it after', async () => {
+      profiles = [developer]
+      channel = await channels.save({ ...channel, dailyPerUser: 10, dailyTotal: 10 })
+      const first = await ask()
+      const conversation = await answered()
+      await deliverAll()
+      const echo = daemon.reply
+      daemon.reply = (sessionId, text) => { if (!text.startsWith('委派结果')) echo(sessionId, text) }
+      // The result comes in after tick found the conversation idle, and before the question is sent.
+      const resume = conversations.continue.bind(conversations)
+      const between = vi.spyOn(conversations, 'continue').mockImplementationOnce(async (id) => {
+        const ready = await resume(id)
+        await handBack(id)
+        return ready
+      })
+      const sends = vi.spyOn(conversations, 'send')
+      await ask({ thread: first.messageId, text: '进展如何？' })
+      expect(between).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'queued', startedAt: null }))
+      await settle()
+      // Held, not tried again while the result's turn runs, and nothing said of it.
+      const questionSends = () => sends.mock.calls.filter((call) => call[1] === '进展如何？').length
+      expect(questionSends()).toBe(1)
+      await deliverAll()
+      expect(posts()).not.toContain('现在答不了，请稍后再试。')
+      echo(conversations.get(conversation.id).sessionId!, '委派结果：登录在 src/auth.ts')
+      await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'answered', conversationId: conversation.id }))
+      await deliverAll()
+      expect(posts().slice(-2)).toEqual(['echo: 委派结果：登录在 src/auth.ts', 'echo: 进展如何？'])
+      expect(questionSends()).toBe(2)
+      sends.mockRestore()
+    })
+
+    it('collects a task in a turn no question began, against the latest question, while its asker is let in', async () => {
+      profiles = [developer]
+      channel = await channels.save({ ...channel, allowTaskCreation: true })
+      await ask()
+      const conversation = await answered()
+      const request = channels.requests(channel.id, null, 1).items[0]!
+      const created = await channels.callTool(conversation.id, 'task_create', { title: '加导出', details: '导出 CSV', projects: ['app'] })
+      expect(created.isError).toBe(false)
+      expect(tasks.list().find((task) => task.title === '加导出')?.channelSource).toMatchObject({ requestId: request.id, asker: 'U1' })
+      expect(channels.toolCalls(request.id).map((call) => call.tool)).toContain('task_create')
+      channel = await channels.save({ ...channel, allowedUsers: ['U2'] })
+      expect(await channels.callTool(conversation.id, 'task_create', { title: '再加一个', details: '…', projects: ['app'] })).toMatchObject({ isError: true, text: expect.stringContaining('授权范围') })
+    })
+
+    it('takes any agent that works with nobody watching, and keeps a locked one to an agent that can be locked down', async () => {
+      const base = { profileId: profile.id, platform: 'feishu' as const }
+      profiles = [{ ...developer, agent: 'opencode' }]
+      await expect(channels.save({ ...base, open: true })).resolves.toMatchObject({ profileId: profile.id, open: true })
+      profiles = [{ ...developer, agent: 'cursor' }]
+      await expect(channels.save({ ...base, open: true })).rejects.toMatchObject({ reason: 'agent-unattended-unsupported' })
+      // Locked, the agent's own old setting notwithstanding; and locked is what one left out is.
+      profiles = [{ ...developer, agent: 'opencode', permissions: { channels: 'open' } }]
+      await expect(channels.save({ ...base, open: false })).rejects.toMatchObject({ reason: 'agent-no-lockdown' })
+      await expect(channels.save(base)).rejects.toMatchObject({ reason: 'agent-no-lockdown' })
+      // An open one made locked again needs the same.
+      await expect(channels.save({ ...channel, open: false })).rejects.toMatchObject({ reason: 'agent-no-lockdown' })
+    })
+
+    it('runs each connection of one agent as the user set it, one locked and one open', async () => {
+      profiles = [developer]
+      const locked = await channels.save({ profileId: profile.id, platform: 'feishu', projectPaths: [repo], allowedUsers: ['U1'], allowedPlaces: ['C1'], credentials: { appId: 'cli_1', appSecret: 's' } })
+      expect(locked.open).toBe(false)
+      fromGateway({ type: 'state', channelId: locked.id, state: 'connected', error: null, tenant: 'T1', tenantName: 'Acme', botUserId: 'B1' })
+      await ask()
+      const opened = await answered()
+      expect(opened).toMatchObject({ channel: { channelId: channel.id, open: true }, projectPaths: [repo], profile: developer })
+      await ask({ channelId: locked.id, text: '另一个平台上问' })
+      const request = await vi.waitFor(() => {
+        const latest = channels.requests(locked.id, null, 1).items[0]
+        expect(latest).toMatchObject({ state: 'answered' })
+        return latest!
+      })
+      const lockedDown = conversations.get(request.conversationId!)
+      expect(isLocked(lockedDown)).toBe(true)
+      expect(lockedDown).toMatchObject({ channel: { channelId: locked.id }, workspaceReadOnly: true, projectPaths: [], profile: { capability: 'readOnly', skills: [], mcpServers: [] } })
+      expect(lockedDown.channel?.open).toBeUndefined()
+      expect(conversations.list(true, true, true).map((each) => each.id)).toEqual([opened.id])
+    })
   })
 
   it('takes an event once, however often it is delivered', async () => {
@@ -727,6 +1158,38 @@ describe('ChannelService', () => {
     const newer = channels.requests(channel.id, null, 1).items[0]!
     expect((await channels.callTool(newer.conversationId!, 'task_create', input)).isError).toBe(false)
     expect(tasks.list()).toHaveLength(1)
+  })
+
+  it('gives the tasks it collects to the saved agent it names, and to none once that agent takes no task', async () => {
+    const developer = AgentProfile.parse({ ...profile, id: '22222222-2222-4222-8222-222222222222', name: '实现者', capability: 'develop', audience: 'user' })
+    profiles = [profile, developer]
+    // Only an agent that takes a task: the one answering here answers chat platforms alone.
+    await expect(channels.save({ ...channel, taskProfileId: profile.id })).rejects.toMatchObject({ reason: 'profile-for-channels' })
+    channel = await channels.save({ ...channel, allowTaskCreation: true, taskProfileId: developer.id })
+    expect(channel.taskProfileId).toBe(developer.id)
+    // A client from before saves without the field, and the choice stays.
+    const { taskProfileId: _unknown, ...older } = channel
+    channel = await channels.save(older)
+    expect(channel.taskProfileId).toBe(developer.id)
+
+    daemon.reply = () => {}
+    await ask({ text: '修复登录失败。' })
+    const [request] = channels.requests(channel.id, null, 1).items
+    expect((await channels.callTool(request!.conversationId!, 'task_create', { title: '修复登录失败', details: '登录失败时显示正确提示。', projects: ['app'] })).isError).toBe(false)
+    expect(tasks.list()[0]).toMatchObject({ profileId: developer.id, agent: 'claude', status: 'pending', autoRun: false })
+
+    // Archived since, it is given the next one no longer: that goes to the agent new work takes.
+    profiles = [profile, { ...developer, archivedAt: now }]
+    daemon.emit(conversations.get(request!.conversationId!).sessionId!, { type: 'result', subtype: 'success', is_error: false, result: '已记录', terminal_reason: 'completed', duration_ms: 5 })
+    await settle()
+    now += 1
+    await ask({ text: '再修一个。' })
+    const next = channels.requests(channel.id, null, 1).items[0]!
+    expect((await channels.callTool(next.conversationId!, 'task_create', { title: '再修一个', details: '另一处。', projects: ['app'] })).isError).toBe(false)
+    expect(tasks.list().find((each) => each.title === '再修一个')).toMatchObject({ agent: 'codex' })
+    expect(tasks.list().find((each) => each.title === '再修一个')?.profileId ?? null).toBeNull()
+    channel = await channels.save({ ...channel, taskProfileId: null })
+    expect(channel.taskProfileId ?? null).toBeNull()
   })
 
   it('refuses task collection unless enabled, scoped to projects and owned by an active allowed request', async () => {

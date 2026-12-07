@@ -1,4 +1,5 @@
 import type { ChatCommand, ChatPermissionMode } from '../chat'
+import type { InstructionDelivery } from '../coding-rules'
 import type { ModelPrice } from '../model-cost'
 import type { ProviderWire } from '../model-provider'
 
@@ -11,6 +12,9 @@ export type AgentDescriptor = {
   translations?: { en: Partial<Pick<AgentDescriptor, 'label' | 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys' | 'accountSites'>> }
   // The command the user runs themselves, to sign in or refresh its credentials.
   cli: string
+  // How Antumi delivers start-up instructions to this agent. Unset means 'first-message'
+  // (prepended silently to the first non-command turn on the wire).
+  instructionDelivery?: InstructionDelivery
   // Where native credentials come from; separate from Antumi-managed model providers.
   setup: 'account' | 'provider' | 'first-use'
   // Antumi's permission modes as this agent's users know them; a mode left out is one it lacks.
@@ -81,6 +85,10 @@ export type AgentDescriptor = {
     managedSteer?: boolean
     // Streaming metrics a turn can report for its model requests. Unset: the protocol exposes none.
     turnMetrics?: { ttfb?: boolean; tps?: boolean }
+    // The memory its CLI keeps by itself still comes along when it runs as a saved agent: it has no
+    // switch Antumi can turn from outside (AgentLaunch.nativeMemory), or none that leaves its sign-in
+    // and project files be. Unset: the CLI has no such memory, or Antumi turns it off.
+    keepsOwnMemory?: true
   }
   // Sites its sign-in can be done at (TRAE's China and international ones), the first the default: an
   // account added with one of these ids signs in there. Without it, the agent has one site.

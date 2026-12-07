@@ -6,10 +6,20 @@ import { codebuddyCatalog, codebuddyInstallation, detectCodebuddy, requireCodebu
 import { codebuddyHome, codebuddyTranscripts } from './codebuddy-transcripts'
 import { codebuddyAccounts, codebuddySignedIn } from './codebuddy-account'
 
+// Its auto memory off (AgentLaunch.nativeMemory), as WorkBuddy's, which runs this command: the
+// variable it reads before its settings, so the user's memory folder is neither put in the prompt
+// nor written from a run as an agent; the second keeps its background extraction off (2.189.0).
+const NO_AUTO_MEMORY: Readonly<Record<string, string>> = { CODEBUDDY_DISABLE_AUTO_MEMORY: '1', CODEBUDDY_MEMORY_EXTRACTION_DISABLED: '1' }
+const withEnv = (env: Record<string, string>) => Object.keys(env).length ? { env } : {}
+
 export const codebuddy: AgentAdapter = {
   kind: 'codebuddy',
   // Its user skills live in its config folder, which CODEBUDDY_CONFIG_DIR moves.
   globalSkillDirs: (env) => [path.join(codebuddyHome(env), 'skills')],
+  nativeRuleFiles: (env) => [
+    { path: path.join(codebuddyHome(env), 'CODEBUDDY.md'), kind: 'CODEBUDDY.md' },
+    { path: path.join(codebuddyHome(env), 'rules'), kind: 'rules' }
+  ],
   transcripts: codebuddyTranscripts(),
   maintenance: { packageName: '@tencent-ai/codebuddy-code' },
   createDriver: (stageId, options) => new AcpDriver(codebuddyDialect, stageId, options),
@@ -22,7 +32,7 @@ export const codebuddy: AgentAdapter = {
       // Antumi's skills bundle, laid out as a Claude Code plugin, which the CLI loads from a folder.
       ...(launch.skills ? ['--plugin-dir', launch.skills.dir] : [])
     ],
-    ...(launch.account ? { env: launch.account.env } : {})
+    ...withEnv({ ...launch.account?.env, ...(launch.nativeMemory === 'off' ? NO_AUTO_MEMORY : {}) })
   }),
   permissionModes: Object.keys(codebuddyDialect.modes),
   fallbackMode: 'ask',

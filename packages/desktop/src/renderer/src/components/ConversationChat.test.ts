@@ -9,6 +9,7 @@ import { useInitialMessages } from '../initial-messages'
 import { keepChatDelivery, useChatDeliveries } from '../chat-deliveries'
 import { EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { ConversationChat } from './ConversationChat'
+import { readOnlySurface } from './chat-surface'
 import { ManagedComposer } from './ManagedComposer'
 
 vi.hoisted(() => {
@@ -38,6 +39,25 @@ beforeEach(() => {
   useChat.setState({ [conversation.id]: { items: [first, next], before: null } }, true)
   useInitialMessages.setState({}, true)
   useChatDeliveries.setState({}, true)
+})
+
+describe('a conversation locked down for a chat platform', () => {
+  const channel = { channelId: '22222222-2222-4222-8222-222222222222', platform: 'feishu' as const, asker: 'ou_1', place: 'oc_1' }
+
+  it('is read only: no composer, a note in its place', () => {
+    const locked = { ...conversation, source: undefined, channel }
+    const html = renderToStaticMarkup(createElement(ConversationChat, { conversation: locked, surface: readOnlySurface(locked) }))
+    expect(html).toContain('继续排查')
+    expect(html).toContain('这条对话属于聊天平台上的提问人，这里只能查看。')
+    expect(html).not.toContain('chat-dock-composer')
+  })
+
+  it('keeps the composer once the agent is open there', () => {
+    const open = { ...conversation, source: undefined, channel: { ...channel, open: true } }
+    const html = render(open)
+    expect(html).toContain('chat-dock-composer')
+    expect(html).not.toContain('这里只能查看')
+  })
 })
 
 describe('images in a member’s input', () => {

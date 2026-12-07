@@ -29,6 +29,12 @@ export class AgentProfileStore {
     this.write(profile)
     return profile
   }
+  // Its home conversation is core's to name, apart from what the user edits.
+  setHome(id: string, conversationId: string | null): AgentProfile {
+    const profile = AgentProfile.parse({ ...this.get(id), homeConversationId: conversationId })
+    this.db.prepare('UPDATE agent_profiles SET data = ? WHERE id = ?').run(JSON.stringify(profile), id)
+    return profile
+  }
   // Each of ids into the group, or out of any; those already there are left as they are.
   setGroup(ids: readonly string[], groupId: string | null): AgentProfile[] {
     const profiles = [...new Set(ids)].map((id) => this.get(id))
@@ -71,6 +77,22 @@ export class AgentProfileStore {
     const profile = { ...this.get(id), archivedAt: archived ? this.now() : null, updatedAt: this.now() }
     this.write(profile)
     return profile
+  }
+  delete(id: string): AgentProfile[] {
+    const changed = this.list().flatMap((profile) => profile.id !== id && profile.callableProfiles.includes(id)
+      ? [{ ...profile, callableProfiles: profile.callableProfiles.filter((target) => target !== id), updatedAt: this.now() }]
+      : [])
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM agent_profiles WHERE id = ?').run(id)
+      this.db.prepare('DELETE FROM agent_memories WHERE profile_id = ?').run(id)
+      this.db.prepare('DELETE FROM agent_memory_settings WHERE profile_id = ?').run(id)
+      this.db.prepare('DELETE FROM agent_memory_dismissed WHERE profile_id = ?').run(id)
+      this.db.prepare(`DELETE FROM agent_memory_notes WHERE conversation_id IN (
+        SELECT id FROM conversations WHERE json_extract(agent_profile, '$.id') = ?
+      )`).run(id)
+      changed.forEach((profile) => this.write(profile))
+    })
+    return changed
   }
   calls(parentId?: string): AgentCall[] {
     const rows = parentId ? this.db.prepare('SELECT data FROM agent_calls WHERE parent_id = ? ORDER BY rowid').all(parentId)

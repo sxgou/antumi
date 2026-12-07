@@ -1,16 +1,21 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Conversation, type ChatItem, type WechatRemoteStatus } from '@antumi/protocol'
+import { AgentProfile, Conversation, isHome, type ChatItem, type WechatRemoteStatus } from '@antumi/protocol'
 import { CredentialStore } from './credential-store'
-import { TaskStore } from './task-store'
+import { applyLegacyMigrations } from './legacy-database'
+import { MIGRATIONS, TaskStore } from './task-store'
 import { type IlinkCommand, type IlinkMessage, type IlinkResult } from './wechat-ilink'
 import { WechatRemoteService, type WechatOwnerActions } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
 
 const FIRST = '11111111-1111-4111-8111-111111111111'
 const SECOND = '22222222-2222-4222-8222-222222222222'
+const AGENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const OTHER_AGENT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const STAGE = 'stage'
 const OWNER = 'owner'
 const TEXT = 'source text'
@@ -33,6 +38,26 @@ describe('WeChat remote control', () => {
   let closeWorker: () => void
   let actions: { [Name in keyof WechatOwnerActions]: ReturnType<typeof vi.fn<WechatOwnerActions[Name]>> }
   let now: number
+  let profiles: AgentProfile[]
+  let gate: Promise<void> | null
+
+  // As AgentProfileService.openHome: the home it has, or a new one not started yet.
+  const openHome = async (id: string) => {
+    if (gate) await gate
+    const profile = profiles.find((each) => each.id === id)
+    if (!profile) throw Error('profile missing')
+    const current = conversations.find((each) => each.id === profile.homeConversationId)
+    if (current && isHome(current, profile)) return current
+    const home = Conversation.parse({
+      id: randomUUID(), title: profile.name, titleLocked: false, agent: 'claude', workspacePath: folder, projectPaths: [folder],
+      managedWorkspace: false, sessionId: null, createdAt: 0, updatedAt: 0, profile,
+      chatOptions: { permissionMode: 'bypass', model: null, effort: null }
+    })
+    conversations.push(home)
+    profile.homeConversationId = home.id
+    return home
+  }
+  const homeOf = (id: string) => conversations.find((each) => each.id === profiles.find((profile) => profile.id === id)?.homeConversationId)!
 
   const setup = () => {
     const service = new WechatRemoteService(store, {
@@ -44,9 +69,11 @@ describe('WeChat remote control', () => {
       },
       items: () => [tool, pending].filter((item) => item !== null),
       pendingRequest: (id, stage, request) => id === FIRST && stage === pending?.stageId && request === pending?.requestId ? pending : null,
-      replyOf: () => 'private-token final text',
+      replyOf: (_id, ref) => ref.startsWith('wechat-') ? 'private-token final text' : `reply to ${ref}`,
       sentRef: () => false,
       changed: () => {},
+      profile: (id) => profiles.find((each) => each.id === id) ?? null,
+      openHome,
       now: () => now,
       launch: (onExit) => {
         const outstanding = new Set<Call>()
@@ -80,6 +107,10 @@ describe('WeChat remote control', () => {
       id, title: id, titleLocked: false, agent: 'claude', workspacePath: folder, projectPaths: [folder],
       managedWorkspace: false, sessionId: 'session', createdAt: 0, updatedAt: 0, chat: { turn: 'idle' }
     }))
+    profiles = [AGENT, OTHER_AGENT].map((id, index) => AgentProfile.parse({
+      id, name: index ? 'Reviewer' : '开发员', agent: 'claude', capability: 'develop', archivedAt: null, createdAt: 1, updatedAt: 1
+    }))
+    gate = null
     pending = null
     tool = null
     calls = []
@@ -87,7 +118,10 @@ describe('WeChat remote control', () => {
     actions = {
       send: vi.fn<WechatOwnerActions['send']>().mockImplementation(async (_id, _text, _ref, check) => check()),
       interrupt: vi.fn<WechatOwnerActions['interrupt']>(),
-      resume: vi.fn<WechatOwnerActions['resume']>(),
+      resume: vi.fn<WechatOwnerActions['resume']>().mockImplementation(async (id, check) => {
+        check()
+        conversations.find((each) => each.id === id)!.sessionId = 'started'
+      }),
       respond: vi.fn<WechatOwnerActions['respond']>()
     }
     service = setup()
@@ -417,5 +451,137 @@ describe('WeChat remote control', () => {
     await expect(service.setEnabled(true)).rejects.toThrow()
     const status: WechatRemoteStatus = await service.beginPairing()
     expect(status.state).toBe('pairing')
+  })
+  it('authorizes agents within the limit conversations share and binds to the agent home', async () => {
+    await pair()
+    const extra = Array.from({ length: 10 }, () => randomUUID())
+    for (const id of extra) conversations.push({ ...conversations[0]!, id })
+    for (const id of extra) await service.setConversationAccess(id, true)
+    await service.setAgentAccess(AGENT, true)
+    expect(service.status()).toMatchObject({ authorizedAgentIds: [AGENT], agentId: null, conversationId: FIRST })
+    expect(store.binding()).toMatchObject({ agents: [AGENT], agent: null })
+    await expect(service.setAgentAccess(OTHER_AGENT, true)).rejects.toThrow('wechat-too-many-conversations')
+    await expect(service.setConversationAccess(SECOND, true)).rejects.toThrow('wechat-too-many-conversations')
+
+    await service.bindAgent(AGENT, true)
+    const home = homeOf(AGENT)
+    expect(service.status()).toMatchObject({ authorizedAgentIds: [AGENT], agentId: AGENT, conversationId: home.id })
+    // Its home authorized as a conversation as well takes no second place.
+    await service.setConversationAccess(home.id, true)
+    expect(service.status().authorizedConversationIds).toContain(home.id)
+    profiles[1]!.archivedAt = now
+    await expect(service.setAgentAccess(OTHER_AGENT, true)).rejects.toThrow('wechat-agent-unavailable')
+  })
+
+  it('lists agents first and switches to one with /use', async () => {
+    await pair()
+    await service.setConversationAccess(SECOND, true)
+    await service.setAgentAccess(AGENT, true)
+    const since = await publish([packet('81', '/sessions')], 'cursor-81')
+    const list = await vi.waitFor(() => {
+      const text = sent().find((each) => each.startsWith('桌面已授权的智能体和对话'))
+      expect(text).toBeDefined()
+      return text!
+    })
+    expect(list.indexOf(`「开发员」常驻会话（未启动）\n/use ${AGENT}`)).toBeGreaterThan(0)
+    expect(list.indexOf(`/use ${AGENT}`)).toBeLessThan(list.indexOf(`/use ${FIRST}`))
+    expect(list).toContain(`${FIRST}（当前）`)
+    await publish([packet('82', '/use ' + AGENT)], 'cursor-82', since)
+    await vi.waitFor(() => expect(sent()).toContain('已切换到「开发员」的常驻会话。发送消息即可启动。'))
+    expect(service.status()).toMatchObject({ agentId: AGENT, conversationId: homeOf(AGENT).id })
+  })
+
+  it('starts a never-started home on a message, while a bypass conversation still needs the desktop to resume', async () => {
+    await pair()
+    conversations[1]!.sessionId = null
+    conversations[1]!.chatOptions = { permissionMode: 'bypass', model: null, effort: null }
+    await service.setConversationAccess(SECOND, true)
+    const bound = calls.length
+    await service.bindAgent(AGENT, true)
+    const home = homeOf(AGENT)
+    let since = await publish([packet('91', '/status')], 'cursor-91', bound)
+    await vi.waitFor(() => expect(sent()).toContain('常驻会话未启动，发送消息即可启动。'))
+    since = await publish([packet('92', TEXT)], 'cursor-92', since)
+    await vi.waitFor(() => expect(actions.send).toHaveBeenCalledExactlyOnceWith(home.id, TEXT, expect.stringMatching(/^wechat-/), expect.any(Function)))
+    expect(actions.resume).toHaveBeenCalledExactlyOnceWith(home.id, expect.any(Function), AGENT)
+    expect(home.sessionId).toBe('started')
+
+    since = await publish([packet('93', '/use ' + SECOND)], 'cursor-93', since)
+    await vi.waitFor(() => expect(service.status()).toMatchObject({ agentId: null, conversationId: SECOND }))
+    await publish([packet('94', '/resume')], 'cursor-94', since)
+    await vi.waitFor(() => expect(sent()).toContain('此对话需要在 Antumi 中恢复。'))
+    expect(actions.resume).toHaveBeenCalledOnce()
+  })
+
+  it('follows the agent to its new home, and a message sent meanwhile reaches the new one', async () => {
+    await pair()
+    const bound = calls.length
+    await service.bindAgent(AGENT)
+    const first = homeOf(AGENT)
+    first.sessionId = 'old'
+    const since = await publish([packet('101', '/status')], 'cursor-101', bound)
+    await vi.waitFor(() => expect(sent()).toContain('对话空闲，可以发送消息。'))
+    let release = () => {}
+    gate = new Promise((resolve) => { release = resolve })
+    first.archivedAt = now
+    service.conversationChanged(first.id)
+    const poll = await next('poll', since)
+    poll.answer({ type: 'poll', value: { cursor: 'cursor-102', messages: [packet('102', TEXT)] } })
+    await vi.waitFor(() => expect(store.inbox('queued')).toHaveLength(1))
+    expect(actions.send).not.toHaveBeenCalled()
+    gate = null
+    release()
+    await vi.waitFor(() => expect(actions.send).toHaveBeenCalledExactlyOnceWith(homeOf(AGENT).id, TEXT, expect.any(String), expect.any(Function)))
+    expect(homeOf(AGENT).id).not.toBe(first.id)
+    expect(actions.resume).toHaveBeenCalledExactlyOnceWith(homeOf(AGENT).id, expect.any(Function), AGENT)
+    await vi.waitFor(() => expect(sent()).toContain('「开发员」的常驻会话已换新。'))
+    expect(service.status()).toMatchObject({ enabled: true, agentId: AGENT, conversationId: homeOf(AGENT).id, authorizedAgentIds: [AGENT] })
+  })
+
+  it('posts the reply of a routine run or returned work in an agent home, and a summary for a desktop turn', async () => {
+    await pair()
+    const bound = calls.length
+    await service.bindAgent(AGENT)
+    const home = homeOf(AGENT)
+    home.sessionId = 'session'
+    await publish([packet('111', '/status')], 'cursor-111', bound)
+    await vi.waitFor(() => expect(sent()).toContain('对话空闲，可以发送消息。'))
+    const before = sent().length
+    service.observe(home.id, [turn('schedule:run'), turn('desktop-ref'), turn('agent-result:call'), turn('agent-question:call#1', 'failed')])
+    await vi.waitFor(() => expect(sent().slice(before)).toEqual(['reply to schedule:run', 'Antumi 中的对话已完成。', 'reply to agent-result:call', '对话运行失败，请在 Antumi 中查看。']))
+    await service.setNotification('completed', false)
+    service.observe(home.id, [turn('schedule:muted')])
+    expect(store.nextReply(now)).toBeNull()
+  })
+
+  it('revokes an agent archived or gone, falling back to a conversation', async () => {
+    await pair()
+    await service.setAgentAccess(OTHER_AGENT, true)
+    await service.bindAgent(AGENT, true)
+    expect(service.status()).toMatchObject({ agentId: AGENT, authorizedAgentIds: [OTHER_AGENT, AGENT] })
+    profiles[0]!.archivedAt = now
+    service.agentChanged(profiles[0]!)
+    expect(service.status()).toMatchObject({ agentId: null, conversationId: FIRST, authorizedAgentIds: [OTHER_AGENT] })
+    service.stop()
+    profiles = profiles.filter((profile) => profile.id !== OTHER_AGENT)
+    service = setup()
+    expect(service.status()).toMatchObject({ authorizedAgentIds: [], conversationId: FIRST })
+  })
+
+  it('reads a binding saved before agents as one with none', () => {
+    service.stop()
+    store.close()
+    taskStore.close()
+    const database = join(folder, 'legacy.db')
+    const legacy = new DatabaseSync(database)
+    applyLegacyMigrations(legacy, MIGRATIONS.slice(0, -1))
+    legacy.prepare("INSERT INTO wechat_remote_binding (singleton, credential, version, conversation, enabled, since, cursor, reauth, allowed, notifications) VALUES (1, 'c', 'v', ?, 1, 0, '', 0, ?, '{}')")
+      .run(FIRST, JSON.stringify([FIRST]))
+    legacy.close()
+    taskStore = new TaskStore(database)
+    store = new WechatRemoteStore(database)
+    service = setup()
+    expect(store.binding()).toMatchObject({ allowed: [FIRST], agents: [], agent: null, conversation: FIRST })
+    expect(service.status()).toMatchObject({ authorizedAgentIds: [], agentId: null })
   })
 })

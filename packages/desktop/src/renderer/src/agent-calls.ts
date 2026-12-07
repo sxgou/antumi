@@ -1,8 +1,8 @@
 import { conversationRecordFeed } from './conversation-record-feed'
 import { useMemo, useSyncExternalStore } from 'react'
-import type { AgentCall, ChatItem, Conversation, RpcConnection } from '@antumi/protocol'
+import { delegatesUnattended, type AgentCall, type ChatItem, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { perform, selectConversation, useCore } from './core-store'
-import { agentResultCallIds } from './delegation-delivery'
+import { agentQuestionCallIds, agentResultCallIds } from './delegation-delivery'
 
 export async function openAgentCall(call: AgentCall): Promise<void> {
   const child = await perform((rpc) => rpc.call('conversations.get', { id: call.conversationId }))
@@ -38,6 +38,13 @@ export function useAgentCalls(id: string | null): CallsSnapshot {
 export function isAgentCallResult(item: Pick<ChatItem, 'kind' | 'id'>): boolean {
   return agentResultCallIds(item).length > 0
 }
+export function isAgentCallQuestion(item: Pick<ChatItem, 'kind' | 'id'>): boolean {
+  return agentQuestionCallIds(item).length > 0
+}
+// What core handed the caller of its members (results, questions): Antumi's, not the user's words.
+export function isAgentCallDelivery(item: Pick<ChatItem, 'kind' | 'id'>): boolean {
+  return isAgentCallResult(item) || isAgentCallQuestion(item)
+}
 
 // The inspector on its 委派 page; with a call, on that one, picked out and open.
 export function showAgentCalls(inspector: 'task' | 'conversation', callId: string | null = null): void {
@@ -47,5 +54,7 @@ export function showAgentCalls(inspector: 'task' | 'conversation', callId: strin
 
 export function useAgentCallsSupported(conversation: Conversation | undefined): boolean {
   const supported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
-  return supported && Boolean(conversation && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !conversation.helperOf)
+  // A routine's run delegates only as an agent the user lets delegate with nobody watching, as it is saved now.
+  const unattended = useCore((state) => { const saved = conversation?.profile ? state.agentProfiles[conversation.profile.id] : undefined; return Boolean(saved && delegatesUnattended(saved)) })
+  return supported && Boolean(conversation && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && (!conversation.routineId || unattended) && !conversation.helperOf)
 }

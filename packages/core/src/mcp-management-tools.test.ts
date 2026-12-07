@@ -204,6 +204,25 @@ describe('Antumi management MCP', () => {
     profiles.save({ ...profiles.list().find((each) => each.id === profile.id)!, delegationMode: 'acceptEdits' }, profile.id)
     expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, description: 'Builds and tests' })).isError).toBe(false)
     expect(profiles.list().find((each) => each.id === profile.id)?.delegationMode).toBe('acceptEdits')
+    // Its permissions least of all: an agent could allow itself everything.
+    expect((await use(MANAGEMENT_TOOLS.profileCreate, { name: 'Loose', agent: 'claude', capability: 'develop', permissions: { mode: 'bypass' } })).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, permissions: { memory: 'direct' } })).isError).toBe(true)
+    profiles.save({ ...profiles.list().find((each) => each.id === profile.id)!, permissions: { mode: 'bypass', memory: 'direct' } }, profile.id)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, description: 'Builds, tests and ships' })).isError).toBe(false)
+    expect(profiles.list().find((each) => each.id === profile.id)).toMatchObject({ delegationMode: 'bypass', permissions: { mode: 'bypass', memory: 'direct' } })
+    // Nor whether it only coordinates: no tool sets it, and an edit keeps what the user set.
+    expect((await use(MANAGEMENT_TOOLS.profileCreate, { name: 'Lead', agent: 'claude', capability: 'develop', coordinator: true })).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, coordinator: false })).isError).toBe(true)
+    profiles.save({ ...profiles.list().find((each) => each.id === profile.id)!, coordinator: true }, profile.id)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, description: 'Coordinates' })).isError).toBe(false)
+    expect(profiles.list().find((each) => each.id === profile.id)?.coordinator).toBe(true)
+    profiles.save({ ...profiles.list().find((each) => each.id === profile.id)!, coordinator: false }, profile.id)
+    // Nor its face: the user rerolls it, and an edit keeps it.
+    expect((await use(MANAGEMENT_TOOLS.profileCreate, { name: 'Face', agent: 'claude', avatar: { mascot: 'frog', color: 'mint' } })).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, avatar: { mascot: 'frog', color: 'mint' } })).isError).toBe(true)
+    profiles.save({ ...profiles.list().find((each) => each.id === profile.id)!, avatar: { mascot: 'ghost', color: 'lilac' } }, profile.id)
+    expect((await use(MANAGEMENT_TOOLS.profileUpdate, { id: profile.id, description: 'Haunts' })).isError).toBe(false)
+    expect(profiles.list().find((each) => each.id === profile.id)?.avatar).toEqual({ mascot: 'ghost', color: 'lilac' })
 
     expect((await use(MANAGEMENT_TOOLS.squadCreate, { ...team, description: 'Ships work' })).isError).toBe(false)
     const squad = squads.list()[0]!
@@ -231,6 +250,11 @@ describe('Antumi management MCP', () => {
     const created = routines.list()[0]!
     expect((await use(MANAGEMENT_TOOLS.routineUpdate, { id: created.id, enabled: false })).isError).toBe(false)
     expect(routines.list()[0]).toMatchObject({ id: created.id, title: routine.title, schedule: routine.schedule, enabled: false, nextRunAt: null })
+
+    // Which routine is an agent's patrol is the user's to say, on the agent's page.
+    expect((await use(MANAGEMENT_TOOLS.routineCreate, { ...routine, patrol: true })).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.routineUpdate, { id: created.id, patrol: true })).isError).toBe(true)
+    expect(routines.list().some((each) => each.patrol)).toBe(false)
   })
 
   it('creates and updates the trigger minute of an hourly routine through MCP', async () => {

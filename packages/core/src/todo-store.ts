@@ -34,6 +34,17 @@ export class TodoStore {
     })
   }
 
+  // What the other runs of a routine left undone, for its next run not to write down again: each
+  // conversation the routine opened (routineOf), other than this one, with the groups still open,
+  // only their undone items.
+  openInRoutine(conversationId: string, routineId: string, routineOf: (conversationId: string) => string | null): { conversationId: string; groups: TodoGroup[] }[] {
+    return this.open().flatMap((entry) => {
+      if (entry.conversationId === conversationId || routineOf(entry.conversationId) !== routineId) return []
+      const groups = entry.groups.filter((group) => !todoGroupDone(group)).map((group) => ({ ...group, items: group.items.filter((item) => !item.done) }))
+      return groups.length > 0 ? [{ conversationId: entry.conversationId, groups }] : []
+    })
+  }
+
   // A new group, or more items in the open group of that title (or the one named): what a later
   // reply adds to a list it wrote before goes with it, and an item already there is not doubled.
   add(conversationId: string, { title, note, groupId, items }: AddParams): TodoGroup[] {

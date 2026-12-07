@@ -5,7 +5,8 @@ import { closeSaveDiscussionPreset, dismissError, useCore } from '../core-store'
 import { DISCUSSION_FORMATS } from '../discussion-formats'
 import { saveDiscussionPresetFromDiscussion } from '../discussions'
 import { t } from '../i18n'
-import { AgentIcon, CloseIcon } from './icons'
+import { CloseIcon } from './icons'
+import { DiscussionMemberMark } from './DiscussionMemberMark'
 
 export function SaveDiscussionPresetDialog({ discussion }: { discussion: Discussion }) {
   useOccludesBrowser()
@@ -94,7 +95,7 @@ export function SaveDiscussionPresetDialog({ discussion }: { discussion: Discuss
                 data-lead={member.id === discussion.chairId || undefined}
                 title={[member.name, member.model, member.role].filter(Boolean).join(' · ')}
               >
-                <AgentIcon agent={member.agent} />
+                <DiscussionMemberMark member={member} />
                 {member.name}
               </span>
             ))}

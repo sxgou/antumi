@@ -2,9 +2,9 @@ import { useDiscussionAttachments } from './DiscussionAttachments'
 import { t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, MAX_DISCUSSION_MEMBERS, MIN_DISCUSSION_MEMBERS, type AgentKind, type Discussion, type DiscussionFormat, type DiscussionPreset } from '@antumi/protocol'
-import { closeConversationDraft, openDiscussionPresets, selectDiscussion, useCore, useDiscussionFormatsSupported, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported, useDiscussionPresetsSupported, useDiscussionRequirementsSupported, type DraftCarry } from '../core-store'
+import { closeConversationDraft, openDiscussionPresets, selectDiscussion, useCore, useDiscussionFormatsSupported, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported, useDiscussionPresetsSupported, useDiscussionProfilesSupported, useDiscussionRequirementsSupported, type DraftCarry } from '../core-store'
 import { composerDraft } from '../composer-drafts'
-import { createDiscussion, defaultMemberName, discussionPresetDraftSettings, loadDiscussionPosts, type DiscussionDraftSettings, type DiscussionMemberDraft } from '../discussions'
+import { createDiscussion, defaultMemberName, discussionPresetDraftSettings, loadDiscussionPosts, memberAsJoining, memberProfileUnavailable, type DiscussionDraftSettings, type DiscussionMemberDraft } from '../discussions'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { usePreferences } from '../preferences'
@@ -47,6 +47,7 @@ function settingsFrom(from: Discussion): DiscussionDraftSettings {
     choice: from.format,
     members: from.members.map((member) => ({
       key: crypto.randomUUID(), agent: member.agent,
+      ...(member.profileId ? { profileId: member.profileId } : {}),
       modelProvider: member.modelProvider ?? undefined,
       model: member.model ?? undefined, effort: member.effort ?? undefined,
       permissionMode: member.permissionMode ?? undefined,
@@ -113,6 +114,8 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
   const providersSupported = useDiscussionModelProvidersSupported()
   const presetsSupported = useDiscussionPresetsSupported()
   const savedPresets = useCore((s) => s.discussionPresets)
+  const profiles = useCore((s) => s.agentProfiles)
+  const profilesSupported = useDiscussionProfilesSupported()
   const modesSupported = useDiscussionMemberModesSupported()
   // From one agent's draft: what was written, its projects, and its agent as the first member.
   const [carry] = useState(() => useCore.getState().conversationDraftCarry)
@@ -185,12 +188,14 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
   }
   // Switching draft type leaves the single chat's attachments in its draft.
   const [imagesLeft] = useState(() => composerDraft(null).images.length)
-  // Names in use more than once would make @ ambiguous.
-  const names = members.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
+  // Names in use more than once would make @ ambiguous. A saved agent's member goes by the agent.
+  const joining = members.map((member) => (profilesSupported ? memberAsJoining(member, profiles) : member))
+  const names = joining.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
+  const unavailable = profilesSupported && members.some((member) => memberProfileUnavailable(member, profiles))
   const clash = names.find((name, index) => names.indexOf(name) !== index)
   const attachments = useDiscussionAttachments(busy)
   const canStart = !busy && !voice.active && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
-    && (topic.trim() !== '' || attachments.hasAttachments) && members.length >= MIN_DISCUSSION_MEMBERS && !clash && names.every(Boolean)
+    && (topic.trim() !== '' || attachments.hasAttachments) && members.length >= MIN_DISCUSSION_MEMBERS && !clash && names.every(Boolean) && !unavailable
 
   // Rows settle their modes in the same commit, so each change applies to the latest list.
   const update = (index: number, next: DiscussionMemberDraft) => setMembers((current) => current.map((each, at) => (at === index ? next : each)))
@@ -213,7 +218,8 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
       ...attachments.value,
       ...(requirementsSupported ? { requirements: requirements.trim() } : {}),
       projectPaths,
-      members: members.map((member, index) => ({
+      members: joining.map((member, index) => ({
+        ...(profilesSupported && member.profileId ? { profileId: member.profileId } : {}),
         agent: member.agent,
         ...(providersSupported && member.modelProvider ? { modelProvider: member.modelProvider } : {}),
         ...(member.model ? { model: member.model } : {}),
@@ -314,6 +320,7 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
                       member={member}
                       index={index}
                       agents={installed}
+                      takenProfiles={members.flatMap((each, at) => (at !== index && each.profileId ? [each.profileId] : []))}
                       chair={chair === index}
                       chairGroup="discussion-chair"
                       author={reviewing}
@@ -328,7 +335,6 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
                 {members.length < MAX_DISCUSSION_MEMBERS && (
                   <button type="button" className="link-button discussion-draft-add" disabled={busy} onClick={add}>{t('DiscussionDraft.addMember')}</button>
                 )}
-                <p className="chat-draft-hint muted">{t('DiscussionDraft.profilesComingSoon')}</p>
                 {clash && <p className="discussion-draft-error">{tr('DiscussionDraft.twoMembersAreNamedRenameOneSoThey', { clash: clash })}</p>}
               </div>
               <div className="discussion-draft-settings" data-open={optionsOpen || undefined}>

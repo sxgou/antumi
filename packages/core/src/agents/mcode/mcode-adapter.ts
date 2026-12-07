@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import type { AgentAdapter } from '../agent-adapter'
 import type { AcpDialect } from '../acp/acp-dialect'
 import { AcpDriver } from '../acp/acp-driver'
@@ -14,6 +16,10 @@ const dialect: AcpDialect = {
 
 export const mcode: AgentAdapter = {
   kind: 'mcode',
+  nativeRuleFiles: () => [
+    { path: path.join(os.homedir(), '.mcode', 'AGENTS.md'), kind: 'AGENTS.md' },
+    { path: path.join(os.homedir(), '.mcode', 'rules'), kind: 'rules' }
+  ],
   createDriver: (stageId, options) => new AcpDriver(dialect, stageId, {
     ...options, preferred: { ...options.preferred, permissionMode: options.preferred?.permissionMode ?? 'ask' }
   }),

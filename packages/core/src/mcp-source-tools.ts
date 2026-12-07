@@ -85,7 +85,7 @@ export function sourceToolsOverCore(withCore: WithCore, conversationId: string, 
       spec: {
         name: SOURCE_TASK_CREATE_TOOL,
         description: '为这个事项提交建任务方案。自动分析进行中且用户允许新建任务时，Antumi 会创建并启动任务并推进交付。自动建任务关闭时，分析确认可修复的 Bug 可以提交方案，等待用户在会话内确认。用户已接手后，按用户明确要求提交方案。一个事项只能建一个任务。PR 或用户要求在会话内直接处理时，不要调用。' +
-          `先用 ${SOURCE_TASK_READ_TOOLS[0]} 选项目和执行 Agent，用 ${SOURCE_TASK_READ_TOOLS[1]} 选模型和推理强度；不填模型等表示用该 Agent 的默认值。权限按用户的无人值守设置，不能在这里指定。被退回时按错误修正后再调用。`,
+          `先用 ${SOURCE_TASK_READ_TOOLS[0]} 选项目和执行 Agent，用 ${SOURCE_TASK_READ_TOOLS[1]} 选模型和推理强度；不填模型等表示用该 Agent 的默认值。启动指令里列出了可交给的智能体时，可以用 profileId 把任务交给其中一个。权限按用户的无人值守设置或那个智能体的权限，不能在这里指定。被退回时按错误修正后再调用。`,
         inputSchema: {
           ...Object.fromEntries(Object.entries(z.toJSONSchema(SourceTaskProposal)).filter(([key]) => key !== '$schema')),
           description: 'details 写清任务目标和验收标准，并要求做完后检查、提交，再用 source_report 交付。repos 的第一个项目必须可写；startRef 是分支起点，只能是 HEAD、refs/heads/<分支> 或 refs/remotes/origin/<分支>，不填用远端默认分支。'

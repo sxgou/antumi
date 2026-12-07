@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { AgentMemory, AgentMemorySource, type MemoryOrigin, type MemoryStatus } from '@antumi/protocol'
+import { AgentMemory, AgentMemorySource, type KnownMemory, type MemoryOrigin, type MemoryStatus } from '@antumi/protocol'
 import { Rejection } from './rejection'
 
 const COLUMNS = 'id, profile_id AS profileId, project, text, origin, status, source, replaces, quote, created_at AS createdAt, updated_at AS updatedAt'
@@ -19,10 +19,18 @@ export type MemoryFields = { profileId: string; project: string | null; text: st
 export type MemorySettings = { enabled: boolean; epoch: number; review: boolean }
 // The memory a conversation's agent was last given, as it was written into its instructions: kept
 // so the same provider session is given the same text again. epoch: the one it was read at.
+// known: the entries that session knows, from its first note and what it was told since
+// (memoryChanges); null on a note kept before they were, whose own entries say.
+const Known = z.array(z.object({ id: z.string(), line: z.string() }))
 export const AgentMemoryNote = z.object({
-  conversationId: z.string(), providerSessionId: z.string().nullable(), epoch: z.number(), builtAt: z.number(), note: z.string()
+  conversationId: z.string(), providerSessionId: z.string().nullable(), epoch: z.number(), builtAt: z.number(), note: z.string(),
+  known: Known.nullable().optional()
 })
 export type AgentMemoryNote = z.infer<typeof AgentMemoryNote>
+const knownOf = (raw: unknown): KnownMemory[] | null => {
+  if (typeof raw !== 'string') return null
+  try { return Known.parse(JSON.parse(raw)) } catch { return null }
+}
 
 function parse(row: unknown): AgentMemory {
   const { source, replaces, quote, ...rest } = Row.parse(row)
@@ -139,14 +147,14 @@ export class AgentMemoryStore {
   }
 
   note(conversationId: string): AgentMemoryNote | null {
-    const row = this.db.prepare('SELECT conversation_id AS conversationId, provider_session_id AS providerSessionId, epoch, built_at AS builtAt, note FROM agent_memory_notes WHERE conversation_id = ?').get(conversationId)
-    return row ? AgentMemoryNote.parse(row) : null
+    const row = this.db.prepare('SELECT conversation_id AS conversationId, provider_session_id AS providerSessionId, epoch, built_at AS builtAt, note, known FROM agent_memory_notes WHERE conversation_id = ?').get(conversationId)
+    return row ? AgentMemoryNote.parse({ ...row, known: knownOf(row.known) }) : null
   }
 
   saveNote(note: AgentMemoryNote): void {
-    this.db.prepare(`INSERT INTO agent_memory_notes (conversation_id, provider_session_id, epoch, built_at, note) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(conversation_id) DO UPDATE SET provider_session_id = excluded.provider_session_id, epoch = excluded.epoch, built_at = excluded.built_at, note = excluded.note`)
-      .run(note.conversationId, note.providerSessionId, note.epoch, note.builtAt, note.note)
+    this.db.prepare(`INSERT INTO agent_memory_notes (conversation_id, provider_session_id, epoch, built_at, note, known) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET provider_session_id = excluded.provider_session_id, epoch = excluded.epoch, built_at = excluded.built_at, note = excluded.note, known = excluded.known`)
+      .run(note.conversationId, note.providerSessionId, note.epoch, note.builtAt, note.note, note.known ? JSON.stringify(note.known) : null)
   }
 
   // The conversation is gone; nothing reads its note again.

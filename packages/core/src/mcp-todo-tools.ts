@@ -16,7 +16,7 @@ const argumentsFor = {
 const descriptions: Record<TodoToolKind, string> = {
   list:
     '列出这条会话里记下的待办：每一组的标题，组里每一项、谁来做、做完没有，都带 id。记新的待办之前先看一遍，免得重复；' +
-    '要勾掉某一项时用它找 id。只读。',
+    '要勾掉某一项时用它找 id。定时任务的会话还会列出这条定时任务之前的运行记下、还没做完的，同样不要重复记。只读。',
   add:
     '把要用户之后处理的事记成待办。它显示在 Antumi 检查器的「待办」里，跟着这条会话保存，换轮、重启、移交给别的 Agent 都还在，' +
     '用户能逐项勾掉。只在回复里列出了要用户之后去做、或这一轮做不完要留到以后的事时用：上线前要做的、要和别人对齐的、' +
@@ -78,6 +78,14 @@ export function todosText(groups: readonly TodoGroup[]): string {
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError: boolean }
 const result = (text: string, isError = false): ToolResult => ({ content: [{ type: 'text', text }], isError })
 
+// What the routine's other runs left undone: no ids, as they are not this conversation's to tick.
+export function earlierRunsText(groups: readonly TodoGroup[]): string {
+  return [`这条定时任务之前的运行记下、还没做完的待办（不要重复记）：`, ...groups.map((group) => [
+    `## ${group.title}${group.note ? ` · ${group.note}` : ''}`,
+    ...group.items.map((item) => `- ${item.text} · ${OWNER[item.owner]}`)
+  ].join('\n'))].join('\n\n')
+}
+
 // The to-do tools, acting on this one conversation's list in core.
 export function todoToolsOverCore(withCore: <T>(action: (rpc: RpcConnection) => Promise<T>) => Promise<T>, conversationId: string) {
   const run = async (kind: TodoToolKind, raw: Record<string, unknown>): Promise<ToolResult> => {
@@ -86,7 +94,13 @@ export function todoToolsOverCore(withCore: <T>(action: (rpc: RpcConnection) => 
     try {
       const off = await withCore((rpc) => turnedOff(rpc, 'userTodos'))
       if (off) return result(off, true)
-      if (kind === 'list') return result(todosText(await withCore((rpc) => rpc.call('todos.list', { id: conversationId }))))
+      if (kind === 'list') {
+        const { own, earlier } = await withCore(async (rpc) => ({
+          own: await rpc.call('todos.list', { id: conversationId }),
+          earlier: rpc.features.includes('routine-todos') ? await rpc.call('todos.routineOpen', { id: conversationId }) : []
+        }))
+        return result([todosText(own), ...(earlier.length > 0 ? [earlierRunsText(earlier.flatMap((entry) => entry.groups))] : [])].join('\n\n'))
+      }
       if (kind === 'add') {
         const { title, note, group, items } = argumentsFor.add.parse(raw)
         const groups = await withCore((rpc) => rpc.call('todos.add', {

@@ -13,6 +13,7 @@ export const kiro: AgentAdapter = {
     path.join(kiroHome(env), 'skills'),
     path.join(os.homedir(), '.agents', 'skills')
   ],
+  nativeRuleFiles: (env) => [{ path: path.join(kiroHome(env), 'steering'), kind: 'steering' }],
   maintenance: {
     brew: { name: 'kiro-cli', cask: true },
     native: {

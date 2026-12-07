@@ -7,10 +7,10 @@ import { z } from 'zod'
 import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { hasReadOnlyFence, channelPlatform, branchSwitchMessage, withoutBranchSwitchNote, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
+import { DEFAULT_AGENT_CONCURRENCY, hasReadOnlyFence, readOnlyManaged, ownEntry, channelPlatform, coordinates, coordinating, agentMode, answersAttended, delegatesUnattended, heldMode, isHome, agentUpdateMessage, hasAgentUpdateNote, withoutAgentUpdateNote, withoutMessageNotes, scheduledRunMessage, RENEWED_HOME_NOTE, renewedHomeMessage, hasRenewedHomeNote, hasWorkNote, withoutWorkNote, workNoteMessage, hasMemoryUpdateNote, memoryUpdateMessage, type KnownMemory, type MemoryChanges, branchSwitchMessage, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
-import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, forChannels, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
-import { channelPrompt } from './channel-prompt'
+import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, CHANNEL_MCP_SERVER_NAME, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, forChannels, isLocked, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
+import { channelPrompt, openChannelNote } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
 import { isLiteralSlashPrompt, NO_FILES_TO_REWIND, WHOLE_SESSION_FORK, type ChatAnswer, type StageMessage } from './chat-driver'
@@ -30,8 +30,9 @@ import { chatCommand } from './conversation-command'
 import { foldersInUse, launchDir, launchLeftovers, launchRoot, removeLaunch, type StageRef } from './stage-launch'
 import { searchMessage, searchSnippet } from './conversation-search'
 import { buildHandoff } from './conversation-handoff'
-import { agentCallsNote, SCHEDULED_GO_TEXT, teamCallsNote, UNATTENDED_NOTE } from './agent-prompt'
-import { UNATTENDED_QUESTION_WAIT_MS, channelAnswer, unattendedAnswer } from './unattended-answer'
+import { agentCallsNote, askCallerNote, callerQuestionsNote, coordinatorNote, handedOutNote, LOOK_ONLY_NOTE, NOT_COORDINATING, READ_ONLY_NOTE, SCHEDULED_GO_TEXT, teamCallsNote, UNATTENDED_NOTE, UNATTENDED_WAITS_NOTE } from './agent-prompt'
+import { UNATTENDED_QUESTION_WAIT_MS, channelAnswer, openChannelAnswer, unattendedAnswer } from './unattended-answer'
+import { antumiToolAnswer } from './antumi-tool-answer'
 import { branchHolders, createProjectBranch, projectBranches, switchProjectBranch } from './project-branches'
 import { resolveStart } from './task-start'
 import { commitAll, commitAndPush, pushBranch } from './project-commit'
@@ -41,7 +42,6 @@ import type { UsageReport } from './usage-source'
 import { normalizeRepoPath, prepareConversationWorktrees, projectHead, restoreWorktree } from './workspace'
 import { worktreeRoots, type WorktreeRoots, type WorktreeRootsInput } from './worktree-roots'
 import type { NewWorktree, WorktreeSetup } from './worktree-setup'
-import { DEFAULT_AGENT_CONCURRENCY } from './chat-settings'
 import { WireLog } from './wire-log'
 import { ConversationTitles, type TitleGenerator } from './conversation-titles'
 import { conversationRoute, decideRoute, providerLaunch, sameRoute, type RouteDecision } from './conversation-route'
@@ -66,16 +66,32 @@ export type ConversationEvent =
   // A running chat agent reported its account's limits.
   | { type: 'usage'; agent: AgentKind; account: string; report: UsageReport }
 
-type UnattendedRun = { mode?: UnattendedMode; permission: ChatPermissionMode; reads?: 'allow' | 'only' }
+// waits: nobody watches, yet nothing is answered for the user: its agent is held to a mode that
+// asks, which is as far as they let it go, so what it asks waits for them.
+type UnattendedRun = { mode?: UnattendedMode; permission: ChatPermissionMode; reads?: 'allow' | 'only'; waits?: true }
+// A run that does not go as a mode says (runScheduled's held): it only reads, or waits for the user.
+function heldRun({ permission, reads, waits }: { permission: ChatPermissionMode; reads?: 'only'; waits?: true }): UnattendedRun {
+  return { permission, ...(reads ? { mode: 'acceptEdits' as const, reads } : {}), ...(waits ? { waits } : {}) }
+}
 type AutomaticInvestigationHooks = { owns(id: string): boolean; takeover(id: string): void; unattended?(id: string): UnattendedRun | null }
 // A saved agent's notes from earlier runs, as its conversation's agent is given them (agent-memory-note.ts).
 // prepare: before a start, the note that process gets, at most `room` long; tools: whether its
 // agent has Antumi's tools to write to its memory with. given: what the conversation's process was
 // started with. named: the provider named the session it runs.
 type AgentMemoryHooks = {
-  prepare(conversationId: string, session: { providerSessionId: string | null; resume: boolean }, room: number, tools: boolean): Promise<string | null>
+  // conversation: as it launches, with the profile it is given though not saved with it yet.
+  prepare(conversationId: string, session: { providerSessionId: string | null; resume: boolean }, room: number, tools: boolean, conversation: Conversation): Promise<string | null>
   given(conversationId: string): string | null
   named(conversationId: string, providerSessionId: string): void
+  // What changed in its memory since its session was given it, said with its next message.
+  changes?(conversationId: string): Promise<{ changes: MemoryChanges; known: KnownMemory[] } | null>
+  told?(conversationId: string, known: readonly KnownMemory[]): void
+}
+type CodingRulesHooks = {
+  prepareForStage(conversation: Conversation, stage: ConversationStage, fixedInstructionChars: number, hasMemory: boolean, resumedStageId?: string | null): Promise<string | null>
+  copySnapshot(from: { conversationId: string; stageId: string }, to: { conversationId: string; stageId: string }): void
+  given(conversationId: string, stageId?: string | null): string | null
+  dropConversation(conversationId: string): void
 }
 // All a start's instructions may run to: they ride on the command line, which Windows holds to
 // 32,767 characters, and Codex takes them JSON-encoded, which grows them.
@@ -189,6 +205,9 @@ async function resolveProjects(projectPaths: readonly string[], taken: readonly 
   return { projects, picked }
 }
 
+// A request an agent left for the user, as ownerAsked is told of it.
+export type OwnerRequest = { requestId: string; kind: 'approval' | 'question' }
+
 export class ConversationService {
   private importHooks: { before(id: string, agent: AgentKind, nativeId: string): Promise<void>; after(id: string): Promise<void> } | null = null
   setImportHooks(hooks: NonNullable<ConversationService['importHooks']>): void { this.importHooks = hooks }
@@ -257,6 +276,8 @@ export class ConversationService {
   setAutomaticInvestigation(hooks: AutomaticInvestigationHooks): void { this.automaticInvestigation = hooks }
   private agentMemory: AgentMemoryHooks | null = null
   setAgentMemory(hooks: AgentMemoryHooks): void { this.agentMemory = hooks }
+  private codingRules: CodingRulesHooks | null = null
+  setCodingRules(hooks: CodingRulesHooks): void { this.codingRules = hooks }
   // Whether the conversation is a squad's leader: the chat of a task given to a squad, where the
   // leader plans and then leads. Nothing on the conversation itself says so.
   private squadLeader: ((conversation: Conversation) => boolean) | null = null
@@ -347,8 +368,16 @@ export class ConversationService {
         this.rememberContext(conversationId, items)
         this.settleAsks(items)
         this.emit({ type: 'chatItems', conversationId, items })
+        this.answerOpenChannel(conversationId, items)
         this.answerUnattended(conversationId, items)
+        this.answerAllowed(conversationId, items)
+        this.carryOutPlans(conversationId, items)
         this.refuseForChannel(conversationId, items)
+        this.answerAntumiTools(conversationId, items)
+        // After those: what they answered is not the user's. A question asked in passing waits on nobody.
+        const left = items.flatMap((item) => (item.kind === 'approval' || (item.kind === 'question' && !item.async)) && item.resolution === null
+          && !this.autoAnswered.has(`${conversationId}:${item.stageId}:${item.requestId}`) ? [{ requestId: item.requestId, kind: item.kind }] : [])
+        if (left.length) this.ownerAsked?.(conversationId, left)
       },
       delta: (conversationId, stageId, itemId, append) => this.emit({ type: 'chatDelta', conversationId, stageId, itemId, append }),
       messages: (stage, messages) => messages.forEach((message) => this.recordChatMessage(stage, message)),
@@ -437,6 +466,14 @@ export class ConversationService {
     this.channelTools = provider
   }
 
+  // Told when an approval or a question its agent asks is left for the user (not one Antumi
+  // answers): a conversation opened for a chat platform's asker then says so there, and so does
+  // the one a delegated member works for (ChannelService.ownerAsked).
+  private ownerAsked: ((conversationId: string, requests: readonly OwnerRequest[]) => void) | null = null
+  setOwnerAsked(listener: (conversationId: string, requests: readonly OwnerRequest[]) => void): void {
+    this.ownerAsked = listener
+  }
+
   // The user's model providers, for a conversation started on one; without them none can be.
   private providers: ModelProviderStore | null = null
   private accounts: Pick<AgentAccountStore, 'launch' | 'activeOf' | 'exists'> & Partial<Pick<AgentAccountStore, 'home'>> | null = null
@@ -511,10 +548,11 @@ export class ConversationService {
   // Nothing would be lost if the agent went: no turn, request, queued message or background work.
   agentIdle(id: string): boolean { return this.chats.idle(id) }
 
-  // Readied for a message that has not come yet: idle, but not to be let go as idle (#44).
+  // Readied for a message that has not come yet, or one on its way to it: idle, but not to be let
+  // go as idle (#44).
   awaitingMessage(id: string): boolean {
     const sessionId = this.store.get(id)?.sessionId
-    return Boolean(sessionId && this.readied.has(sessionId))
+    return Boolean(sessionId && (this.readied.has(sessionId) || this.gitSending.has(id) || this.serialActions.has(id)))
   }
 
   // Whether an agent may start: there is a free slot, or an idle chat to stop for one (see room).
@@ -534,34 +572,43 @@ export class ConversationService {
 
   private agentLimit(agent: AgentKind): number { return this.agentConcurrency[agent] ?? DEFAULT_AGENT_CONCURRENCY }
 
-  // What starting the agent takes: nothing (evict null), stopping the chat idle longest that frees
-  // the limit in the way, or null when no such chat is there. Only one of the same agent frees its
+  // What starting the agent takes: nothing (evict empty), stopping the chats idle longest that free
+  // the limits in the way, as many as that takes (a limit lowered below what runs leaves more than
+  // one over), or null when not enough such chats are there. Only one of the same agent frees its
   // own limit. Never one launching, nor one readied for a message on its way.
-  private room(agent: AgentKind, conversationId?: string | null): { evict: string | null } | null {
+  private room(agent: AgentKind, conversationId?: string | null): { evict: string[] } | null {
     const existing = conversationId ? this.store.get(conversationId) : null
-    if (existing?.sessionId && existing.agent === agent) return { evict: null }
+    if (existing?.sessionId && existing.agent === agent) return { evict: [] }
     const active = this.slots()
     // A handoff may replace this conversation's old process before starting the new agent.
     if (existing?.sessionId && conversationId) active.delete(conversationId)
-    const sameAgent = [...active.values()].filter((kind) => kind === agent).length >= this.agentLimit(agent)
-    if (active.size < this.maxConcurrentAgents && !sameAgent) return { evict: null }
-    const evict = this.chats.idleOldestFirst().find((id) => {
+    const sameAgentFull = () => [...active.values()].filter((kind) => kind === agent).length >= this.agentLimit(agent)
+    const idle = this.chats.idleOldestFirst().filter((id) => {
       const sessionId = this.store.get(id)?.sessionId
-      return id !== conversationId && active.has(id) && !this.launching.has(id) && !(sessionId && this.readied.has(sessionId)) &&
-        (!sameAgent || active.get(id) === agent)
+      return id !== conversationId && active.has(id) && !this.launching.has(id) && !(sessionId && this.readied.has(sessionId))
     })
-    return evict ? { evict } : null
+    const evict: string[] = []
+    while (active.size >= this.maxConcurrentAgents || sameAgentFull()) {
+      const sameAgent = sameAgentFull()
+      const next = idle.find((id) => active.has(id) && (!sameAgent || active.get(id) === agent))
+      if (!next) return null
+      active.delete(next)
+      evict.push(next)
+    }
+    return { evict }
   }
 
-  // Stops the chat room() picked, then checks the launch, already holding its slot, still fits.
-  private async evict(id: string, agent: AgentKind): Promise<void> {
-    this.evicting.add(id)
-    try {
-      await this.stop(id)
-    } catch (error) {
-      console.error('[antumi-core] stopping an idle chat agent to make room failed', error)
-    } finally {
-      this.evicting.delete(id)
+  // Stops the chats room() picked, then checks the launch, already holding its slot, still fits.
+  private async evict(ids: readonly string[], agent: AgentKind): Promise<void> {
+    for (const id of ids) {
+      this.evicting.add(id)
+      try {
+        await this.stop(id)
+      } catch (error) {
+        console.error('[antumi-core] stopping an idle chat agent to make room failed', error)
+      } finally {
+        this.evicting.delete(id)
+      }
     }
     const active = this.slots()
     if (active.size > this.maxConcurrentAgents || [...active.values()].filter((kind) => kind === agent).length > this.agentLimit(agent)) {
@@ -571,12 +618,12 @@ export class ConversationService {
 
   // Task summaries are opt-in; older clients expect only free conversations. A group chat's members
   // are never listed: a client that does not know group chats would show them as its own. Nor is
-  // one opened for a chat platform's asker, which is not the user's to speak in.
+  // one locked down for a chat platform's asker, which is not the user's to speak in.
   list(includeTasks = false, includeSquads = false, includeDelegates = false): Conversation[] {
     return this.store.list().filter((conversation) => this.listed(conversation, includeTasks, includeSquads, includeDelegates)).map((conversation) => this.withChat(conversation))
   }
   private listed(conversation: Conversation, includeTasks = false, includeSquads = false, includeDelegates = false): boolean {
-    return (includeTasks || !conversation.taskId) && !isHelper(conversation) && !conversation.discussionId && !conversation.channel && (includeSquads || !conversation.squadRunId) && (includeDelegates || !conversation.parentConversationId)
+    return (includeTasks || !conversation.taskId) && !isHelper(conversation) && !conversation.discussionId && !isLocked(conversation) && (includeSquads || !conversation.squadRunId) && (includeDelegates || !conversation.parentConversationId)
   }
   // The listed conversations opened for an issue, with what watching its comments reads of each.
   // That asks on every change, so it gets neither the others nor the chat state `list` reads.
@@ -759,7 +806,6 @@ export class ConversationService {
     if (!conversation.profile) return null
     const current = this.profileFor ? this.profileFor(conversation.profile.id) : conversation.profile
     if (!current || current.archivedAt !== null || forChannels(current) || current.agent !== conversation.agent) return null
-    if (current.capability === 'readOnly' && !agentSupportsReadOnly(conversation.agent)) return null
     return current
   }
 
@@ -783,7 +829,9 @@ export class ConversationService {
       modelProvider,
       ...(profile ? { profileId: profile.id } : {}),
       ...(account ? { account } : {}),
-      permissionMode: profile?.capability === 'readOnly' ? agentDescriptor(conversation.agent).readOnlyMode : live ? state.permissionMode : next?.permissionMode ?? state?.permissionMode ?? null,
+      ...(conversation.codingRulesDisabled ? { codingRulesDisabled: true } : {}),
+      ...(conversation.codingRuleIds ? { codingRuleIds: [...conversation.codingRuleIds] } : {}),
+      permissionMode: live ? state.permissionMode : next?.permissionMode ?? state?.permissionMode ?? null,
       model: providerChanged ? profile?.model ?? null : live ? state.model : next?.model ?? state?.model ?? null,
       effort: providerChanged ? profile?.effort ?? null : live ? state.effort : next?.effort ?? (next?.model && next.model !== state?.model ? null : state?.effort ?? null)
     }
@@ -797,7 +845,7 @@ export class ConversationService {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass?: boolean,
-    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; readOnlyByInstruction?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string } = {},
+    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; readOnlyByInstruction?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string; codingRulesDisabled?: boolean; codingRuleIds?: readonly string[] } = {},
     routine: { id: string; title: string } | null = null,
     id: string = randomUUID(),
     discussion: { id: string; title: string } | null = null,
@@ -827,14 +875,18 @@ export class ConversationService {
       return start.deferStart ? this.get(id) : this.start(id, agent, '', false)
     }
     if (projectPaths.length > MAX_TASK_REPOS) throw new Rejection('too-many-projects')
-    // It works in a folder of its own with nothing in it: what it may read, it reads through tools.
-    if (start.channel && (projectPaths.length || start.worktree || start.branch || routine || discussion || squad)) throw new Rejection('invalid-params', 'a channel conversation has no projects')
+    // Locked down, it works in a folder of its own with nothing in it: what it may read, it reads through tools.
+    const locked = isLocked(start)
+    if (locked && (projectPaths.length || start.worktree || start.branch || routine || discussion || squad)) throw new Rejection('invalid-params', 'a channel conversation has no projects')
     const { permissionMode, model, effort, worktree = false, branch } = start
     const worktreesRoot = worktree ? this.worktreesRoot : null
     if (worktree && (!worktreesRoot || projectPaths.length === 0)) throw new Rejection('missing-repo', 'a worktree needs a project to lay out')
     if (!start.deferStart && !this.capacityAvailable(agent)) throw new Rejection('agent-capacity')
     if (start.modelProvider) this.requireProvider(start.modelProvider, agent)
-    if (!start.channel && (start.readOnly || start.profile?.capability === 'readOnly' || squad?.readOnly) && !agentSupportsReadOnly(agent)) {
+    // Read-only is held by its instructions (an agent that only reads, a member told to read)
+    // unless asked to be fenced in its agent's read-only mode: a member of a caller that only reads.
+    const fenced = Boolean(start.readOnly && !start.readOnlyByInstruction)
+    if (!locked && fenced && !agentSupportsReadOnly(agent)) {
       throw new Rejection('agent-read-only-unsupported', `${agentDescriptor(agent).label} 不支持只读模式，请选择支持只读的外部智能体`)
     }
     const deferredWorkspace = Boolean(start.deferStart && start.deferWorkspace)
@@ -881,8 +933,10 @@ export class ConversationService {
     if (deferredWorkspace) this.store.setWorkspacePreparation(id, { projects: resolved.projects, worktree, ...(branch ? { branch } : {}) })
     if (start.modelProvider) this.store.setModelProvider(id, start.modelProvider)
     if (start.profile) this.store.setProfile(id, start.profile, start.parentId ?? null, start.callId ?? null)
-    if (start.readOnly || start.profile?.capability === 'readOnly' || start.channel) this.store.setWorkspaceReadOnly(id, true, Boolean(start.readOnlyByInstruction) && !start.channel)
+    if (start.readOnly || start.profile?.capability === 'readOnly' || locked) this.store.setWorkspaceReadOnly(id, true, !fenced && !locked)
     if (start.channel) this.store.setChannel(id, start.channel)
+    if (start.codingRulesDisabled) this.store.setCodingRulesDisabled(id, true)
+    if (start.codingRuleIds) this.store.setCodingRuleIds(id, start.codingRuleIds)
     // Named once, by who opened it: no agent is asked to title it.
     if (start.title) this.store.update(id, { title: start.title, titleLocked: true })
     if (start.referencePaths?.length) this.store.setReferencePaths(id, start.referencePaths)
@@ -957,11 +1011,11 @@ export class ConversationService {
     return this.get(id)
   }
 
-  // One opened for a chat platform's asker stays as it was made: its agent, its lock and what it
-  // may read are not the user's to change from the conversation.
+  // One locked down for a chat platform's asker stays as it was made: its agent, its lock and what
+  // it may read are not the user's to change from the conversation.
   private own(id: string): Conversation {
     const conversation = this.free(id)
-    if (conversation.channel) throw new Rejection('channel-managed', 'this conversation answers a chat platform; change it from its agent')
+    if (isLocked(conversation)) throw new Rejection('channel-managed', 'this conversation answers a chat platform; change it from its agent')
     return conversation
   }
 
@@ -1358,7 +1412,7 @@ export class ConversationService {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass: boolean | undefined,
-    start: { readOnly?: boolean; permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string },
+    start: { readOnly?: boolean; permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string; profile?: AgentProfile },
     issue: { source: TaskSource; title: string; automaticId?: string }
   ): Promise<Conversation> {
     if (issue.automaticId && this.store.get(issue.automaticId)) {
@@ -1371,6 +1425,9 @@ export class ConversationService {
         await this.validateStartOptions(agent, start, start.modelProvider)
         if (start.readOnly === false) this.store.setWorkspaceReadOnly(existing.id, false)
         this.store.setModelProvider(existing.id, start.modelProvider ?? null)
+        // A hub that never started is retried as its saved agent is now, or as none.
+        if (start.profile) this.store.setProfile(existing.id, start.profile)
+        else if (existing.profile) this.store.clearProfile(existing.id)
         this.store.setChatOptions(existing.id, { allowBypass: allowBypass ?? false, permissionMode: start.permissionMode ?? agentDescriptor(agent).discussionMode,
           [agent]: { model: start.model, effort: start.effort } })
       }
@@ -1521,12 +1578,15 @@ export class ConversationService {
     if (source.profile) this.store.setProfile(id, source.profile)
     if (source.workspaceReadOnly) this.store.setWorkspaceReadOnly(id, true, source.readOnlyByInstruction)
     if (source.referencePaths?.length) this.store.setReferencePaths(id, source.referencePaths)
+    if (source.codingRulesDisabled) this.store.setCodingRulesDisabled(id, true)
+    if (source.codingRuleIds) this.store.setCodingRuleIds(id, source.codingRuleIds)
     this.store.update(id, { title: `${source.title} · 分支`, titleLocked: true })
     // The chat so far: every earlier stage whole, the cut stage up to the point, each as a stage
     // of the new conversation that has ended, with the messages those turns recorded.
     for (const stage of stages.slice(0, index + 1)) {
       const copyId = randomUUID()
       this.store.startStage(id, stage.agent, null, 0, copyId, stage.planOnly ?? false, stage.route ?? null, stage.account ?? null, stage.backend ?? null, stage.workspacePath ?? null)
+      this.codingRules?.copySnapshot({ conversationId: sourceId, stageId: stage.id }, { conversationId: id, stageId: copyId })
       const { records } = ChatLog.of(this.sessionsRoot, sourceId, stage.id).read()
       const last = stage.id === cutStage.id ? kept.at(-1) : undefined
       const cutAt = stage.id === cutStage.id ? (before ? before.at : last?.at ?? 0) : Infinity
@@ -1755,7 +1815,8 @@ export class ConversationService {
     }
     const workspace = paths[0] ?? path.join(this.sessionsRoot, id, 'workspace')
     if (!paths.length) await mkdir(workspace, { recursive: true, mode: 0o700 })
-    this.store.moveWorkspace(id, workspace, paths)
+    // What it reads beside them stays, set as it was made.
+    this.store.moveWorkspace(id, workspace, paths, this.get(id).referencePaths ?? [])
     if (paths[0]) this.store.setProjectGroup(id, await projectGroupPath(paths[0]) ?? null)
     for (const project of paths) {
       const head = await folderHead(project)
@@ -1780,7 +1841,7 @@ export class ConversationService {
     this.launching.set(id, { agent, opening: null, finished })
     try {
       this.changed(this.get(id))
-      if (room.evict) await this.evict(room.evict, agent)
+      if (room.evict.length) await this.evict(room.evict, agent)
       if (this.store.pendingLaunch(id)) {
         const listedAt = Date.now()
         await this.recoverPendingLaunch(id, (await this.daemon.request('list', {})).sessions, listedAt, true)
@@ -1788,7 +1849,7 @@ export class ConversationService {
       }
       launch.beforeStart?.()
       await this.prepareWorkspace(id, agent, launch.skipProjectSetup ?? false)
-      const current = this.get(id)
+      const current = this.followingHome(this.get(id), agent)
       await this.gitGuard?.(current.projectPaths)
       this.changed(current)
       if (current.sessionId) throw new Rejection('conversation-running')
@@ -1809,6 +1870,44 @@ export class ConversationService {
       if (current) this.changed(current)
       this.capacityReleased?.()
     }
+  }
+
+  // A saved agent's home conversation lives on while the agent is edited, so each start of its
+  // process takes the agent as it is saved now, where any other conversation keeps the agent it
+  // started with: its instructions, skills, MCP servers and whom it may call. A mode the user has
+  // since held it to takes effect too, and the conversation goes by the agent's new name where it
+  // went by the old. Not once the agent is archived, answers chat platforms alone, runs on another
+  // agent or reads where it developed (homeFollows): the conversation then goes on as it was, and
+  // is no longer the agent's home (AgentProfileService.openHome).
+  //
+  // A session taken up again need not take the instructions its process is started with: Claude
+  // Code goes on with the system prompt the session first had (2.1.310, tried). So where the
+  // conversation has a session to go on with and the agent's name or instructions changed, its
+  // next message says them (homeUpdates, sendNow). An agent whose session takes no instructions
+  // newer than it began with, and refuses such a message (renewForInstructions), goes on in a new
+  // session from a handoff instead (renewedHomes, startStage), which its next message names
+  // (renewalHandoffs, sendNow): one turn, not one for the handoff and another for the message.
+  private readonly homeUpdates = new Map<string, { name: string; instructions?: string | null; role?: string | null }>()
+  private readonly renewedHomes = new Set<string>()
+  private readonly renewalHandoffs = new Map<string, string>()
+  private followingHome(conversation: Conversation, agent: AgentKind): Conversation {
+    const kept = conversation.profile
+    const saved = kept ? this.profileFor?.(kept.id) : null
+    if (!kept || !saved || agent !== conversation.agent || !isHome(conversation, saved)) return conversation
+    if (JSON.stringify(saved) === JSON.stringify(kept)) return conversation
+    this.store.setProfile(conversation.id, saved)
+    // Coming to coordinate, or no longer, is said as the instructions are: only its instructions hold
+    // it to coordinating, so the home goes on as it is.
+    const role = coordinates(saved) !== coordinates(kept) ? this.coordination(this.get(conversation.id), agent) ?? NOT_COORDINATING : undefined
+    const told = role !== undefined || saved.name !== kept.name || (saved.instructions ?? '').trim() !== (kept.instructions ?? '').trim()
+    if (told && this.store.stages(conversation.id).some((stage) => stage.providerSessionId)) {
+      if (adapterOf(agent).session.renewForInstructions) this.renewedHomes.add(conversation.id)
+      else this.homeUpdates.set(conversation.id, { name: saved.name, instructions: saved.instructions, role })
+    }
+    if (saved.name !== kept.name && conversation.title === kept.name) this.store.update(conversation.id, { title: saved.name, titleLocked: true })
+    const held = agentMode(saved) !== agentMode(kept) ? heldMode(saved, adapterOf(agent).permissionModes) : null
+    if (held) this.store.setChatOptions(conversation.id, { permissionMode: held, ...(held === 'bypass' ? { allowBypass: true } : {}) })
+    return this.get(conversation.id)
   }
 
   // lost: the provider session that turned out not to be there to resume.
@@ -1839,7 +1938,8 @@ export class ConversationService {
     const sameBackend = !previous || prevBackend === nextBackend
     const sameAccount = !previous || !adapter.accountScopedSessions?.(nextBackend) || (previous.account ?? null) === (account?.id ?? null)
     const movedWorkspace = previous?.workspacePath != null && previous.workspacePath !== current.workspacePath
-    const resumable = session.nativeResume !== false && !movedWorkspace && !(launch.moved && session.folderBound) && (lost === null || previous?.providerSessionId !== lost) && sameRoute(previous?.route, route) && sameBackend && sameAccount
+    const renewed = this.renewedHomes.has(id)
+    const resumable = session.nativeResume !== false && !renewed && !movedWorkspace && !(launch.moved && session.folderBound) && (lost === null || previous?.providerSessionId !== lost) && sameRoute(previous?.route, route) && sameBackend && sameAccount
     const saved = resumable && previous?.providerSessionId && (!session.preassignedId || this.store.hasProviderMessages(id, previous.providerSessionId))
       ? previous.providerSessionId : null
     const providerSessionId = saved ?? (session.preassignedId ? randomUUID() : null)
@@ -1851,6 +1951,9 @@ export class ConversationService {
       note = note ? `${backendNote}\n\n${note}` : backendNote
     }
     const needsHandoff = handoff || (missingNativeSession && messages.length > 0)
+    // A renewal alone hands over with the next message; one with a turn of its own to start says why there.
+    const renewalWaits = renewed && needsHandoff && !handoff && !launch.opening && !launch.brief
+    if (renewed && needsHandoff && !renewalWaits) note = note ? `${RENEWED_HOME_NOTE}\n\n${note}` : RENEWED_HOME_NOTE
     let handoffPath: string | null = null
     this.openedInHandoff.delete(id)
     if (needsHandoff && launch.opening) {
@@ -1865,16 +1968,18 @@ export class ConversationService {
       await writeFile(handoffPath, buildHandoff(current, messages, [workspaceNote, note].filter(Boolean).join('\n\n'), current.agent, agent), { mode: 0o600 })
     }
     if (launch.brief) handoffPath = launch.brief
+    if (renewalWaits && handoffPath) this.renewalHandoffs.set(id, handoffPath)
     const stageId = randomUUID()
     const stage = this.store.startStage(id, agent, providerSessionId, this.store.maxSequence(id), stageId, launch.planOnly ?? false, route, account?.id ?? null, backend)
     if (saved) await this.importHooks?.before(id, agent, saved)
     const provider = decision.kind === 'provider' ? providerLaunch(decision.route, decision.apiKey) : undefined
-    const transfer = handoffPath === null ? null : { path: handoffPath, note, references: launch.references, images: launch.images, ref: launch.ref, deferred: launch.deferOpening }
+    const transfer = handoffPath === null || renewalWaits ? null : { path: handoffPath, note, references: launch.references, images: launch.images, ref: launch.ref, deferred: launch.deferOpening }
     const started = await this.startChat(current, stage, saved !== null, transfer, launch.readable ?? [], null, provider, account, launch.beforeStart)
     if (transfer?.deferred && launch.opening) {
       this.deferredOpenings.set(id, { text: handoffMessage(transfer.path, note), imageIds: [...launch.opening.imageIds], handoffPath: transfer.path })
     }
     if (launch.profile) this.store.setProfile(id, launch.profile)
+    if (renewed) this.renewedHomes.delete(id)
     return { ...started, ...(launch.profile ? { profile: launch.profile, parentConversationId: null, agentCallId: null } : {}), starting: false }
   }
 
@@ -1926,18 +2031,31 @@ export class ConversationService {
   ): Promise<Conversation> {
     const { id } = current
     const { agent } = stage
-    // For a chat platform's asker it starts locked down or not at all: no vault, no skills, none of
-    // the user's MCP servers, and only an agent that says it can.
-    const locked = current.channel ? this.channelTools : null
-    if (current.channel && (!locked || !agentDescriptor(agent).capabilities.lockdown)) {
+    // Locked down for a chat platform's asker it starts so or not at all: no vault, no skills, none
+    // of the user's MCP servers, and only an agent that says it can.
+    const locked = isLocked(current) ? this.channelTools : null
+    if (isLocked(current) && (!locked || !agentDescriptor(agent).capabilities.lockdown)) {
       this.store.deleteStage(stage.id)
       throw new Rejection('agent-no-lockdown', `${agentDescriptor(agent).label} cannot answer from a chat platform`)
+    }
+    // Platform coding rules are prepared first and frozen per stage; failures never block launch.
+    if (!locked) {
+      const fixedChars = this.roleInstructions(current, agent, null, null).length
+      const hasMemory = Boolean(this.agentMemory && current.profile && !current.discussionId)
+      // The stage whose session this one goes on with: the last that ran it, or for a fork that
+      // takes the source's session over, the copy of the stage it was cut at.
+      const earlier = resume ? this.store.stages(id).filter((each) => each.id !== stage.id) : []
+      const resumed = resume ? (earlier.findLast((each) => each.providerSessionId !== null && each.providerSessionId === stage.providerSessionId) ?? (forkAt ? earlier.at(-1) : undefined))?.id ?? null : undefined
+      await this.codingRules?.prepareForStage(current, stage, fixedChars, hasMemory, resumed).catch((error: unknown) => {
+        console.warn('[antumi-core] coding rules preparation failed', { conversationId: id, stageId: stage.id, error: error instanceof Error ? error.message : String(error) })
+        this.wire?.record(id, stage.id, [{ dir: 'note', text: JSON.stringify({ event: 'coding-rules-unavailable', error: error instanceof Error ? error.message : String(error) }) }])
+      })
     }
     // What its agent noted down in earlier runs, read before anything is built: the launch and the
     // chat stage then say the same. Never for a chat platform's asker. Short of room after the
     // profile's own instructions, entries are left out; a memory that cannot be read keeps no agent
     // from starting.
-    if (!locked) await this.agentMemory?.prepare(id, { providerSessionId: stage.providerSessionId, resume }, MAX_INSTRUCTION_CHARS - this.roleInstructions(current, agent, null).length - 2, Boolean(this.mcp)).catch((error: unknown) => {
+    if (!locked) await this.agentMemory?.prepare(id, { providerSessionId: stage.providerSessionId, resume }, MAX_INSTRUCTION_CHARS - this.roleInstructions(current, agent, null, stage.id).length - 2, Boolean(this.mcp) && !current.discussionId, current).catch((error: unknown) => {
       this.wire?.record(id, stage.id, [{ dir: 'note', text: JSON.stringify({ event: 'agent-memory-unavailable', error: error instanceof Error ? error.message : String(error) }) }])
     })
     const knowledgeBase = locked ? undefined : await this.stageKnowledgeBase(current, stage)
@@ -1951,16 +2069,17 @@ export class ConversationService {
     } catch (error) {
       this.wire?.record(id, stage.id, [{ dir: 'note', text: JSON.stringify({ event: 'user-mcp-unavailable', error: error instanceof Error ? error.message : String(error) }) }])
     }
+    // Opened for a chat platform's asker, it keeps the platform's tools its channel gives (and
+    // collecting tasks), on a server of their own beside Antumi's full one.
+    const platformTools = current.channel && !locked && this.channelTools?.tools(id).length ? this.channelTools : null
+    if (platformTools) userMcp = [...userMcp, { name: CHANNEL_MCP_SERVER_NAME, type: 'stdio', ...platformTools.mcp(id) }]
     const { options } = this.chatStage(current, stage, forkAt, knowledgeBase, userMcp)
     const { launch } = adapterOf(agent)
     const recovery = locked ? undefined : launch?.recovery
     const agentStage = this.agentStage(id, stage)
-    // Running as an agent (a profile's, a squad's member or its leader, a chat platform's asker),
-    // it starts without its CLI's own memory, which is the user's; a conversation of the user's own
-    // keeps it.
     const pastedText = this.attachments.pastedTextDir(id)
     const referencePaths = [...current.referencePaths ?? [], ...(current.discussionId ? [pastedText] : [])]
-    const nativeMemory = locked || current.profile || current.squadRunId || this.squadLeader?.(current) ? { nativeMemory: 'off' as const } : {}
+    const nativeMemory = this.withoutNativeMemory(current) ? { nativeMemory: 'off' as const } : {}
     const agentLaunch: AgentLaunch = locked ? {
       ...(stage.backend ? { backend: stage.backend } : {}),
       instructions: channelPrompt(current.profile, locked.instructions?.(id), !current.channel || channelPlatform(current.channel.platform).features.tasks !== false),
@@ -1978,7 +2097,7 @@ export class ConversationService {
       ...(account?.env ? { account: { id: account.id, env: account.env } } : {})
     } : {
       ...(stage.backend ? { backend: stage.backend } : {}),
-      instructions: this.roleInstructions(current, agent),
+      instructions: this.roleInstructions(current, agent, undefined, stage.id),
       providerSessionId: stage.providerSessionId,
       resume,
       handoffPath: handoff?.path ?? null,
@@ -2226,22 +2345,66 @@ export class ConversationService {
   // session the fork made, which the stage then holds. knowledgeBase and userMcp: only at a start,
   // as its process was given them; a stage taken back keeps what its process started with.
   // memory: the note its agent's saved notes make, by default the one its process was started with.
-  private roleInstructions(conversation: Conversation, agent: AgentKind, memory: string | null = this.agentMemory?.given(conversation.id) ?? null): string {
+  private roleInstructions(
+    conversation: Conversation,
+    agent: AgentKind,
+    memory: string | null = this.agentMemory?.given(conversation.id) ?? null,
+    stageId: string | null = null
+  ): string {
     const profile = conversation.profile
     // By the name its model sees them under, which for some agents is no longer the tool's own.
     const tool = (name: string) => adapterOf(agent).mcpToolName?.(name) ?? name
-    const notes = [profile ? `你是用户配置的智能体「${profile.name}」。\n${profile.instructions}` : '']
-    if (!this.automaticInvestigation?.owns(conversation.id) && this.delegationAvailable?.(conversation.id) && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !isHelper(conversation)) {
-      notes.push(agentCallsNote(tool, this.agentMemory ? MEMORY_NOTE_TOOL : null))
-      notes.push(teamCallsNote(tool))
+    // Platform rules come first (most static across turns/sessions for prompt cache stability).
+    const rules = stageId ? this.codingRules?.given(conversation.id, stageId) ?? null : null
+    const notes = [rules ?? '', profile ? `你是用户配置的智能体「${profile.name}」。\n${profile.instructions}` : '']
+    const delegates = this.delegatesFrom(conversation)
+    // Opened for a chat platform's asker (a locked one has channelPrompt instead): whom it answers there.
+    if (conversation.channel && !isLocked(conversation)) {
+      notes.push(openChannelNote(conversation.channel, this.channelTools?.instructions?.(conversation.id), this.channelTools?.tools(conversation.id).includes('task_create'), delegates))
     }
+    // One of an agent that only reads, as its own: told so, as no mode holds it to reading.
+    if (conversation.readOnlyByInstruction && conversation.profile?.capability === 'readOnly' && ownEntry(conversation)) notes.push(READ_ONLY_NOTE)
+    const coordination = this.coordination(conversation, agent)
+    if (coordination) notes.push(coordination)
+    if (delegates) {
+      notes.push(agentCallsNote(tool, this.agentMemory ? MEMORY_NOTE_TOOL : null))
+      notes.push(callerQuestionsNote(tool))
+      notes.push(teamCallsNote(tool))
+      notes.push(handedOutNote(tool, this.handsOutTasks))
+    }
+    if (conversation.agentCallId || (conversation.taskId && this.handedOutTask?.(conversation))) notes.push(askCallerNote(tool))
     if (memory) notes.push(memory)
     return notes.filter(Boolean).join('\n\n')
   }
 
+  private delegatesFrom(conversation: Conversation): boolean {
+    return !this.automaticInvestigation?.owns(conversation.id) && Boolean(this.delegationAvailable?.(conversation.id)) && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && (!conversation.routineId || this.delegatesUnattended(conversation)) && !isHelper(conversation)
+  }
+
+  // What a conversation of an agent that only coordinates is told of it; null for any other.
+  private coordination(conversation: Conversation, agent: AgentKind): string | null {
+    if (!coordinating(conversation)) return null
+    const tool = (name: string) => adapterOf(agent).mcpToolName?.(name) ?? name
+    return coordinatorNote(tool, { delegates: this.delegatesFrom(conversation), tasks: this.handsOutTasks })
+  }
+
+  // Whether a run of its agent nobody watches may delegate, as the user has the agent now (canDelegate).
+  private delegatesUnattended(conversation: Conversation): boolean {
+    const profile = conversation.profile ? this.profileFor?.(conversation.profile.id) : null
+    return Boolean(profile && delegatesUnattended(profile))
+  }
+
+  // Running as an agent (a profile's, a squad's member or its leader, a chat platform's asker), it
+  // starts without its CLI's own memory, which is the user's; a conversation of the user's own keeps it.
+  private withoutNativeMemory(conversation: Conversation): boolean {
+    return Boolean(isLocked(conversation) || conversation.profile || conversation.squadRunId || this.squadLeader?.(conversation))
+  }
+
   private chatStage(conversation: Conversation, stage: ConversationStage, forkAt: string | null = null, knowledgeBase?: KnowledgeBase, userMcp: readonly AgentMcpServer[] = []): ChatStage {
     const chosen = this.store.chatOptions(conversation.id)
-    const mcp = conversation.channel ? this.channelTools?.mcp(conversation.id) : this.mcp?.(conversation.id)
+    // Locked down for an asker: the channel it answers, whose tools and prompt it runs with.
+    const locked = isLocked(conversation) ? conversation.channel : null
+    const mcp = locked ? this.channelTools?.mcp(conversation.id) : this.mcp?.(conversation.id)
     let permissionMode = isHelper(conversation) && chosen.permissionMode && !helperAllowsMode(chosen.permissionMode) ? 'ask' : chosen.permissionMode
     const adapter = adapterOf(stage.agent)
     const { fallbackMode, launch, providerModels } = adapter
@@ -2268,13 +2431,14 @@ export class ConversationService {
       cutAt: stage.rewoundAt ?? null,
       options: {
         ...(stage.backend ? { backend: stage.backend } : {}),
-        ...(conversation.channel ? { lockdown: true } : {}),
-        instructions: conversation.channel ? channelPrompt(conversation.profile, this.channelTools?.instructions?.(conversation.id), channelPlatform(conversation.channel.platform).features.tasks !== false) : this.roleInstructions(conversation, stage.agent),
+        ...(locked ? { lockdown: true } : {}),
+        ...(this.withoutNativeMemory(conversation) ? { nativeMemory: 'off' as const } : {}),
+        instructions: locked ? channelPrompt(conversation.profile, this.channelTools?.instructions?.(conversation.id), channelPlatform(locked.platform).features.tasks !== false) : this.roleInstructions(conversation, stage.agent, undefined, stage.id),
         cwd: stage.workspacePath ?? conversation.workspacePath,
         ...(mcp ? { mcp: launch ? launch.mcp(mcp, this.agentStage(conversation.id, stage)) : mcp } : {}),
         extraDirs: [
           ...(stage.workspacePath && stage.workspacePath !== conversation.workspacePath ? [] : conversation.projectPaths.slice(1)),
-          ...(!conversation.channel && this.mcp ? [this.previewRoot(conversation.id).path] : [])
+          ...(!locked && this.mcp ? [this.previewRoot(conversation.id).path] : [])
         ],
         ...(conversation.referencePaths?.length ? { references: conversation.referencePaths } : {}),
         resume: stage.providerSessionId,
@@ -2286,7 +2450,7 @@ export class ConversationService {
         promptSuggestions: this.promptSuggestions,
         preferred: { permissionMode, ...remembered.preferred },
         keepImage: (data) => this.keepImage(data),
-        todos: this.userTodos && !conversation.discussionId && !conversation.parentConversationId && !conversation.channel,
+        todos: this.userTodos && !conversation.discussionId && !conversation.parentConversationId && !locked,
         ...(knowledgeBase ? { knowledgeBase } : {}),
         ...(userMcp.length ? { userMcp } : {}),
         ...(onProvider ? { providerModels: onProvider } : {})
@@ -2318,7 +2482,7 @@ export class ConversationService {
   async setOption(id: string, option: ChatOption, value: string): Promise<void> {
     if (this.configurationChanges.has(id)) throw new Rejection('chat-busy')
     const conversation = this.get(id)
-    if (conversation.squadRunId || conversation.parentConversationId || conversation.workspaceReadOnly) throw new Rejection(conversation.profile ? 'profile-managed' : 'squad-managed', conversation.profile ? '本次运行沿用智能体配置' : '本次运行沿用团队配置')
+    if (conversation.squadRunId || conversation.parentConversationId || readOnlyManaged(conversation)) throw new Rejection(conversation.profile ? 'profile-managed' : 'squad-managed', conversation.profile ? '本次运行沿用智能体配置' : '本次运行沿用团队配置')
     if (isHelper(conversation) && option === 'permissionMode' && !helperAllowsMode(value)) throw new Rejection('chat-option-invalid', '小助手不能只做规划')
     const { agent } = conversation
     if (isHelper(conversation) && this.chats.activity(id) === null && this.store.stages(id).length === 0) {
@@ -2779,10 +2943,26 @@ export class ConversationService {
     if (this.configurationChanges.has(id)) throw new Rejection('chat-busy')
     if (this.preparingOf(conversation)) throw new Rejection('conversation-preparing', 'the issue is still being fetched')
     const writing = this.squadGuard?.(conversation, byUser) ?? null
+    const restarting = byUser ? this.restartAfterLetGo(id) : null
+    if (restarting) await restarting
     if (adapterOf(conversation.agent).turns?.serialized) {
       return this.serially(id, () => this.sendNow(id, text, imageIds, { queue, steer, writing, beforeSend, deliveryAttempt }, ref, references))
     }
     return this.sendNow(id, text, imageIds, { queue, steer, writing, beforeSend, deliveryAttempt }, ref, references)
+  }
+
+  // An idle agent being let go as the user sends (an edited home restarting, a slot made for
+  // another start) takes the message once it has gone and started again, rather than refusing it.
+  // Null where nothing is going, so nothing waits and no stop can begin before the send is counted.
+  private restartAfterLetGo(id: string): Promise<unknown> | null {
+    const sessionId = this.store.get(id)?.sessionId
+    const stopping = sessionId ? this.agentStops.get(sessionId) : undefined
+    if (!stopping || this.store.get(id)?.taskId) return null
+    return stopping.catch(() => {}).then(() => {
+      // One that would not go is sent to as it is, and refused as before.
+      if (this.store.get(id)?.sessionId || this.launching.has(id)) return
+      return this.continue(id, undefined, undefined, false, true)
+    })
   }
 
   // The user's message into the turn a conversation another one manages is running (a delegation's
@@ -2807,11 +2987,25 @@ export class ConversationService {
       await this.gitGuard?.(this.get(id).projectPaths)
       if (ref && this.checkSentRef(id, ref, 0, true)) return
       const note = this.switchNote(id)
+      // What its agent was edited to since the session it goes on with began (followingHome).
+      const update = this.homeUpdates.get(id)
+      // The handoff of a home renewed for its agent's edit, which this message carries (renewalHandoffs).
+      const renewal = how.strict || (how.retry && hasRenewedHomeNote(withoutWorkNote(text))) ? null : this.renewalHandoffs.get(id) ?? null
+      // Where what it handed out stands, when that changed since it was last told: before a turn of
+      // its own, not into one running.
+      const work = how.strict || (how.retry && hasWorkNote(text)) ? null : this.workNotes?.note(id) ?? null
+      // What changed in its memory since its session was given it: never in the way of the message.
+      const memory = how.strict || (how.retry && hasMemoryUpdateNote(withoutWorkNote(text))) ? null
+        : await this.agentMemory?.changes?.(id).catch((error: unknown) => { console.error('[antumi-core] reading memory changes failed', error); return null }) ?? null
       const literal = how.retry?.literalSlashPrompt
-        ?? (note || how.writing?.length ? isLiteralSlashPrompt(text, references) : undefined)
+        ?? (note || update || renewal || work || memory || how.writing?.length ? isLiteralSlashPrompt(text, references) : undefined)
       const prefix = note && branchSwitchMessage(note, '')
-      const switched = prefix && (!how.retry || !withoutDelegationWritingNote(text).startsWith(prefix)) ? prefix + text : text
-      const message = how.writing?.length ? delegationWritingMessage(how.writing, switched) : switched
+      const switched = prefix && (!how.retry || !withoutAgentUpdateNote(withoutDelegationWritingNote(text)).startsWith(prefix)) ? prefix + text : text
+      const renewing = renewal ? renewedHomeMessage(renewal, switched) : switched
+      const updated = update && !(how.retry && hasAgentUpdateNote(withoutDelegationWritingNote(text))) ? agentUpdateMessage(update, renewing) : renewing
+      const written = how.writing?.length ? delegationWritingMessage(how.writing, updated) : updated
+      const remembered = memory ? memoryUpdateMessage(memory.changes, written) : written
+      const message = work ? workNoteMessage(work.text, remembered) : remembered
       const images = await this.chatImages(imageIds)
       const placed = how.retry && message === text ? references : chatReferencesFor(text, message, references)
       // A message written to an agent being stopped would fail its turn when the process goes.
@@ -2822,6 +3016,10 @@ export class ConversationService {
       if (how.strict) await this.chats.steerInto(id, message, images, ref, placed, how.deliveryAttempt, literal)
       else await this.chats.send(id, message, images, how.queue, how.steer, ref, placed, how.deliveryAttempt, literal)
       if (note) this.store.setSwitchedBranches(id, {})
+      if (update && this.homeUpdates.get(id) === update) this.homeUpdates.delete(id)
+      if (renewal && this.renewalHandoffs.get(id) === renewal) this.renewalHandoffs.delete(id)
+      if (work) this.workNotes?.told(id, work.signature)
+      if (memory) this.agentMemory?.told?.(id, memory.known)
     } finally { const pending = (this.gitSending.get(id) ?? 1) - 1; if (pending) this.gitSending.set(id, pending); else this.gitSending.delete(id) }
   }
 
@@ -2841,20 +3039,28 @@ export class ConversationService {
   // approved, or the agent is readied in the unattended mode (`ready` starts it: a task's chat goes
   // through its task) and told to go ahead. A turn still running has the message wait behind it.
   // images go with the text; a message of pictures alone is sent as it is, not as the go-ahead.
-  async runScheduled(id: string, text: string, images: readonly string[], mode: UnattendedMode, ready: () => Promise<unknown>, ref: string, references?: ChatReference[], idleOnly = false): Promise<void> {
+  // held: a run of an agent that does not go as the mode says: it only reads (what only reads is
+  // let through, the rest refused), or it waits for the user in the mode they hold it to, where
+  // nothing is answered for them and a plan waiting stays theirs to approve.
+  // lookOnly: the run is told to only look (LOOK_ONLY_NOTE), whatever its mode lets it do.
+  // routine: the title of the routine it runs, named in the message for clients to show.
+  async runScheduled(id: string, text: string, images: readonly string[], mode: UnattendedMode, ready: () => Promise<unknown>, ref: string, references?: ChatReference[], idleOnly = false,
+    held?: { permission: ChatPermissionMode; reads?: 'only'; waits?: true }, lookOnly = false, routine?: string): Promise<void> {
     const conversation = this.get(id)
     if (isHelper(conversation)) throw new Rejection('chat-option-invalid', '小助手不能无人值守执行')
-    if (hasReadOnlyFence(conversation)) throw new Rejection('chat-option-invalid', '只读会话不能无人值守执行')
+    // A run that only reads keeps the fence: it goes in the agent's read-only mode.
+    if (hasReadOnlyFence(conversation) && held?.reads !== 'only') throw new Rejection('chat-option-invalid', '只读会话不能无人值守执行')
     checkUnattended(conversation.agent)
-    const permission = await this.unattendedChatMode(conversation, mode)
+    const permission = held?.permission ?? await this.unattendedChatMode(conversation, mode)
     const requireIdle = () => {
       if (this.launching.has(id) || this.chats.request(id) || (this.chats.activity(id) !== null && !this.chats.idle(id))) {
         throw new Rejection('previous-running')
       }
     }
     if (idleOnly) requireIdle()
-    const run: UnattendedRun = { mode, permission }
-    const plan = idleOnly ? null : this.waitingPlan(conversation)
+    const run: UnattendedRun = held ? heldRun({ ...held, permission }) : { mode, permission }
+    const note = `${held?.waits ? UNATTENDED_WAITS_NOTE : UNATTENDED_NOTE}${lookOnly ? LOOK_ONLY_NOTE : ''}`
+    const plan = idleOnly || held?.waits ? null : this.waitingPlan(conversation)
     if (plan) {
       const rollback = this.installUnattended(id, run)
       try {
@@ -2863,7 +3069,7 @@ export class ConversationService {
         // stage was started allowing it.
         await this.chats.setOption(id, 'permissionMode', permission)
         if (text || images.length) {
-          const message = `${UNATTENDED_NOTE}\n\n${text}`.trim()
+          const message = scheduledRunMessage(note, text, routine)
           await this.send(id, message, images, true, false, ref, chatReferencesFor(text, message, references))
         }
       } catch (error) { rollback(); throw error }
@@ -2888,10 +3094,10 @@ export class ConversationService {
       await this.stop(id)
     }
     if (this.chats.activity(id) === null) {
-      this.store.setChatOptions(id, { permissionMode: permission, ...(mode === 'bypass' && agentDescriptor(conversation.agent).capabilities.bypass ? { allowBypass: true } : {}) })
+      this.store.setChatOptions(id, { permissionMode: permission, ...(mode === 'bypass' && !held && agentDescriptor(conversation.agent).capabilities.bypass ? { allowBypass: true } : {}) })
       await ready()
     }
-    const message = `${UNATTENDED_NOTE}\n\n${text || (images.length ? '' : SCHEDULED_GO_TEXT)}`.trim()
+    const message = scheduledRunMessage(note, text || (images.length ? '' : SCHEDULED_GO_TEXT), routine)
     const pending = this.scheduledPrompts.get(id) ?? new Map<string, UnattendedRun>()
     pending.set(ref, run)
     this.scheduledPrompts.set(id, pending)
@@ -3103,8 +3309,22 @@ export class ConversationService {
   }
 
   // A run nobody watches starting here, or going on (see unattended).
-  markUnattended(id: string, mode: UnattendedMode, permission: ChatPermissionMode): void {
-    this.unattended.set(id, { mode, permission })
+  // waits: its agent is one the user holds to a mode that asks, so nothing is answered for them.
+  markUnattended(id: string, mode: UnattendedMode, permission: ChatPermissionMode, waits = false): void {
+    this.unattended.set(id, waits ? { permission, waits: true } : { mode, permission })
+  }
+
+  // The same for a run that does not go as a mode says (runScheduled's held): it only reads, or it
+  // waits for the user in the mode they hold its agent to.
+  markHeld(id: string, held: { permission: ChatPermissionMode; reads?: 'only'; waits?: true }): void {
+    this.unattended.set(id, heldRun(held))
+  }
+
+  // A task's chat no longer runs as the saved agent it began as: the task was given to another, or to none.
+  dropProfile(id: string): void {
+    if (!this.get(id).profile) return
+    this.store.clearProfile(id)
+    this.changed(this.get(id))
   }
 
   private installUnattended(id: string, run: UnattendedRun): () => void {
@@ -3126,14 +3346,14 @@ export class ConversationService {
   // Agents without a native bypass mode (e.g. Hermes, Kiro) fall back to their unattended careful
   // mode when the global unattended preference is bypass; remaining prompts still follow run.mode.
   async unattendedStartMode(agent: AgentKind, mode: UnattendedMode, model?: string | null, providerId?: string): Promise<ChatPermissionMode> {
-    if (mode === 'bypass' && agentDescriptor(agent).capabilities.bypass) return 'bypass'
-    const effectiveMode: UnattendedMode = mode === 'bypass' ? 'acceptEdits' : mode
     const configured = providerId ? this.providers?.get(providerId) : null
     const onProvider = Boolean(configured && providerEndpoint(configured, agent))
-    const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined))?.models ?? []
     const backend = await adapterOf(agent).resolveBackend?.(onProvider)
-    const permission = unattendedPermission(agent, effectiveMode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
-    if (!permission) throw new Rejection('chat-option-invalid', `${agent} has no mode a careful unattended run can work in`)
+    // Whether it can allow everything takes no catalog: only auto hangs on the model.
+    if (mode === 'bypass' && startModes(agent, undefined, backend, onProvider).includes('bypass')) return 'bypass'
+    const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined))?.models ?? []
+    const permission = unattendedPermission(agent, mode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
+    if (!permission) throw new Rejection('chat-option-invalid', `${agent} has no mode an unattended run can work in`)
     return permission
   }
 
@@ -3147,12 +3367,14 @@ export class ConversationService {
 
   // The same for a conversation's chat: of the modes its stage offers, else as it would start.
   private async unattendedChatMode(conversation: Conversation, mode: UnattendedMode): Promise<ChatPermissionMode> {
-    if (mode === 'bypass' && agentDescriptor(conversation.agent).capabilities.bypass) return 'bypass'
-    const effectiveMode: UnattendedMode = mode === 'bypass' ? 'acceptEdits' : mode
+    const starting = () => this.unattendedStartMode(conversation.agent, mode, this.store.chatOptions(conversation.id)[conversation.agent]?.model, this.catalogProvider(conversation, conversation.agent))
+    // Allowing everything is the agent's to offer, not the running stage's: one started without it
+    // is started again in it (runScheduled).
+    if (mode === 'bypass') return starting()
     const stage = this.store.stages(conversation.id).at(-1)
     const state = stage?.agent === conversation.agent ? this.chats.items(this.chatStage(conversation, stage)).findLast((item) => item.kind === 'state') : undefined
-    const offered = state?.kind === 'state' ? unattendedPermission(conversation.agent, effectiveMode, state.permissionModes) : null
-    return offered ?? this.unattendedStartMode(conversation.agent, mode, this.store.chatOptions(conversation.id)[conversation.agent]?.model, this.catalogProvider(conversation, conversation.agent))
+    const offered = state?.kind === 'state' ? unattendedPermission(conversation.agent, mode, state.permissionModes) : null
+    return offered ?? starting()
   }
 
   // The user acting in the conversation: what its agent asks from now on waits for them.
@@ -3180,7 +3402,7 @@ export class ConversationService {
   private answerUnattended(conversationId: string, items: readonly ChatItem[]): void {
     if (!items.some((item) => item.kind === 'approval' || item.kind === 'question')) return
     const run = this.unattended.get(conversationId) ?? this.automaticInvestigation?.unattended?.(conversationId)
-    if (!run) return
+    if (!run || run.waits) return
     for (const item of items) {
       if (item.kind !== 'approval' && item.kind !== 'question') continue
       const answer = unattendedAnswer(item, run.mode, run.reads, run.reads && item.kind === 'approval' ? this.approvedCommand(conversationId, items, item) : null)
@@ -3204,6 +3426,27 @@ export class ConversationService {
     }
   }
 
+  // An agent the user allows everything, on an agent with no mode for that, is answered for where
+  // someone watches as well (answersAttended): its approvals, never a plan or a question, which are
+  // the user's to answer. A run nobody watches is answered above.
+  private answerAllowed(conversationId: string, items: readonly ChatItem[]): void {
+    if (!items.some((item) => item.kind === 'approval') || this.unattended.has(conversationId)) return
+    const conversation = this.store.get(conversationId)
+    const profile = conversation?.profile && !isLocked(conversation) ? this.profileFor?.(conversation.profile.id) : null
+    const stage = profile ? this.store.stages(conversationId).at(-1) : undefined
+    if (!conversation || !profile || !stage || stage.agent !== profile.agent) return
+    const state = this.chats.items(this.chatStage(conversation, stage)).findLast((item) => item.kind === 'state')
+    if (state?.kind !== 'state' || !answersAttended(profile, state.permissionMode, state.permissionModes)) return
+    for (const item of items) {
+      if (item.kind !== 'approval' || item.resolution !== null || isPlanApproval(item)) continue
+      const key = `${conversationId}:${item.stageId}:${item.requestId}`
+      if (this.autoAnswered.has(key)) continue
+      this.autoAnswered.add(key)
+      const choice = item.choices?.find((each) => each.decision === 'allow')
+      this.answerFor(conversationId, item.stageId, item.requestId, { decision: 'allow', ...(choice ? { choice: choice.id } : {}) })
+    }
+  }
+
   // The full command an approval asks about, from its tool's card: its title holds only the first
   // line. A card shows a command as the command, or, under a name an ACP dialect gave it, as JSON.
   private approvedCommand(conversationId: string, items: readonly ChatItem[], approval: Extract<ChatItem, { kind: 'approval' }>): string | null {
@@ -3216,11 +3459,11 @@ export class ConversationService {
     try { return z.looseObject({ command: z.string() }).safeParse(JSON.parse(tool.input)).data?.command ?? null } catch { return null }
   }
 
-  // Whatever an agent answering a chat platform's asker asks for is refused at once: nobody there
-  // may grant it, and the user is not asked on a stranger's behalf. A question is refused the same
-  // way, so the agent says what it could not settle instead of waiting.
+  // Whatever an agent locked down for a chat platform's asker asks for is refused at once: nobody
+  // there may grant it, and the user is not asked on a stranger's behalf. A question is refused the
+  // same way, so the agent says what it could not settle instead of waiting.
   private refuseForChannel(conversationId: string, items: readonly ChatItem[]): void {
-    if (!items.some((item) => channelAnswer(item)) || !this.store.get(conversationId)?.channel) return
+    if (!items.some((item) => channelAnswer(item)) || !isLocked(this.store.get(conversationId) ?? {})) return
     for (const item of items) {
       const answer = channelAnswer(item)
       if (!answer || (item.kind !== 'approval' && item.kind !== 'question')) continue
@@ -3229,6 +3472,73 @@ export class ConversationService {
       this.autoAnswered.add(key)
       this.answerFor(conversationId, item.stageId, item.requestId, answer)
     }
+  }
+
+  // An agent asking to use one of Antumi's own tools is answered for the user (antumiToolAnswer),
+  // last: a run nobody watches and a conversation locked for a chat platform have been answered by
+  // their own rules above, which this leaves as they are.
+  private answerAntumiTools(conversationId: string, items: readonly ChatItem[]): void {
+    for (const item of items) {
+      const answer = antumiToolAnswer(item)
+      if (!answer || item.kind !== 'approval') continue
+      const key = `${conversationId}:${item.stageId}:${item.requestId}`
+      if (this.autoAnswered.has(key)) continue
+      this.autoAnswered.add(key)
+      this.answerFor(conversationId, item.stageId, item.requestId, answer)
+    }
+  }
+
+  // A question its agent asks in a conversation opened for a chat platform's asker, while nobody
+  // watches it, is answered at once: nobody there can see it, so waiting only runs the turn out.
+  // Once the user acts in it (attend), a question is theirs as in any conversation.
+  private answerOpenChannel(conversationId: string, items: readonly ChatItem[]): void {
+    if (!items.some((item) => openChannelAnswer(item)) || !this.unattended.has(conversationId)) return
+    const conversation = this.store.get(conversationId)
+    if (!conversation?.channel || isLocked(conversation)) return
+    for (const item of items) {
+      const answer = openChannelAnswer(item)
+      if (!answer || item.kind !== 'question') continue
+      const key = `${conversationId}:${item.stageId}:${item.requestId}`
+      if (this.autoAnswered.has(key)) continue
+      this.autoAnswered.add(key)
+      this.answerFor(conversationId, item.stageId, item.requestId, answer)
+    }
+  }
+
+  // A plan the agent of a task a conversation handed out waits on is carried out in the mode the
+  // task runs in (planRun): its planning waits on nobody, the user judges the result at review.
+  // Approved plainly first, which is the lowest mode an agent goes on in, so it never runs above
+  // that mode even where switching fails.
+  private planRun: ((conversation: Conversation) => ChatPermissionMode | null) | null = null
+  setPlanRun(planRun: (conversation: Conversation) => ChatPermissionMode | null): void { this.planRun = planRun }
+  private carryOutPlans(conversationId: string, items: readonly ChatItem[]): void {
+    const plans = items.filter((item) => item.kind === 'approval' && isPlanApproval(item) && item.resolution === null && !this.autoAnswered.has(`${conversationId}:${item.stageId}:${item.requestId}`))
+    const conversation = plans.length && this.planRun ? this.store.get(conversationId) : null
+    const mode = conversation ? this.planRun?.(conversation) : null
+    if (!mode) return
+    for (const item of plans) {
+      if (item.kind !== 'approval') continue
+      this.autoAnswered.add(`${conversationId}:${item.stageId}:${item.requestId}`)
+      this.answerFor(conversationId, item.stageId, item.requestId, { decision: 'allow' }, () => this.chats.setOption(conversationId, 'permissionMode', mode))
+    }
+  }
+  // Whether a task's conversation works for the conversation that handed the task out, and asks it.
+  private handedOutTask: ((conversation: Conversation) => boolean) | null = null
+  setHandedOutTask(handedOut: (conversation: Conversation) => boolean): void { this.handedOutTask = handedOut }
+  // The note a caller's message carries of what it handed out (WorkNotes); and whether it may
+  // hand code work out as board tasks, which its instructions then say.
+  private workNotes: { note(id: string): { text: string; signature: string } | null; told(id: string, signature: string): void } | null = null
+  setWorkNotes(notes: NonNullable<ConversationService['workNotes']>): void { this.workNotes = notes }
+  private handsOutTasks = false
+  setHandsOutTasks(handsOut: boolean): void { this.handsOutTasks = handsOut }
+
+  // Whether an approval its agent asked for waits on the user now: open, and none Antumi answers.
+  awaitsApproval(id: string): boolean {
+    const conversation = this.store.get(id)
+    const stage = conversation?.sessionId ? this.store.activeStage(id) : null
+    if (!conversation || !stage) return false
+    return this.chats.items(this.chatStage(conversation, stage)).some((item) =>
+      item.kind === 'approval' && item.resolution === null && !this.autoAnswered.has(`${id}:${item.stageId}:${item.requestId}`))
   }
 
   private answerFor(conversationId: string, stageId: string, requestId: string, answer: ChatAnswer, after?: () => Promise<unknown>): void {
@@ -3402,7 +3712,7 @@ export class ConversationService {
         const marked = records.findLast((record) => (record.dir === 'out' || record.dir === 'queue') && record.ref === ref && record.literalSlashPrompt !== undefined)
         const literal = marked?.dir === 'out' || marked?.dir === 'queue' ? marked.literalSlashPrompt : undefined
         // Old logs can still identify quotes and leading references after removing core's notes.
-        const originalText = withoutBranchSwitchNote(withoutDelegationWritingNote(user.text))
+        const originalText = withoutMessageNotes(user.text)
         const literalSlashPrompt = literal ?? isLiteralSlashPrompt(originalText, chatReferencesIn(user.text, originalText, user.references))
         await this.sendNow(id, user.text, user.images.map((image) => image.id), { beforeSend: task?.checkSend, retry: { literalSlashPrompt } }, attemptRef, user.references)
       } catch (error) {
@@ -3567,6 +3877,7 @@ export class ConversationService {
       // The folder goes too, unless it still holds the workspace Antumi made, which stays.
       await rmdir(directory).catch(() => {})
       await rm(this.attachments.pastedTextDir(id), { recursive: true, force: true }).catch(() => {})
+      this.codingRules?.dropConversation(id)
       this.store.delete(id)
       this.emit({ type: 'deleted', id })
       if (mentioned?.size) {
@@ -3592,7 +3903,7 @@ export class ConversationService {
     if (message.role === 'assistant' && message.complete) this.store.completePendingUsers(stage.id)
     if (message.role === 'user' && !conversation.titleLocked && conversation.title === '新会话') {
       // The user's own words name it, not Antumi's note of a branch switch before them.
-      const titleText = plainTeamMentions(withoutBranchSwitchNote(withoutDelegationWritingNote(text)))
+      const titleText = plainTeamMentions(withoutMessageNotes(text))
       const first = titleText.split(/\r?\n/).map((line) => line.trim().replace(/\s+/g, ' ')).find(Boolean)
       if (first) {
         this.changed(this.store.update(conversation.id, { title: [...first].slice(0, 40).join('') }))

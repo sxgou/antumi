@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentCall, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
+import { AgentCall, AgentProfile, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
 import type { NetworkSnapshot } from './android-connection'
 import type { NotificationTarget } from './conversation-notifications'
@@ -381,6 +381,65 @@ describe('delegation progress on the phone', () => {
       await session.openAgentCall(delegated)
       expect(session.useSession.getState().notice).toBeTruthy()
       expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'chat', id: delegated.parentId })
+    } finally {
+      await session.disconnect()
+    }
+  })
+})
+
+describe('saved agents on the phone', () => {
+  const profile = AgentProfile.parse({ id: '44444444-4444-4444-8444-444444444444', name: 'Assistant', agent: 'claude', archivedAt: null, createdAt: 0, updatedAt: 0 })
+  const home: Conversation = { id: '55555555-5555-4555-8555-555555555555', title: 'Assistant', titleLocked: false, agent: 'claude', workspacePath: '/work',
+    projectPaths: [], managedWorkspace: false, sessionId: null, createdAt: 1, updatedAt: 1 }
+
+  it('reads the agents only from a computer that shows them to phones', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const older = link()
+    transport.mockResolvedValueOnce(older.connection)
+    await session.connect(computer.key)
+    expect(older.call).not.toHaveBeenCalledWith('agentProfiles.list', {})
+    expect(session.useSession.getState().agents).toBeNull()
+    expect(session.agentsSupported()).toBe(false)
+    expect(session.watchTaskCalls(home.id, vi.fn())).toBeTypeOf('function')
+    expect(older.call).not.toHaveBeenCalledWith('taskCalls.list', expect.anything())
+    await session.disconnect()
+    const newer = link()
+    newer.connection.welcome.features.push('agent-mobile')
+    newer.call.mockImplementation(async (method) => method === 'agentProfiles.list' ? [profile] : [])
+    transport.mockResolvedValueOnce(newer.connection)
+    await session.connect(computer.key)
+    try {
+      await vi.waitFor(() => expect(session.useSession.getState().agents).toEqual([profile]))
+      expect(session.agentsSupported()).toBe(true)
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('opens an agent\'s home, stays put where the computer has none, and answers only as the user', async () => {
+    const { reset, useNavigation } = await import('./navigation')
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push('agent-mobile')
+    phone.call.mockImplementation(async (method) => method === 'agentProfiles.openHome' ? home : method === 'agentProfiles.list' ? [profile] : [])
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    reset({ name: 'agent', id: profile.id })
+    try {
+      await session.openAgentHome(profile.id)
+      expect(phone.call).toHaveBeenCalledWith('agentProfiles.openHome', { id: profile.id })
+      expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'chat', id: home.id })
+      reset({ name: 'agent', id: profile.id })
+      phone.call.mockRejectedValueOnce(new RpcError('这个智能体还没有常驻会话，请在电脑上打开', -32000, 'agent-home-missing'))
+      await session.openAgentHome(profile.id)
+      expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'agent', id: profile.id })
+      expect(session.useSession.getState().notice).toBeTruthy()
+      await session.replyToCaller(home.id, profile.id, home.id, 'zod')
+      expect(phone.call).toHaveBeenCalledWith('agentCalls.reply', { id: home.id, callId: profile.id, questionId: home.id, answer: 'zod', by: 'user' })
+      await session.sendTaskBack(home.id, profile.id, '测试没过')
+      expect(phone.call).toHaveBeenCalledWith('taskCalls.message', { id: home.id, callId: profile.id, text: '测试没过', by: 'user' })
     } finally {
       await session.disconnect()
     }

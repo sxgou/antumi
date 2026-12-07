@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Mous
 import { conversationProject, sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type ItemOrigin, type LineageNode, type OriginKind, type Task } from '@antumi/protocol'
 import { openBeside, selectConversation, selectDiscussion, selectTask, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
 import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemOrigin, itemShown, itemSourceKey, itemTitle, shownFamilies, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
-import { familySummary, foldedChildren, listCandidate, originSource, relationLabel, visibleItems, type OriginTarget } from '../conversation-list-lineage'
+import { familySummary, foldedChildren, listCandidate, originSource, pinnedAgentFamilies, pinnedAgentRows, relationLabel, visibleItems, type OriginTarget } from '../conversation-list-lineage'
 import { requestChatFind } from '../chat-find-requests'
 import { attentionSummaryMode } from '../attention-summaries'
 import { saveTaskText } from '../unsaved-edits'
@@ -23,6 +23,10 @@ import { agentLabel } from '../labels'
 import { CONVERSATION_DENSITIES, CONVERSATION_GROUPS, CONVERSATION_KINDS, CONVERSATION_SORTS, MAX_PROJECT_NAME, setPreference, usePreferences, type Preferences } from '../preferences'
 import { beginHandoff, ConversationContextMenu, newConversation, newConversationInProject, renameConversation } from './ConversationActions'
 import { ConversationMark } from './ConversationStatus'
+import { PinnedAgentSection } from './PinnedAgentSection'
+import { arrangePinnedAgents } from '../pinned-agent-items'
+import { pinnedAgents } from '../pinned-agents'
+import { agentHome, useAgentHomeSupported } from '../agent-home'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
 import { ConversationPeek, DiscussionPeek, useConversationPeek } from './ConversationPeek'
 import { conversationActivity } from '../work-activity'
@@ -36,6 +40,7 @@ import { TitleEditor } from './TitleEditor'
 import { renameProject } from '../project-names'
 import { assignProjectMarks } from '../project-marks'
 import { ContextUsage } from './ContextUsage'
+import { ChannelOrigin } from './ChannelOrigin'
 
 type GroupBy = Preferences['conversationGroup']
 type SortBy = Preferences['conversationSort']
@@ -58,8 +63,8 @@ function groupMark(group: ItemGroup, by: GroupBy) {
 
 // How a row stands among those around it. `origin` names its source unless it sits right under it
 // (`relation`, said from the root's side); `child` indents it under a family's root, and `family`
-// is a root's own fold.
-type RowPlace = { origin: ItemOrigin | null; child?: true; relation?: OriginKind; family?: { node: LineageNode<ListItem>; expanded: boolean; toggle: () => void } }
+// is a root's own fold. `underAgent`: listed under its pinned agent, whose name it need not carry.
+type RowPlace = { origin: ItemOrigin | null; child?: true; relation?: OriginKind; family?: { node: LineageNode<ListItem>; expanded: boolean; toggle: () => void }; underAgent?: true }
 
 // Beside a row's title: a child's relation to its root, or a root's family in counts, with what its
 // hidden rows are up to while folded.
@@ -166,6 +171,8 @@ function ConversationMeta({ conversation, heading = 'none', origin = null }: { c
     <>
       <OriginLabel label={origin} />
       {conversation.source && <><span className="conversation-source-info" title={sourceLabel(conversation.source)}>{sourceLabel(conversation.source)}</span><span aria-hidden="true">·</span></>}
+      {/* Opened for a chat platform's asker, which the title alone does not say. */}
+      {conversation.channel && <><span className="conversation-source-info"><ChannelOrigin conversation={conversation} /></span><span aria-hidden="true">·</span></>}
       {conversation.autoInvestigationId && <span className="conversation-auto-label">{t('AutoInvestigation.automatic')}</span>}
       {/* The source or a saved agent's avatar can take the main icon's place. */}
       {heading !== 'agent' && (conversation.profile || conversation.source) && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>}
@@ -400,10 +407,6 @@ export function ConversationList() {
   // Oldest first: the first conversation in a project stands for when it was added.
   const projectOrder = Object.values(conversationsById).toSorted((a, b) => a.createdAt - b.createdAt).flatMap((conversation) => conversationProject(conversation) ?? []).join('\n')
   useEffect(() => { if (projectOrder) assignProjectMarks([...new Set(projectOrder.split('\n'))]) }, [projectOrder])
-  // Archived ones are out of the list unless asked for in the view menu, then in a group of their
-  // own at the end; a search finds them either way.
-  const all = free.filter((item) => !itemArchived(item))
-  const archivedAll = sortItems(free.filter(itemArchived), sortBy)
   const showArchived = usePreferences((p) => p.showArchivedConversations)
   const [archivedOpen, setArchivedOpen] = useState(true)
   // Null while the search box is closed. Groups left empty by a search drop out.
@@ -416,11 +419,30 @@ export function ConversationList() {
   const hits = messageHits.query === needle ? messageHits.hits : null
   const snippetOf = (item: ListItem) => hits?.get(itemConversation(item)?.id ?? '')?.snippet
   const found = (item: ListItem) => itemMatches(item, needle) || snippetOf(item) !== undefined
+  // Pinned agents head the list, each with all that runs as it; the groups hold the rest.
+  const profilesSupported = useCore((s) => s.rpc?.features.includes('agent-profiles') ?? false)
+  const pinnedIds = usePreferences((p) => p.pinnedAgentIds)
+  const profiles = useCore((s) => s.agentProfiles)
+  const homesSupported = useAgentHomeSupported()
+  const agents = profilesSupported ? pinnedAgents(pinnedIds, profiles) : []
+  const homes = new Map(agents.flatMap((profile) => {
+    const home = homesSupported ? agentHome(profile, conversations) : null
+    return home ? [[profile.id, home] as const] : []
+  }))
+  const arranged = arrangePinnedAgents(free, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  // Archived ones are out of the list unless asked for in the view menu, then in a group of their
+  // own at the end; a search finds them either way.
+  const all = arranged.rest.filter((item) => !itemArchived(item))
+  const archivedAll = sortItems(arranged.rest.filter(itemArchived), sortBy)
   // The open one, a conversation, a group chat or a task, stays in sight in its group.
   const current = section === 'conversations' ? selected : section === 'discussions' ? selectedDiscussion : section === 'tasks' ? selectedTask : null
   const visible = visibleItems(all, { by: groupBy, selected: current, match: searching ? found : null })
   const groups = arrangeItems(visible, groupBy, sortBy, { flat: searching })
-  const rowCount = groups.reduce((count, group) => count + group.families.length, 0)
+  // A delegated member under a pinned agent shows as it would in a project's group.
+  const agentEntries = searching ? arranged.agents : arranged.agents.map((entry) => ({ ...entry, items: pinnedAgentRows(entry.items, current) }))
+  const agentFamilies = new Map(agentEntries.map((entry) => [entry.profile.id, pinnedAgentFamilies(entry.items, { sort: sortBy, searching })]))
+  const agentRowCount = [...agentFamilies.values()].reduce((count, families) => count + families.filter((family) => !itemArchived(family.item)).length, 0)
+  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount)
   const archived = searching ? archivedAll.filter(found) : showArchived ? archivedAll : []
   // A family (a row with what came from it) stays folded until the user opens it.
   const expandedFamilies = usePreferences((p) => p.expandedConversationFamilies)
@@ -492,10 +514,10 @@ export function ConversationList() {
         ? <div className="task-row conversation-row" data-renaming>
           <ConversationMark conversation={conversation} />
           <span className="conversation-row-title">
-            <ConversationIdentity profile={conversation.profile} />
+            {!place.underAgent && <ConversationIdentity profile={conversation.profile} />}
             <TitleEditor title={conversation.title} label={t('ConversationList.conversationTitle')} onSave={(title) => void renameConversation(conversation.id, title)} onDone={() => setRenamingId(null)} />
           </span>
-          <span className="task-row-meta" data-source={Boolean(conversation.source) || undefined}><ConversationMeta conversation={conversation} heading={heading} origin={origin} /></span>
+          <span className="task-row-meta" data-source={Boolean(conversation.source || conversation.channel) || undefined}><ConversationMeta conversation={conversation} heading={heading} origin={origin} /></span>
         </div>
         : <button
           type="button"
@@ -517,7 +539,7 @@ export function ConversationList() {
         >
           <ConversationMark conversation={conversation} />
           <span className="conversation-row-title">
-            <ConversationIdentity profile={conversation.profile} />
+            {!place.underAgent && <ConversationIdentity profile={conversation.profile} />}
             <span className="task-row-title">{conversation.title}</span><SourceCommentBadge target={{ kind: 'conversation', id: conversation.id }} />
             <RowLineage place={place} />
           </span>
@@ -530,7 +552,7 @@ export function ConversationList() {
             </span>
             {conversation.context && <ContextUsage context={conversation.context} showTokens shape="meter" />}
           </span>
-          <span className="task-row-meta" data-source={Boolean(conversation.source) || undefined}><ConversationMeta conversation={conversation} heading={heading} origin={origin} /></span>
+          <span className="task-row-meta" data-source={Boolean(conversation.source || conversation.channel) || undefined}><ConversationMeta conversation={conversation} heading={heading} origin={origin} /></span>
           {snippet && <span className="conversation-snippet"><Highlighted text={snippet} query={needle} /></span>}
         </button>
   }
@@ -640,14 +662,16 @@ export function ConversationList() {
   // A family is its root, then what came from it: all of it when opened, else only what waits on
   // the user or is open. A child names the root's side of the relation; one drawn from a sibling
   // further down names its own source instead.
-  const familyRows = (family: LineageNode<ListItem>, heading: GroupBy) => {
-    if (family.children.length === 0) return [row(family.item, heading, { origin: family.origin })]
+  // underAgent: the family is listed under its pinned agent.
+  const familyRows = (family: LineageNode<ListItem>, heading: GroupBy, underAgent = false) => {
+    const under = underAgent ? { underAgent: true as const } : {}
+    if (family.children.length === 0) return [row(family.item, heading, { origin: family.origin, ...under })]
     const expanded = expandedFamilies.includes(family.item.id)
     const rootKey = itemSourceKey(family.item)
     return [
-      row(family.item, heading, { origin: family.origin, family: { node: family, expanded, toggle: () => toggleFamily(family.item.id) } }),
+      row(family.item, heading, { origin: family.origin, family: { node: family, expanded, toggle: () => toggleFamily(family.item.id) }, ...under }),
       ...(expanded ? family.children : foldedChildren(family, current)).map((child) =>
-        row(child.item, heading, { origin: child.origin, child: true, ...(child.origin?.sourceId === rootKey ? { relation: child.origin.kind } : {}) }))
+        row(child.item, heading, { origin: child.origin, child: true, ...(child.origin?.sourceId === rootKey ? { relation: child.origin.kind } : {}), ...under }))
     ]
   }
 
@@ -691,8 +715,10 @@ export function ConversationList() {
         </p>
       )}
       <div id="sidebar-conversations" className="sidebar-section-content">
-      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+      <PinnedAgentSection agents={agentEntries} homes={homes} searching={searching} current={section === 'conversations' ? selected : null} now={now}
+        rows={(entry) => (agentFamilies.get(entry.profile.id) ?? []).flatMap((family) => familyRows(family, 'none', true))} />
+      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? arranged.agents.length > 0 ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
+        visible.length === 0 && archived.length === 0 ? arranged.agents.length > 0 ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.families.map((family) => row(family.item, 'none', { origin: family.origin }))}</ul>
           const mark = groupMark(group, groupBy)
@@ -765,7 +791,7 @@ export function ConversationList() {
       </div>
       {peekable && peeked && <ConversationPeek conversation={peeked} row={peekable.row} />}
       {peekable && peekedDiscussion && <DiscussionPeek discussion={peekedDiscussion} row={peekable.row} />}
-      {viewAt && <ViewMenu at={viewAt} trigger={viewButton.current} archived={archivedAll.length} kinds={kindChoices} onClose={closeView} />}
+      {viewAt && <ViewMenu at={viewAt} trigger={viewButton.current} archived={free.filter(itemArchived).length} kinds={kindChoices} onClose={closeView} />}
       {projectMenu && (
         <ProjectContextMenu
           path={projectMenu.path}

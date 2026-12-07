@@ -3,21 +3,27 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import {
   hasReadOnlyFence,
   agentDescriptor,
+  checkRoutineProfile,
   isPlanApproval,
   limitOf,
   quotaVerdict,
+  routineProfileRun,
+  routineReads,
   routineRunTitle,
   usageLevel,
   ScheduledRun,
   ScheduledTarget,
   type AgentKind,
+  type AgentProfile,
   type AgentUsage,
   type ChatItem,
+  type ChatPermissionMode,
   type Conversation,
   type LimitRef,
   type RequestedTarget,
   type Routine,
   type RoutineOutcome,
+  type RoutineProfileTarget,
   type ScheduleTaskBlocker,
   type Task,
   type UnattendedMode
@@ -112,6 +118,10 @@ export type ScheduleDeps = {
     pickAgent(routine: Routine): AgentKind
     runChanged(run: ScheduledRun): void
   }
+  // The saved agents a routine may run (AgentProfileService): as each is now, and the mode the
+  // user holds it to as its agent has it. Without them, such a routine's run fails.
+  // openHome: the agent's home conversation, opened if it has none, for a run sent into it.
+  profiles?: { saved(id: string): AgentProfile | null; heldMode(profile: AgentProfile): Promise<ChatPermissionMode | null>; openHome?(id: string): Promise<Conversation> }
 }
 
 // Starts what is to start later once its time has come and its agent has quota again: a task the
@@ -301,6 +311,8 @@ export class ScheduleService {
 
   // Starts it now, not waiting for its time, its agent's quota or the agent's other runs: the user
   // may know better. Rejects with why it did not start.
+  // Started by hand: the user asked for this one run, so a routine paused since goes all the same.
+  private readonly byHand = new Set<string>()
   async runNow(id: string): Promise<ScheduledRun> {
     let run = this.waiting(id)
     if (this.autoRunBlocked(run)) throw new Rejection('dependencies-unfinished')
@@ -312,8 +324,13 @@ export class ScheduleService {
       }
     }
     if (!this.claim(run)) throw new Rejection('schedule-busy', 'this run is already starting')
-    const failure = await this.attempt(run)
-    if (failure) throw failure
+    this.byHand.add(run.id)
+    try {
+      const failure = await this.attempt(run)
+      if (failure) throw failure
+    } finally {
+      this.byHand.delete(run.id)
+    }
     return publicRun(this.found(id))
   }
 
@@ -344,10 +361,18 @@ export class ScheduleService {
 
   // Whether a run of the routine still has to start, or has started and not ended: the next
   // occurrence waits for it. One waiting on the user (awaiting) has ended as far as this goes.
-  hasBlockingRun(routineId: string): boolean {
+  // awaiting: such a run blocks too. Its agent is one that waits for the user, who may be long in
+  // coming, and each occurrence opening another would fill the agent's places with runs waiting.
+  hasBlockingRun(routineId: string, awaiting = false): boolean {
     const found = this.db.prepare(`SELECT COUNT(*) AS count FROM scheduled_runs WHERE routine_id = ?
-      AND (${OPEN} OR (status = 'started' AND finished_at IS NULL))`).get(routineId)
+      AND (${OPEN} OR (status = 'started' AND (finished_at IS NULL${awaiting ? " OR outcome = 'awaiting'" : ''})))`).get(routineId)
     return Number(found?.count ?? 0) > 0
+  }
+
+  // The routines' runs sent into a conversation that is none's own, an agent's home, and not settled
+  // there yet, in the order they were sent: its turns go in that order too.
+  routineRunsIn(conversationId: string): ScheduledRun[] {
+    return this.rows("WHERE routine_id IS NOT NULL AND conversation_id = ? AND id <> conversation_id AND status IN ('starting', 'started') AND (finished_at IS NULL OR outcome = 'awaiting') ORDER BY created_at, rowid", conversationId).map(publicRun)
   }
 
   // Started runs of routines whose outcome is not settled: not ended, or ended on a question.
@@ -382,8 +407,23 @@ export class ScheduleService {
     return changed
   }
 
+  // A run settled by its turn waits on the user again: a member it delegated to asks for them.
+  // Told of as new, as a run that comes to wait is; settled again once the member goes on.
+  reopenAwaiting(id: string): boolean {
+    const changed = this.db.prepare(`UPDATE scheduled_runs SET outcome = 'awaiting', seen_at = NULL, updated_at = ?
+      WHERE id = ? AND routine_id IS NOT NULL AND status = 'started' AND finished_at IS NOT NULL AND outcome IN ('completed', 'failed')`)
+      .run(this.now(), id).changes === 1
+    if (changed) this.deps.routines.runChanged(publicRun(this.found(id)))
+    return changed
+  }
+
+  // Looking at a run sent into an agent's home conversation is looking at every run that ended
+  // there: they are read in the one conversation.
   markSeen(id: string): boolean {
-    const changed = this.db.prepare(`UPDATE scheduled_runs SET seen_at = ?, updated_at = ? WHERE id = ? AND ${UNREAD}`).run(this.now(), this.now(), id).changes === 1
+    const at = this.now()
+    const changed = this.db.prepare(`UPDATE scheduled_runs SET seen_at = ?, updated_at = ? WHERE ${UNREAD} AND (id = ?
+      OR (routine_id IS NOT NULL AND id <> conversation_id AND conversation_id = (SELECT conversation_id FROM scheduled_runs WHERE id = ? AND id <> conversation_id)))`)
+      .run(at, at, id, id).changes > 0
     if (changed) this.deps.routines.runChanged(publicRun(this.found(id)))
     return changed
   }
@@ -579,7 +619,7 @@ export class ScheduleService {
       }
       const conversationId = run.target.kind === 'task'
         ? this.deps.tasks.get(run.target.taskId)?.conversationId
-        : run.target.kind === 'routine' ? this.routineConversationId(run) : run.target.conversationId
+        : run.target.kind === 'routine' ? this.homeOf(run.target.routineId) ?? this.routineConversationId(run) : run.target.conversationId
       if (!this.deps.conversations.capacityAvailable(agent, conversationId)) {
         this.holdBehind(run, null)
         continue
@@ -673,7 +713,8 @@ export class ScheduleService {
   private async fireRoutine(run: Row, routineId: string, mode: UnattendedMode, bypass: true | undefined): Promise<string> {
     const routine = this.deps.routines.get(routineId)
     if (!routine) throw new Rejection('routine-not-found')
-    if (!routine.enabled) throw new Rejection('routine-paused')
+    // One left queued as the routine was paused does not go; one the user starts by hand does.
+    if (!routine.enabled && !this.byHand.has(run.id)) throw new Rejection('routine-paused')
     const previous = run.conversationId ? this.conversation(run.conversationId) : null
     // An edit can redirect an unsent retry. Check the old chat before moving the message.
     if (previous && this.deps.conversations.sentRef(previous.id, scheduleRef(run), run.createdAt, false, true)) {
@@ -681,6 +722,7 @@ export class ScheduleService {
       return previous.id
     }
     const { target } = routine
+    if (target.kind === 'profile') return this.fireProfileRoutine(run, routine, target)
     const id = this.routineConversationId(run, routine)
     const reuse = id !== run.id
     const existing = this.conversation(id)
@@ -694,8 +736,57 @@ export class ScheduleService {
     }
     if (run.conversationId !== id) this.settle(run, { conversation_id: id })
     const ready = () => this.deps.conversations.continue(id, bypass)
-    await this.deps.conversations.runScheduled(id, target.text, target.images ?? [], mode, ready, scheduleRef(run), undefined, reuse)
+    await this.deps.conversations.runScheduled(id, target.text, target.images ?? [], mode, ready, scheduleRef(run), undefined, reuse, undefined, false, routine.title)
     return id
+  }
+
+  // The same for a routine that runs a saved agent: the conversation is the agent's, with its
+  // instructions, memory and model, and goes as the user holds the agent (routineProfileRun). The
+  // agent is read now too: archived or changed since the routine was saved, the run fails saying so
+  // rather than going on as a bare agent would.
+  private async fireProfileRoutine(run: Row, routine: Routine, target: RoutineProfileTarget): Promise<string> {
+    const profile = this.deps.profiles?.saved(target.profileId) ?? null
+    const openHome = this.deps.profiles?.openHome
+    const blocker = checkRoutineProfile(profile, target, Boolean(openHome))
+    if (!profile || blocker) throw new Rejection(blocker ?? 'profile-not-found')
+    const how = routineProfileRun(profile, target)
+    const model = profile.model ?? undefined
+    const modelProvider = profile.modelProvider ?? undefined
+    const permission = how.kind === 'waits' ? await this.deps.profiles?.heldMode(profile) ?? how.mode
+      : await this.deps.conversations.unattendedStartMode(profile.agent, 'bypass', model, modelProvider)
+    const bypass = how.kind === 'allowed' ? true : undefined
+    // One that only reads, or a run asked to only look, is told so in its message: no mode holds it.
+    const lookOnly = routineReads(profile, target)
+    // Into the agent's home conversation, which is there already or opened now and goes on after
+    // the run, the message waiting its turn behind whatever the agent is at; or into the routine's
+    // own conversation where it reuses one; or into one of the run's own, under the run's id, so a
+    // start tried again finds the one it made.
+    let conversationId = this.routineConversationId(run, routine)
+    let reuse = false
+    if (target.into === 'home' && openHome) conversationId = (await openHome(profile.id)).id
+    else {
+      reuse = conversationId !== run.id
+      const existing = this.conversation(conversationId)
+      if (existing?.archivedAt != null) throw new Rejection('conversation-archived')
+      if (reuse && existing && existing.routineId !== routine.id) throw new Rejection('conversation-not-found')
+      if (!existing) {
+        await this.deps.conversations.create(profile.agent, target.projectPaths, bypass,
+          { permissionMode: permission, model, effort: profile.effort ?? undefined, modelProvider, profile, deferStart: reuse },
+          { id: routine.id, title: reuse ? routine.title : routineRunTitle(routine.title, this.now()) }, conversationId)
+      }
+    }
+    if (run.conversationId !== conversationId) this.settle(run, { conversation_id: conversationId })
+    const ready = () => this.deps.conversations.continue(conversationId, bypass)
+    await this.deps.conversations.runScheduled(conversationId, target.text, target.images ?? [], how.kind === 'allowed' ? how.mode : 'acceptEdits', ready, scheduleRef(run), undefined, reuse,
+      how.kind === 'waits' ? { permission, waits: true } : undefined, lookOnly, routine.title)
+    return conversationId
+  }
+
+  // The home conversation a routine's runs go into, where it has one open: an agent already up
+  // there takes no further place.
+  private homeOf(routineId: string): string | null {
+    const target = this.deps.routines.get(routineId)?.target
+    return target?.kind === 'profile' && target.into === 'home' ? this.deps.profiles?.saved(target.profileId)?.homeConversationId ?? null : null
   }
 
   // Where a run core was starting when it stopped went on, or undefined when it did not.
@@ -705,6 +796,7 @@ export class ScheduleService {
       const task = this.deps.tasks.get(target.taskId)
       return task && task.status !== 'pending' ? task.conversationId : undefined
     }
+    // A routine's run went on in a conversation of its own, under its id, or in an agent's home.
     const conversationId = target.kind === 'routine' ? run.conversationId ?? run.id : target.conversationId
     try {
       // A resume from before resumes were scheduled runs went out under its old name.
@@ -757,7 +849,7 @@ export class ScheduleService {
       const routine = this.deps.routines.get(target.routineId)
       if (!routine) return null
       const existing = this.conversation(this.routineConversationId(run, routine))
-      return existing?.agent ?? (routine.target.agent === 'auto' ? this.deps.routines.pickAgent(routine) : routine.target.agent)
+      return existing?.agent ?? this.deps.routines.pickAgent(routine)
     }
     return this.conversation(target.conversationId)?.agent ?? null
   }
@@ -788,10 +880,11 @@ export class ScheduleService {
   private onProvider(run: Row): boolean {
     const { target } = run
     const task = target.kind === 'task' ? this.deps.tasks.get(target.taskId) : null
-    const conversationId = target.kind === 'task' ? task?.conversationId : target.kind === 'routine' ? this.routineConversationId(run) : target.conversationId
+    const conversationId = target.kind === 'task' ? task?.conversationId : target.kind === 'routine' ? this.homeOf(target.routineId) ?? this.routineConversationId(run) : target.conversationId
     const conversation = conversationId ? this.conversation(conversationId) : null
     if (conversation) return Boolean(conversation.modelProvider)
-    return Boolean(task?.launch.modelProvider || (target.kind === 'routine' && this.deps.routines.get(target.routineId)?.target.modelProvider))
+    const routine = target.kind === 'routine' ? this.deps.routines.get(target.routineId)?.target : null
+    return Boolean(task?.launch.modelProvider || (routine?.kind === 'new' ? routine.modelProvider : routine && this.deps.profiles?.saved(routine.profileId)?.modelProvider))
   }
 
   private exhausted(agent: AgentKind): { resetsAt: number | null } | null {

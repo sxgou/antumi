@@ -1,28 +1,20 @@
-import { createAvatar } from '@dicebear/core'
-import * as bottts from '@dicebear/bottts'
-import type { AgentKind } from '@antumi/protocol'
+import type { AgentKind, AgentProfileAvatar } from '@antumi/protocol'
 import { useCore } from '../core-store'
+import { agentAvatarUri } from './agent-mascots'
 import { AgentIcon } from './icons'
 
-// The soft grounds a face is drawn on, one picked by its seed. They are part of the drawing, as the
-// robot's own colours are, baked into its SVG; the interface's tokens cannot reach inside an image.
-const TINTS = ['fde8e0', 'fdf1d6', 'e3f1e4', 'dfeefb', 'ece6fb', 'f6e3ef']
-const drawn = new Map<string, string>()
-
-// A saved agent's face: DiceBear's bottts robot seeded by the profile's id, so a rename keeps it and
-// nothing is stored for it.
-export function avatarUri(id: string): string {
-  let uri = drawn.get(id)
-  if (!uri) {
-    uri = createAvatar(bottts, { seed: id, radius: 20, scale: 90, backgroundColor: TINTS, backgroundType: ['solid'] }).toDataUri()
-    drawn.set(id, uri)
-  }
-  return uri
+// A face as given: the editor shows a reroll before it is saved. An <img>, so one face's SVG ids
+// never meet another's in the page; its colours are the drawing's own, which the interface's
+// tokens cannot reach inside an image.
+export function MascotAvatar({ id, avatar }: { id: string; avatar: AgentProfileAvatar | undefined }) {
+  return <img className="agent-avatar" src={agentAvatarUri(id, avatar)} alt="" draggable={false} />
 }
 
-// An <img>, so one face's SVG ids never meet another's in the page.
+// A saved agent's face, as its profile has it: the one the user rerolled, or else the one its id
+// gives, so a rename keeps it.
 export function AgentAvatar({ id }: { id: string }) {
-  return <img className="agent-avatar" src={avatarUri(id)} alt="" draggable={false} />
+  const avatar = useCore((s) => s.agentProfiles[id]?.avatar)
+  return <MascotAvatar id={id} avatar={avatar} />
 }
 
 // The face of an agent the user saved; a direct call runs as a stand-in profile with a fresh id

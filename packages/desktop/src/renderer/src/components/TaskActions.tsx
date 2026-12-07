@@ -13,6 +13,7 @@ import {
   checkStart,
   checkStartMode,
   checkSubmit,
+  checkTaskProfile,
   isFinished,
   manualMoves,
   shortTaskId,
@@ -22,10 +23,12 @@ import {
   type Task,
   type TaskStatus
 } from '@antumi/protocol'
-import { openChatWhileStarting, perform, selectTask, setInspectorOpen, setSchedulesOpen, showTaskChanges, showView, updateTask, useChatOptionsSupported, useCore, useSchedulesSupported, useTaskCancelSupported, useTaskLaunchSupported, useTaskRedoInPlace, useTaskRowsSupported, useWireLogShown, useWorktreesSupported, type TaskView } from '../core-store'
+import { openChatWhileStarting, perform, selectTask, setInspectorOpen, setSchedulesOpen, showTaskChanges, showView, updateTask, useChatOptionsSupported, useCodingRulesEnabled, useConversationRuleSnapshots, useCore, useSchedulesSupported, useTaskCancelSupported, useTaskLaunchSupported, useTaskRedoInPlace, useTaskRowsSupported, useWireLogShown, useWorktreesSupported, type TaskView } from '../core-store'
+import { summarizeConversationRules } from '../coding-rules-presentation'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { reasonText, STATUS_HINT, STATUS_LABEL } from '../labels'
 import { waitingOn } from '../task-waiting'
+import { taskProfile, taskRunsOn } from '../task-profile'
 import { AgentPicker } from './AgentPicker'
 import { confirmQuota, modelText } from './AgentQuota'
 import { providerFor } from '../model-provider-choice'
@@ -41,7 +44,7 @@ import { pinConversation } from './ConversationActions'
 import { taskArchived } from '../conversation-list-items'
 import { Popover } from './Popover'
 import { cleanWithConfirm } from './WorktreeManager'
-import { TaskExecutorPicker } from './TaskExecutorPicker'
+import { TaskExecutorPicker, useTaskProfile } from './TaskExecutorPicker'
 import { SchedulePicker } from './SchedulePicker'
 import { StatusIcon } from './StatusIcon'
 import { useTaskHandoff } from './TaskHandoff'
@@ -159,8 +162,9 @@ async function quotaAllows(taskId: string): Promise<boolean> {
 }
 
 function onProvider(task: Task): boolean {
-  const conversation = task.conversationId ? useCore.getState().conversations[task.conversationId] : undefined
-  return conversation ? Boolean(conversation.modelProvider) : Boolean(task.launch.modelProvider)
+  const state = useCore.getState()
+  const conversation = task.conversationId ? state.conversations[task.conversationId] : undefined
+  return conversation ? Boolean(conversation.modelProvider) : Boolean(taskRunsOn(task.launch, taskProfile(task, state.agentProfiles)).modelProvider)
 }
 
 // Both the toolbar and context menu open the same launch configuration.
@@ -187,14 +191,15 @@ export function useChatTurn(task: Task) {
 // hint: why this is the step, when it is not the status's own: the pull request merged.
 export type CardAction = { label: string; reason: string | null; run: () => void; hint?: string }
 
-export function cardAction(task: Task, dependencies: readonly Task[], turn: ChatTurnActivity | null, pullRequests: readonly PullRequestLink[] = []): CardAction | null {
+// `profile`: the saved agent the task is given to, as useTaskProfile says it.
+export function cardAction(task: Task, dependencies: readonly Task[], turn: ChatTurnActivity | null, pullRequests: readonly PullRequestLink[] = [], profile?: Parameters<typeof checkTaskProfile>[0]): CardAction | null {
   // Work merged on the host is done as far as the host is concerned; accepting it is the user's say.
   if (checkAcceptOnMerge(task, pullRequests) === null && checkMove(task, 'done') === null) {
     return { label: t('TaskActions.accept'), reason: moveBlocker(task, 'done'), run: () => void moveTask(task.id, 'done'), hint: pullRequestsHost(pullRequests) === 'gitlab' ? t('PullRequest.mergedHintMr') : t('PullRequest.mergedHint') }
   }
   switch (task.status) {
     case 'pending': {
-      const blocker = checkStart(task, dependencies)
+      const blocker = checkStart(task, dependencies, profile)
       if (blocker === 'planning') return { label: t('TaskActions.viewPlanning'), reason: null, run: () => selectTask(task.id) }
       return {
         label: startKind(dependencies) === 'plan' ? t('SquadLaunchDialog.startPlanning') : t('TaskActions.startExecution'),
@@ -321,7 +326,7 @@ function RedoButton({ task, labelled }: { task: Task; labelled: boolean }) {
 // While a task can only plan and already has a chat, return to it instead of launching again.
 function StartButton({ task, dependencies, labelled }: { task: Task; dependencies: readonly Task[]; labelled: boolean }) {
   const starting = useCore((s) => s.startingTasks.includes(task.id))
-  const blocker = checkStart(task, dependencies)
+  const blocker = checkStart(task, dependencies, useTaskProfile(task))
   if (blocker === 'planning') {
     return labelled ? (
       <button type="button" className="button primary" onClick={() => showView('chat')}>{tr('TaskActions.planningViewConversation', { value1: <ChatIcon /> })}</button>
@@ -356,8 +361,10 @@ function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependen
   const launchSupported = useTaskLaunchSupported()
   const providers = useCore((s) => s.modelProviders)
   const conversationProvider = useCore((s) => (task.conversationId ? s.conversations[task.conversationId]?.modelProvider : undefined))
-  const catalog = useAgentCatalog(task.agent, open && launchSupported, providerFor(providers, conversationProvider ?? task.launch.modelProvider, task.agent))
-  const { model, effort } = resolveModel(catalog, { model: task.launch.model ?? undefined, effort: task.launch.effort ?? undefined })
+  const profile = useTaskProfile(task)
+  const runs = taskRunsOn(task.launch, profile)
+  const catalog = useAgentCatalog(task.agent, open && launchSupported, providerFor(providers, conversationProvider ?? runs.modelProvider, task.agent))
+  const { model, effort } = resolveModel(catalog, { model: runs.model ?? undefined, effort: runs.effort ?? undefined })
   const runsIn = model ? t('TaskActions.use', { value1: model.label, value2: effort ? ` · ${effortLabel(effort)}` : '' }) : ''
   if (!supported) return null
   if (scheduled) {
@@ -370,7 +377,7 @@ function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependen
       </button>
     )
   }
-  const blocker = checkScheduleTask(task, dependencies)
+  const blocker = checkScheduleTask(task, dependencies, profile)
   const reason = blocker && blockerText(blocker === 'dependencies-unfinished' ? 'blocked' : blocker, unfinished(dependencies))
   return (
     <span className="menu-anchor">
@@ -424,8 +431,9 @@ function StartSplitButton({ task, dependencies, launch }: { task: Task; dependen
   const inPlace = useEditsInPlace(task)
   const starting = useCore((s) => s.startingTasks.includes(task.id))
   const agent = task.agent
+  const profile = useTaskProfile(task)
   if (!agent) return null
-  const blocker = checkStart(task, dependencies)
+  const blocker = checkStart(task, dependencies, profile)
   const options = modeOptions(agent, launch.offered, launch.offered.filter((mode) => !checkStartMode(dependencies, mode)))
   const option = (mode: string) => options.find((each) => each.value === mode)
   const item = (mode: ChatPermissionMode) => {
@@ -658,8 +666,8 @@ export function TaskSteps({ task, labelled = false }: { task: Task; labelled?: b
   const handsOff = task.status === 'running' && handoff.available
   const squadsSupported = useCore((state) => state.rpc?.features.includes('squads') ?? false)
   // In the chat the composer's own agent picker switches agents, and hands the chat over as this one
-  // would; only the assignee, which may be a squad, stays in the header.
-  const executor = squadsSupported && (task.status === 'pending' || task.squadId)
+  // would; only the assignee, which may be a squad or a saved agent, stays in the header.
+  const executor = squadsSupported && (task.status === 'pending' || task.squadId || task.profileId)
   const agent = executor ? <TaskExecutorPicker task={task} size={labelled ? 'large' : undefined} /> : (labelled || !handoff.available) && (
     <AgentPicker
       agent={task.agent}
@@ -751,10 +759,13 @@ export function TaskToolbar({ task, view }: { task: Task; view: TaskView }) {
   const worktree = task.repos.some((repo) => repo.worktreePath !== null)
   const wire = useWireLogShown()
   const todosShown = useTodosShown()
+  const codingRulesEnabled = useCodingRulesEnabled() && Boolean(parent)
+  const ruleSnapshots = useConversationRuleSnapshots(codingRulesEnabled ? parent?.id ?? null : null)
+  const rulesVisible = codingRulesEnabled && summarizeConversationRules(ruleSnapshots, Boolean(parent?.codingRulesDisabled)).visible
   return (
     <div className="toolbar">
       {view === 'chat' && <TaskSteps task={task} />}
-      {task.conversationId && (calls?.length || helper || worktree || wire || todosShown || sourceUpdates) ? <InspectorToggle view={view} conversationId={task.conversationId} /> : null}
+      {task.conversationId && (calls?.length || helper || worktree || wire || todosShown || sourceUpdates || rulesVisible) ? <InspectorToggle view={view} conversationId={task.conversationId} /> : null}
       {task.conversationId && <ViewToggle view={view} />}
       <MoreMenu task={task} />
       <span className="toolbar-separator" aria-hidden="true" />
@@ -828,7 +839,8 @@ export function TaskContextMenu({ task, at, onClose, onRename, chat = null, onOp
   const hint = (blocker: string | null) => blocker && blockerText(blocker, unfinished(dependencies))
   const bypassable = useChatOptionsSupported()
   const turn = useChatTurn(task)
-  const startBlocker = task.status === 'pending' ? checkStart(task, dependencies) : null
+  const profile = useTaskProfile(task)
+  const startBlocker = task.status === 'pending' ? checkStart(task, dependencies, profile) : null
   const clean = useWorktreeCleaning(task)
   const cancelling = useCancelling(task)
   const pinnable = useTaskRowsSupported() && chat !== null && !taskArchived(task)

@@ -17,6 +17,7 @@ export const pi: AgentDescriptor = {
   } },
   label: 'Pi',
   cli: 'pi',
+  instructionDelivery: 'system-append',
   setup: 'provider',
   modes: {
     ask: { label: '默认', description: 'Pi 原本的工作方式：所有工具直接运行，不会停下来问' },

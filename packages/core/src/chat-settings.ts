@@ -1,29 +1,29 @@
-import { AgentProxySettings, DEFAULT_AGENT_PROXY_SETTINGS, validateAgentProxySettings } from '@antumi/protocol'
+import { AgentProxySettings, DEFAULT_AGENT_PROXY_SETTINGS, isAgentKind, validateAgentProxySettings } from '@antumi/protocol'
 import { Rejection } from './rejection'
 import path from 'node:path'
 import { z } from 'zod'
-import { AGENT_KINDS, ChatPermissionMode, ChatSettings, DEFAULT_WORKTREE_CLEAN_DAYS, KnowledgeBase, ProjectColors, TitleNaming, UnattendedMode, freshBackends, normalizeProjectColors } from '@antumi/protocol'
+import { ChatPermissionMode, ChatSettings, DEFAULT_AGENT_CONCURRENCY, DEFAULT_WORKTREE_CLEAN_DAYS, KnowledgeBase, ProjectColors, TitleNaming, UnattendedMode, freshBackends, normalizeProjectColors } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 
 // Suggestions on, as in Claude Code itself; a title summed up after the first turn, since the first
-// message is rarely a good one; scheduled runs let edits through but still ask for
-// anything else, for whoever had Antumi before a new install's default became allowing everything
-// (FRESH_INSTALL); an agent that can drives the user's own browser; agents may read the user's
+// message is rarely a good one; scheduled runs allowed everything, with nobody told of it
+// (unattendedWidened, see load); an agent that can drives the user's own browser; agents may read the user's
 // history in Antumi; no knowledge base until the user picks one; nothing archived on its own, while
 // worktrees that provably hold nothing go a week after their conversation was put away; the
 // resets services announce for everyone shown with the usage; every agent on until the desktop says
-// otherwise; worktrees under Antumi's home. Each field falls back on its own, so one bad value resets nothing else.
-export const DEFAULT_AGENT_CONCURRENCY = 6
+// otherwise; worktrees under Antumi's home; every agent at the default limit, so none listed (see
+// changedLimits). Each field falls back on its own, so one bad value resets nothing else.
 const DEFAULTS = {
   agentProxy: DEFAULT_AGENT_PROXY_SETTINGS,
   promptSuggestions: true,
   titleNaming: 'first',
   titleModels: {},
-  unattendedMode: 'acceptEdits',
+  unattendedMode: 'bypass',
+  unattendedWidened: false,
   defaultPermissionMode: null,
   agentBackends: {},
   maxConcurrentAgents: 20,
-  agentConcurrency: Object.fromEntries(AGENT_KINDS.map((kind) => [kind, DEFAULT_AGENT_CONCURRENCY])),
+  agentConcurrency: {},
   wireLog: false,
   userBrowser: true,
   readHistory: true,
@@ -35,17 +35,21 @@ const DEFAULTS = {
   resetAnnouncements: true,
   disabledAgents: [],
   pullRequestAutoAccept: false,
-  projectColors: {}
+  projectColors: {},
+  codingRulesEnabled: false
 } satisfies Required<ChatSettings>
-// A run nobody watches is meant to go on without them: a new install lets it. Written at once, so
-// it is what that install keeps; one from before keeps what it had, even with no file yet.
-const FRESH_INSTALL = { unattendedMode: 'bypass', agentBackends: freshBackends() } satisfies Partial<ChatSettings>
+// What a new install starts with. Written at once, so it is what that install keeps; one from
+// before keeps what it had, even with no file yet.
+const FRESH_INSTALL = { agentBackends: freshBackends() } satisfies Partial<ChatSettings>
+// What the file said of runs nobody watches, before every such run was allowed everything.
+const Earlier = z.object({ unattendedMode: z.unknown().optional(), unattendedWidened: z.boolean().optional().catch(undefined) }).catch({})
 const Saved = z.object({
   agentProxy: AgentProxySettings.refine((settings) => validateAgentProxySettings(settings).ok).catch(DEFAULTS.agentProxy),
   promptSuggestions: z.boolean().catch(DEFAULTS.promptSuggestions),
   titleNaming: TitleNaming.catch(DEFAULTS.titleNaming),
   titleModels: ChatSettings.shape.titleModels.unwrap().catch(DEFAULTS.titleModels),
   unattendedMode: UnattendedMode.catch(DEFAULTS.unattendedMode),
+  unattendedWidened: z.boolean().catch(DEFAULTS.unattendedWidened),
   defaultPermissionMode: ChatPermissionMode.nullable().catch(DEFAULTS.defaultPermissionMode),
   agentBackends: ChatSettings.shape.agentBackends.unwrap().catch(DEFAULTS.agentBackends),
   maxConcurrentAgents: ChatSettings.shape.maxConcurrentAgents.unwrap().catch(DEFAULTS.maxConcurrentAgents),
@@ -61,8 +65,17 @@ const Saved = z.object({
   resetAnnouncements: z.boolean().catch(DEFAULTS.resetAnnouncements),
   disabledAgents: ChatSettings.shape.disabledAgents.unwrap().catch(DEFAULTS.disabledAgents),
   pullRequestAutoAccept: z.boolean().catch(DEFAULTS.pullRequestAutoAccept),
-  projectColors: ProjectColors.transform(normalizeProjectColors).catch(DEFAULTS.projectColors)
+  projectColors: ProjectColors.transform(normalizeProjectColors).catch(DEFAULTS.projectColors),
+  codingRulesEnabled: z.boolean().catch(DEFAULTS.codingRulesEnabled)
 }).catch(DEFAULTS)
+
+// Only the limits the user set apart from the default are kept and sent: a kind listed that an older
+// client does not know made it unable to read the settings at all.
+function changedLimits(limits: NonNullable<ChatSettings['agentConcurrency']>): NonNullable<ChatSettings['agentConcurrency']> {
+  const changed: NonNullable<ChatSettings['agentConcurrency']> = {}
+  for (const [kind, limit] of Object.entries(limits)) if (isAgentKind(kind) && limit !== undefined && limit !== DEFAULT_AGENT_CONCURRENCY) changed[kind] = limit
+  return changed
+}
 
 // Machine-level, like keeping the computer awake: every window and every chat goes by the same.
 export class ChatSettingsStore {
@@ -84,8 +97,14 @@ export class ChatSettingsStore {
     } catch (error) {
       console.error('[antumi-core] unreadable chat settings; using the defaults', error)
     }
+    const earlier = Earlier.parse(saved ?? {})
     this.settings = Saved.parse(saved ?? {})
-    this.settings.agentConcurrency = { ...DEFAULTS.agentConcurrency, ...this.settings.agentConcurrency }
+    this.settings.agentConcurrency = changedLimits(this.settings.agentConcurrency)
+    // A run nobody watches is allowed everything, whatever the file says. A home that kept such
+    // runs careful, by choice or by the default from before a new install allowed everything (one
+    // with no file yet too), is owed word of it once: unattendedWidened, until a client clears it.
+    const careful = (saved !== undefined || !fresh) && earlier.unattendedMode !== 'bypass'
+    this.settings = { ...this.settings, unattendedMode: 'bypass', unattendedWidened: earlier.unattendedWidened ?? careful }
     if (fresh && saved === undefined) {
       this.settings = { ...this.settings, ...FRESH_INSTALL }
       await writePrivateJson(this.file, { version: 1, ...this.settings }).catch((error: unknown) => console.error('[antumi-core] cannot save chat settings', error))
@@ -117,11 +136,13 @@ export class ChatSettingsStore {
       promptSuggestions: patch.promptSuggestions ?? this.settings.promptSuggestions,
       titleNaming: patch.titleNaming ?? this.settings.titleNaming,
       titleModels: patch.titleModels ?? this.settings.titleModels,
-      unattendedMode: patch.unattendedMode ?? this.settings.unattendedMode,
+      // A client from before may still ask for the careful mode; it is answered with this one.
+      unattendedMode: 'bypass',
+      unattendedWidened: patch.unattendedWidened === false ? false : this.settings.unattendedWidened,
       defaultPermissionMode: patch.defaultPermissionMode === undefined ? this.settings.defaultPermissionMode : patch.defaultPermissionMode,
       agentBackends: { ...this.settings.agentBackends, ...patch.agentBackends },
       maxConcurrentAgents: patch.maxConcurrentAgents ?? this.settings.maxConcurrentAgents,
-      agentConcurrency: { ...this.settings.agentConcurrency, ...patch.agentConcurrency },
+      agentConcurrency: changedLimits({ ...this.settings.agentConcurrency, ...patch.agentConcurrency }),
       wireLog: patch.wireLog ?? this.settings.wireLog,
       userBrowser: patch.userBrowser ?? this.settings.userBrowser,
       readHistory: patch.readHistory ?? this.settings.readHistory,
@@ -133,7 +154,8 @@ export class ChatSettingsStore {
       resetAnnouncements: patch.resetAnnouncements ?? this.settings.resetAnnouncements,
       disabledAgents: patch.disabledAgents ?? this.settings.disabledAgents,
       pullRequestAutoAccept: patch.pullRequestAutoAccept ?? this.settings.pullRequestAutoAccept,
-      projectColors: patch.projectColors === undefined ? this.settings.projectColors : normalizeProjectColors(patch.projectColors)
+      projectColors: patch.projectColors === undefined ? this.settings.projectColors : normalizeProjectColors(patch.projectColors),
+      codingRulesEnabled: patch.codingRulesEnabled ?? this.settings.codingRulesEnabled
     }
     await writePrivateJson(this.file, { version: 1, ...next })
     this.settings = next

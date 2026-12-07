@@ -71,13 +71,13 @@ describe('agent list search boxes', () => {
     let html = renderToStaticMarkup(createElement(AgentsView))
     expect(html).toContain('aria-label="搜索我的智能体"')
     expect(html).toContain('placeholder="按名称或描述搜索"')
-    expect(html).toContain('还没有使用中的智能体。')
+    expect(html).toContain('还没有智能体。从模板或空白新建一个。')
     expect(html).not.toContain('群聊配置')
 
     useCore.setState({ agentProfiles: { [profile.id]: profile } })
     html = renderToStaticMarkup(createElement(AgentsView))
     expect(html).toContain('Reviewer')
-    expect(html).not.toContain('还没有使用中的智能体。')
+    expect(html).not.toContain('还没有智能体。从模板或空白新建一个。')
   })
 
   it('names the search above teams and keeps the new-team card', () => {

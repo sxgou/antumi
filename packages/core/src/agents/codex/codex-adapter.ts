@@ -26,8 +26,10 @@ export const codex: AgentAdapter = {
   },
   providerModels: codexProviderModels,
   permissionModes: Object.keys(CODEX_MODES),
-  // A thread is Codex's own, wherever the conversation's folder moved.
-  session: { preassignedId: false, folderBound: false, nativeFork: 'any' },
+  // A thread is Codex's own, wherever the conversation's folder moved. A resumed thread keeps its
+  // first developer instructions: neither -c developer_instructions, thread/resume's
+  // developerInstructions nor a turn's collaborationMode settings replace them (codex-cli 0.173).
+  session: { preassignedId: false, folderBound: false, nativeFork: 'any', renewForInstructions: true },
   // Codex asks only before a tool it reads as acting on the outside world, which Antumi's own are
   // not marked as, so Antumi asks in the chat.
   mcpApproval: 'antumi',
@@ -42,6 +44,11 @@ export const codex: AgentAdapter = {
   // Its own skills under its home (.system holds the ones it ships), the Agent Skills folder, and an
   // administrator's (capability_locations.rs in Codex).
   globalSkillDirs: (env) => [path.join(codexDefaultHome(env), 'skills'), path.join(os.homedir(), '.agents', 'skills'), '/etc/codex/skills'],
+  // Not its rules folder: those say which commands run unasked, not how to write code.
+  nativeRuleFiles: (env) => [
+    { path: path.join(codexDefaultHome(env), 'AGENTS.md'), kind: 'AGENTS.md' },
+    { path: path.join(codexDefaultHome(env), 'AGENTS.override.md'), kind: 'AGENTS.override.md' }
+  ],
   transcripts: codexTranscripts(),
   // At low effort, read-only, and not kept in its history. Its progress goes to stdout too, so the
   // answer comes from a file.

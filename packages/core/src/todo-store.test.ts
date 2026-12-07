@@ -74,6 +74,19 @@ describe('TodoStore', () => {
     expect(todos.list('c1')).toEqual([])
   })
 
+  it('gathers what the other runs of a routine left undone, only the undone items', () => {
+    const routineOf = (id: string) => ({ run1: 'r', run2: 'r', run3: 'r', other: 'x' } as Record<string, string>)[id] ?? null
+    const [group] = todos.add('run1', { title: '等验收', items: [{ text: '任务 A', owner: 'user' }, { text: '任务 B', owner: 'user' }] })
+    todos.check('run1', group!.id, group!.items[0]!.id, true)
+    const [done] = todos.add('run2', { title: '已处理', items: [{ text: '任务 C', owner: 'user' }] })
+    todos.check('run2', done!.id, undefined, true)
+    todos.add('run3', { title: '本次', items: [{ text: '任务 D', owner: 'user' }] })
+    todos.add('other', { title: '别处', items: [{ text: '任务 E', owner: 'user' }] })
+    todos.add('loose', { title: '会话', items: [{ text: '任务 F', owner: 'user' }] })
+    const earlier = todos.openInRoutine('run3', 'r', routineOf)
+    expect(earlier.map((entry) => [entry.conversationId, texts(entry.groups)])).toEqual([['run1', [['等验收', ['任务 B']]]]])
+  })
+
   it('gathers the lists of conversations with something left to do, whole', () => {
     const first = todos.add('a', { title: '上线前', note: null, items: [{ text: '通知运营', owner: 'user' }, { text: '补测试', owner: 'agent' }] })
     const done = todos.add('a', { title: '已完成', note: null, items: [{ text: '改版本号', owner: 'agent' }] })

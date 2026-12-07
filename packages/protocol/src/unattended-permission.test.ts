@@ -24,10 +24,19 @@ describe('unattendedPermission', () => {
     expect(unattendedPermission('antigravity', 'bypass', offered)).toBe('bypass')
   })
 
-  it('allows everything only where it is offered, and gives nothing for an agent with none of its modes', () => {
+  it('allows everything where it is offered, takes the agent\'s widest mode where it is not, and gives nothing for an agent with none of its modes', () => {
     expect(unattendedPermission('codex', 'bypass', startModes('codex', model()))).toBe('bypass')
-    expect(unattendedPermission('codex', 'bypass', ['ask', 'acceptEdits'])).toBeNull()
+    expect(unattendedPermission('codex', 'bypass', ['ask', 'acceptEdits'])).toBe('acceptEdits')
+    // Hermes has no mode that allows everything.
+    expect(unattendedPermission('hermes', 'bypass', startModes('hermes', model()))).toBe('auto')
+    expect(unattendedPermission('codex', 'bypass', ['ask', 'plan'])).toBeNull()
     expect(unattendedPermission('kimi', 'acceptEdits', ['ask', 'plan'])).toBeNull()
+  })
+
+  it('names for every agent that can run unattended a mode a run allowed everything can start in', () => {
+    for (const agent of AGENT_KINDS.filter((each) => agentDescriptor(each).capabilities.unattended)) {
+      expect(unattendedPermission(agent, 'bypass', startModes(agent, model())), agent).not.toBeNull()
+    }
   })
 
   it('names for every agent that can run unattended a careful mode it can start in', () => {

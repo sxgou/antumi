@@ -13,7 +13,9 @@ import { waitingOn } from '../task-waiting'
 import { saveTaskText } from '../unsaved-edits'
 import { ChatPicker } from './ChatPicker'
 import { menuPoint, type MenuPoint } from './ContextMenu'
+import { AgentAvatar } from './AgentAvatar'
 import { AgentIcon } from './icons'
+import { executorValue, pickedExecutor, useTaskProfile } from './TaskExecutorPicker'
 import { projectName, projectNames } from './ProjectPicker'
 import { StatusIcon } from './StatusIcon'
 import { cardAction, moveTask, TaskContextMenu, useChatTurn } from './TaskActions'
@@ -39,7 +41,7 @@ export function BoardCrumb() {
 const SORT_LABEL: Record<TaskSort, string> = localized(() => ({ recent: t('TaskBoard.byRecentActivity'), created: t('TaskBoard.byCreationTime'), title: t('TaskBoard.byTitle') }))
 
 // Kept while a task is open, so going back finds the board as it was left.
-const useBoardFilter = create<BoardFilter & { allDone: boolean }>(() => ({ query: '', project: null, agent: null, allDone: false }))
+const useBoardFilter = create<BoardFilter & { allDone: boolean }>(() => ({ query: '', project: null, agent: null, profile: null, allDone: false }))
 
 // The tasks, one column per status. Each card offers the step that moves its task on; the rest is
 // in the task itself, which a click opens.
@@ -58,7 +60,7 @@ export function TaskBoard() {
   const closeMenu = useCallback(() => setMenu(null), [])
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const menuTask = menu ? tasks[menu.id] : undefined
-  const narrowed = filter.query.trim() !== '' || filter.project !== null || filter.agent !== null
+  const narrowed = filter.query.trim() !== '' || filter.project !== null || filter.agent !== null || filter.profile != null
   const now = Date.now()
   // The task just written down, lit for a moment where it lands.
   const [freshId, setFreshId] = useState<string | null>(null)
@@ -107,7 +109,7 @@ export function TaskBoard() {
           onChange={(event) => useBoardFilter.setState({ query: event.target.value })}
         />
         <ProjectFilter tasks={list} value={filter.project} />
-        <AgentFilter tasks={list} value={filter.agent} />
+        <AgentFilter tasks={list} agent={filter.agent} profile={filter.profile ?? null} />
         <span className="task-board-spacer" />
         <button
           type="button"
@@ -222,10 +224,11 @@ function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, drag
   const activity = useTaskActivity(task)
   const pullRequests = livePullRequests(usePullRequests(task.id))
   const dependencies = task.dependsOn.map((id) => tasks[id]).filter((dependency) => dependency !== undefined)
-  const action = cardAction(task, dependencies, turn, pullRequests)
+  const profile = useTaskProfile(task)
+  const action = cardAction(task, dependencies, turn, pullRequests, profile)
   // A chat task that has not started its work: planning, or holding the plan it saved.
   const planning = task.status === 'pending' && task.conversationId !== null
-  const agent = task.agent ? agentLabel(task.agent) : 'Agent'
+  const agent = profile?.name ?? (task.agent ? agentLabel(task.agent) : 'Agent')
   return (
     <article
       className="task-card"
@@ -265,7 +268,7 @@ function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, drag
       <TaskAlerts task={task} />
       {activity && <TaskActivity activity={activity} />}
       <span className="task-card-meta">
-        <span className="task-card-agent" title={agent}><AgentIcon agent={task.agent} /></span>
+        <span className="task-card-agent" title={agent}>{profile ? <AgentAvatar id={profile.id} /> : <AgentIcon agent={task.agent} />}</span>
         <span className="task-card-project">{projectNames(task.repos.map((repo) => repo.path))}</span>
         <span className="task-card-time">{timeAgo(task.updatedAt, now)}</span>
       </span>
@@ -305,18 +308,29 @@ function ProjectFilter({ tasks, value }: { tasks: readonly Task[]; value: string
   )
 }
 
-function AgentFilter({ tasks, value }: { tasks: readonly Task[]; value: AgentKind | null }) {
-  const used = AGENT_KINDS.filter((agent) => tasks.some((task) => task.agent === agent))
-  if (used.length < 2 && value === null) return null
+// By the agent a task runs on, or by the saved agent it is given to.
+function AgentFilter({ tasks, agent, profile }: { tasks: readonly Task[]; agent: AgentKind | null; profile: string | null }) {
+  const profiles = useCore((s) => s.agentProfiles)
+  const used = AGENT_KINDS.filter((each) => tasks.some((task) => task.agent === each))
+  const given = [...new Set(tasks.flatMap((task) => task.profileId ? [task.profileId] : []))].flatMap((id) => profiles[id] ? [profiles[id]] : [])
+  if (used.length + given.length < 2 && agent === null && profile === null) return null
   return (
     <ChatPicker
       label={t('TaskBoard.filterByAgent')}
-      value={value ?? ''}
+      value={executorValue({ agent, profileId: profile })}
       placeholder={t('TaskBoard.allAgents')}
-      options={[{ value: '', label: t('TaskBoard.allAgents') }, ...used.map((agent) => ({ value: agent, label: agentLabel(agent), icon: <AgentIcon agent={agent} /> }))]}
+      options={[
+        { value: '', label: t('TaskBoard.allAgents') },
+        ...given.map((each) => ({ value: executorValue({ agent: null, profileId: each.id }), label: each.name, icon: <AgentAvatar id={each.id} /> })),
+        ...used.map((each) => ({ value: each, label: agentLabel(each), icon: <AgentIcon agent={each} /> }))
+      ]}
       size="large"
       placement="below"
-      onChange={(picked) => useBoardFilter.setState({ agent: AGENT_KINDS.find((agent) => agent === picked) ?? null })}
+      onChange={(value) => {
+        const picked = pickedExecutor(value)
+        if (picked.kind === 'profile') useBoardFilter.setState({ agent: null, profile: picked.id })
+        else useBoardFilter.setState({ agent: picked.kind === 'agent' ? AGENT_KINDS.find((each) => each === picked.agent) ?? null : null, profile: null })
+      }}
     />
   )
 }

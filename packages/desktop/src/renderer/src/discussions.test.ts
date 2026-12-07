@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createRpcClient, DiscussionPreset, type DiscussionPost, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, createRpcClient, DiscussionPreset, type DiscussionPost, type RpcConnection } from '@antumi/protocol'
 import { useCore } from './core-store'
 import {
   deleteDiscussionPreset,
   discussionPresetDraftSettings,
   discussionProgress,
+  memberAsJoining,
+  memberProfileUnavailable,
   EVERYONE,
   mentionChoices,
   mentionedMembers,
@@ -81,7 +83,7 @@ describe('group chat helpers', () => {
       description: '用于方案评审',
       members: [
         { agent: 'codex', modelProvider: 'gateway', model: 'gpt-5', effort: 'high', name: 'Reviewer', role: 'Design' },
-        { agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
+        { profileId: '00000000-0000-4000-8000-000000000401', agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
       ],
       chair: 1,
       format: 'review',
@@ -98,7 +100,7 @@ describe('group chat helpers', () => {
       choice: 'review',
       members: [
         { key: 'key-1', agent: 'codex', modelProvider: 'gateway', model: 'gpt-5', effort: 'high', name: 'Reviewer', role: 'Design' },
-        { key: 'key-2', agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
+        { key: 'key-2', profileId: '00000000-0000-4000-8000-000000000401', agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
       ],
       chair: 1,
       rounds: 4,
@@ -164,5 +166,19 @@ describe('group chat helpers', () => {
     rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[2]?.id, result: { ok: true } }))
     expect(await deleting).toEqual({ ok: true })
     expect(useCore.getState().discussionPresets.map((item) => item.id)).toEqual([fromDiscussion.id])
+  })
+
+  it('shows a saved agent\'s member as the agent is now, and holds back one whose agent cannot join', () => {
+    const id = '00000000-0000-4000-8000-000000000401'
+    const reviewer = AgentProfile.parse({ id, name: 'Reviewer', agent: 'codex', model: 'gpt-5', archivedAt: null, createdAt: 0, updatedAt: 0 })
+    const picked = { key: 'k', profileId: id, agent: 'claude' as const, model: 'sonnet', effort: 'high', name: 'Old name', role: 'Risks', permissionMode: 'plan' as const }
+    expect(memberAsJoining(picked, { [id]: reviewer })).toEqual({ key: 'k', profileId: id, agent: 'codex', model: 'gpt-5', name: 'Reviewer', role: 'Risks', permissionMode: 'plan' })
+    expect(memberAsJoining(picked, {})).toBe(picked)
+    const custom = { key: 'c', agent: 'claude' as const, name: null, role: '' }
+    expect(memberAsJoining(custom, { [id]: reviewer })).toBe(custom)
+    expect(memberProfileUnavailable(custom, {})).toBe(false)
+    expect(memberProfileUnavailable(picked, { [id]: reviewer })).toBe(false)
+    expect(memberProfileUnavailable(picked, {})).toBe(true)
+    expect(memberProfileUnavailable(picked, { [id]: AgentProfile.parse({ ...reviewer, archivedAt: 1 }) })).toBe(true)
   })
 })

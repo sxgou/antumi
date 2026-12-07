@@ -103,6 +103,14 @@ describe('source_task_create', () => {
     expect(calls).toEqual(['sources.proposeTask'])
   })
 
+  it('names the saved agent a task is given to, said in its schema', async () => {
+    calls.length = 0
+    const given = { ...task, profileId: 'b6f1c1d2-0000-4000-8000-000000000001' }
+    expect((await tool.run(given)).isError).toBe(false)
+    expect(calls).toEqual([{ method: 'sources.createTask', params: { id: 'hub', task: given } }])
+    expect(tool.spec.inputSchema).toMatchObject({ properties: { profileId: { description: expect.stringContaining('智能体') } } })
+  })
+
   it('refuses a permission, an unknown agent or no project before asking core', async () => {
     calls.length = 0
     for (const invalid of [{ ...task, permissionMode: 'bypass' }, { ...task, agent: 'unknown' }, { ...task, repos: [] }]) {

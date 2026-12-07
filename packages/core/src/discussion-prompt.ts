@@ -10,11 +10,14 @@ const CLOSING_TAG = /<\/discussion-post/gi
 const HOLDS = /^立场[:：]\s*维持/
 const VERDICT = /^结论[:：]\s*(通过|需修改)/
 
-function rules(discussion: Pick<Discussion, 'requirements'>): string[] {
+// member: the one a turn's first message goes to; one that is a saved agent is told its own
+// instructions give way here, as they may well ask it to change things or hand work out.
+function rules(discussion: Pick<Discussion, 'requirements'>, member?: Pick<DiscussionMember, 'profileId'>): string[] {
   const requirements = (discussion.requirements ?? DEFAULT_DISCUSSION_REQUIREMENTS).trim()
   return [
     '## 规则',
     '- 这是只读讨论：可以阅读项目代码、运行不改变任何东西的命令来佐证；不要修改、创建或删除任何文件，不要提交代码、安装依赖，也不要运行任何有副作用的命令。',
+    ...(member?.profileId ? ['- 你的工作指令里要求修改文件、派活或提交的部分，在这场讨论里不适用：在这里只讨论，按工作指令里的身份和经验发言。'] : []),
     '- 不要提交计划或请求执行计划，也不要向用户提问或请求确认：需要用户决定的事和你做的假设都写进发言里，直接用文字回答。',
     ...(requirements ? ['', '## 用户的讨论要求', requirements] : [])
   ]
@@ -76,7 +79,7 @@ export function openingPrompt(discussion: Discussion, member: DiscussionMember, 
     '## 相关项目',
     projects,
     '',
-    ...rules(discussion),
+    ...rules(discussion, member),
     ...(userPosts.length > 0 ? ['', '## 用户的补充', ...userPosts.map((post) => post.text)] : []),
     ...(background.length > 0 ? ['', '## 之前议题的讨论（只作背景）', ...since(discussion, background)] : []),
     '',
@@ -193,7 +196,7 @@ export function draftPrompt(discussion: Discussion, author: DiscussionMember, to
     '## 相关项目',
     projectList(discussion),
     '',
-    ...rules(discussion),
+    ...rules(discussion, author),
     ...(userPosts.length > 0 ? ['', '## 用户的补充', ...userPosts.map((post) => post.text)] : []),
     '',
     '## 第 1 版',
@@ -228,7 +231,7 @@ export function reviewPrompt(discussion: Discussion, reviewer: DiscussionMember,
     '',
     REVIEW_RULES,
     '',
-    ...rules(discussion),
+    ...rules(discussion, reviewer),
     '',
     '最后单独一行写「结论：通过」或「结论：需修改」。还有必须修改的问题时写「需修改」。'
   ].filter((line, index, lines) => line !== '' || lines[index - 1] !== '').join('\n')
@@ -265,7 +268,7 @@ export function splitPrompt(discussion: Discussion, chair: DiscussionMember, top
     '## 相关项目',
     projectList(discussion),
     '',
-    ...rules(discussion),
+    ...rules(discussion, chair),
     ...(userPosts.length > 0 ? ['', '## 用户的补充', ...userPosts.map((post) => post.text)] : []),
     '',
     '## 拆题',
@@ -291,7 +294,7 @@ export function researchPrompt(discussion: Discussion, member: DiscussionMember,
     projectList(discussion),
     ...(unseen.length > 0 ? ['', '## 用户的补充', ...unseen.map((post) => post.text)] : []),
     '',
-    ...rules(discussion),
+    ...rules(discussion, member),
     '',
     '只查你负责的部分。写清查到的事实和证据（引用代码时注明文件和行号），区分事实和推测，最后列出没查清的问题。'
   ].filter((line, index, lines) => line !== '' || lines[index - 1] !== '').join('\n')

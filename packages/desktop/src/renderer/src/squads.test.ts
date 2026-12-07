@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentProfile, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems, attentionCount, noticesBetween } from './attention'
 import { openAttentionItem, openConversationTarget, selectSquad, useCore } from './core-store'
-import { defaultAddedMember, defaultSquadMembers, rememberSquadMode, resolveSquadMembers, saveSquad, squadReadOnlyIssueText } from './squads'
+import { defaultAddedMember, defaultSquadMembers, readOnlySeat, rememberSquadMode, resolveSquadMembers, saveSquad, squadReadOnlyIssueText, squadSeatIssues } from './squads'
 import { getLocale, setLocale } from './i18n'
 import { SquadLaunchDialog, launchSquadTask } from './components/SquadLaunchDialog'
 import { usePreferences } from './preferences'
@@ -172,7 +172,7 @@ describe('development squad user paths', () => {
     selectSquad(squad.id)
     const overview = renderToStaticMarkup(createElement(SquadsView))
     expect(overview).toContain('队长 · 只读')
-    expect(overview).toContain('开发 / 测试')
+    expect(overview).toContain('可修改')
     expect(overview).toContain('implement and test')
     expect(overview).toContain('编辑')
     const panel = renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [run], onConversation: () => {} }))
@@ -291,5 +291,18 @@ describe('development squad user paths', () => {
     rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, error: { code: -32000, message: 'failed' } }))
     expect(await failed).toBe(false)
     expect(useCore.getState()).toMatchObject({ view: 'detail', inspectorOpen: false, startingTasks: [] })
+  })
+})
+
+describe('a team seat that only reads', () => {
+  const roster = { leaderId: '00000000-0000-4000-8000-000000000001', members: [
+    { id: '00000000-0000-4000-8000-000000000001', name: 'Lead', agent: 'gemini' as const, capability: 'readOnly' as const, model: null, effort: null, role: '' }
+  ] }
+  it('takes any agent kind on a core that holds it by its instructions, and one with a read-only mode on one before', () => {
+    expect(squadSeatIssues(roster, true)).toEqual([])
+    expect(squadSeatIssues(roster, false)).toMatchObject([{ agent: 'gemini', leader: true }])
+    expect(readOnlySeat('gemini', true)).toBe(true)
+    expect(readOnlySeat('gemini', false)).toBe(false)
+    expect(readOnlySeat('claude', false)).toBe(true)
   })
 })

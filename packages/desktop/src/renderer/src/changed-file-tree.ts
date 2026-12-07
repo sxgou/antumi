@@ -43,3 +43,11 @@ function nodes(folder: Folder, prefix: string): ChangedFileNode[] {
 function soleFolder(folder: Folder): [string, Folder] | undefined {
   return folder.files.length === 0 && folder.folders.size === 1 ? [...folder.folders][0] : undefined
 }
+
+// The files in the order ChangedFiles displays them: as listed, or depth-first through its folder tree.
+export function orderedChangedFiles(files: readonly ChangedFile[], view: 'list' | 'tree'): ChangedFile[] {
+  if (view === 'list') return [...files]
+  const flatten = (list: readonly ChangedFileNode[]): ChangedFile[] =>
+    list.flatMap((node) => node.kind === 'file' ? [node.file] : flatten(node.children))
+  return flatten(changedFileTree(files))
+}

@@ -16,6 +16,7 @@ import { commitSubject, commitWithWrittenMessage, useCanWriteCommitMessage, useW
 import { GitRefLabel, GitRefName } from './GitRefLabel'
 import { ContextMenu, MenuItem, menuPoint, MenuRadioItem, MenuSubmenu, type MenuPoint } from './ContextMenu'
 import { FileDiffView, FileList, useFocusCount } from './Inspector'
+import { createDiffFileNavigation, groupCommitFiles, orderedCommitFiles } from '../diff-file-navigation'
 import { BranchIcon, CheckIcon, ClockIcon, CloseIcon, CherryPickIcon, CommitIcon, CompareIcon, ContinueIcon, CopyIcon, FetchIcon, LinkIcon, MergeIcon, PencilIcon, PlusIcon, PushIcon, RebaseIcon, RevertIcon, StarIcon, TagIcon, TrashIcon, UpdateIcon } from './icons'
 import { ChatPicker } from './ChatPicker'
 import { GitPushDialog, GitPushRejectedDialog } from './GitPushDialog'
@@ -274,8 +275,8 @@ export function GitRepository({ target, updatedAt = 0, refresh = 0 }: { target: 
         </div>
         <div className="git-details">
           <button className="button git-detail-back" onClick={() => setDetailView(false)}>{t('GitInspector.backToHistory')}</button>
-          {comparison ? <Comparison target={target} gitRef={comparison} what={status.tags?.some((entry) => entry.ref === comparison) ? t('GitPage.tags') : status.branches.some((entry) => entry.ref === comparison) ? t('GitInspector.branches_1030') : t('GitInspector.commit')} direct={direct} setDirect={setDirect} refreshKey={refreshKey} retry={retry} />
-            : selectedCommit ? <CommitDetail target={target} sha={selectedCommit} refreshKey={refreshKey} retry={retry} /> : <p className="git-message muted">{t('GitInspector.selectACommitToViewItsMessageFiles')}</p>}
+          {comparison ? <Comparison key={comparison} target={target} gitRef={comparison} what={status.tags?.some((entry) => entry.ref === comparison) ? t('GitPage.tags') : status.branches.some((entry) => entry.ref === comparison) ? t('GitInspector.branches_1030') : t('GitInspector.commit')} direct={direct} setDirect={setDirect} refreshKey={refreshKey} retry={retry} />
+            : selectedCommit ? <CommitDetail key={selectedCommit} target={target} sha={selectedCommit} refreshKey={refreshKey} retry={retry} /> : <p className="git-message muted">{t('GitInspector.selectACommitToViewItsMessageFiles')}</p>}
         </div>
       </GitLayout>
       {dialog?.kind === 'push' && pushTargetSupported
@@ -396,6 +397,8 @@ function CommitDetail({ target, sha, refreshKey, retry }: { target: GitTarget; s
     return rpc.call('git.detail', { ...target, sha, parent })
   })
   const detail = result?.data
+  const detailFiles = detail ? orderedCommitFiles(detail.files) : []
+  const detailNavigation = file ? createDiffFileNavigation(detailFiles, detailFiles.indexOf(file), setFile) : null
   return <ReadState error={result?.error ?? null} retry={retry}>
     {!detail ? <p className="git-message muted">{t('GitInspector.loadingCommit')}</p> : <>
       <div className="git-detail-meta"><CopyButton text={sha} label={t('GitInspector.copyFullSha')}><span className="mono">{sha.slice(0, 8)}</span></CopyButton><span>{detail.commit.author}</span><time>{new Date(detail.commit.date).toLocaleString(getLocale())}</time></div>
@@ -405,15 +408,14 @@ function CommitDetail({ target, sha, refreshKey, retry }: { target: GitTarget; s
         options={detail.commit.parents.map((parent, index) => ({ value: parent, label: t('GitInspector.parent', { value1: index + 1, value2: parent.slice(0, 8) }) }))}
         onChange={(parent) => { setParent(parent); setFile(null) }} /> })}</div>}
       <CommitFiles files={detail.files} select={setFile} />
-      {file && rpc && <FileDiffView file={file} loadKey={`${key}:${file}`} commentKey={`git:${gitTargetKey(target)}\0${target.project}\0${detail.parent ?? ''}..${sha}\0${file}`} load={() => rpc.call('git.diff', { ...target, sha, base: detail.parent, file })} onBack={() => setFile(null)} />}
+      {file && rpc && <FileDiffView file={file} loadKey={`${key}:${file}`} commentKey={`git:${gitTargetKey(target)}\0${target.project}\0${detail.parent ?? ''}..${sha}\0${file}`} load={() => rpc.call('git.diff', { ...target, sha, base: detail.parent, file })} onBack={() => setFile(null)} navigation={detailNavigation} />}
     </>}
   </ReadState>
 }
 
 function CommitFiles({ files, select }: { files: GitDetail['files']; select: (file: string) => void }) {
-  const folders = new Map<string, GitDetail['files']>()
-  for (const file of files) { const folder = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''; folders.set(folder, [...folders.get(folder) ?? [], file]) }
-  return <div className="git-commit-files">{[...folders].map(([folder, entries]) => folder ? <details key={folder} open><summary title={folder}>{folder} · {entries.length}</summary><FileList files={entries} onOpen={select} /></details> : <FileList key="root" files={entries} onOpen={select} />)}{!files.length && <p className="git-message muted">{t('GitInspector.noFileChanges')}</p>}</div>
+  const folders = groupCommitFiles(files)
+  return <div className="git-commit-files">{folders.map(([folder, entries]) => folder ? <details key={folder} open><summary title={folder}>{folder} · {entries.length}</summary><FileList files={entries} onOpen={select} /></details> : <FileList key="root" files={entries} onOpen={select} />)}{!files.length && <p className="git-message muted">{t('GitInspector.noFileChanges')}</p>}</div>
 }
 
 function Comparison({ target, gitRef, what, direct, setDirect, refreshKey, retry }: { target: GitTarget; gitRef: string; what: string; direct: boolean; setDirect: (value: boolean) => void; refreshKey: string; retry: () => void }) {
@@ -425,6 +427,8 @@ function Comparison({ target, gitRef, what, direct, setDirect, refreshKey, retry
     return rpc.call('git.compare', { ...target, ref: gitRef, direct })
   })
   const comparison = result?.data
+  const comparisonFiles = comparison ? orderedCommitFiles(comparison.files) : []
+  const comparisonNavigation = file ? createDiffFileNavigation(comparisonFiles, comparisonFiles.indexOf(file), setFile) : null
   return <>
     <label className="git-parent">{tr('GitInspector.compareEndpointsDirectly', { value1: <input type="checkbox" checked={direct} onChange={(event) => { setDirect(event.target.checked); setFile(null) }} /> })}</label>
     <ReadState error={result?.error ?? null} retry={retry}>
@@ -433,7 +437,7 @@ function Comparison({ target, gitRef, what, direct, setDirect, refreshKey, retry
         <p className="git-message muted">{direct ? t('GitInspector.bothEndpoints') : t('GitInspector.commonAncestorToSelected', { what: what })}：<span className="mono">{comparison.base.slice(0, 8)} → {comparison.target.slice(0, 8)}</span></p>
         <div className="git-comparison-commits">{comparison.commits.map((commit) => <div key={commit.sha}><span className="git-branch-badge">{commit.side === 'current' ? t('GitInspector.currentBranch') : t('GitInspector.selected', { what: what })}</span> <span className="mono muted">{commit.sha.slice(0, 8)}</span> {commit.subject}</div>)}{comparison.commits.length >= 100 && <p className="muted">{t('GitInspector.onlyTheFirst100CommitsAreShownOpen')}</p>}</div>
         <CommitFiles files={comparison.files} select={setFile} />
-        {file && rpc && <FileDiffView file={file} loadKey={`${key}:${file}`} commentKey={`git:${gitTargetKey(target)}\0${target.project}\0${comparison.base}..${comparison.target}\0${file}`} load={() => rpc.call('git.diff', { ...target, sha: comparison.target, base: comparison.base, file })} onBack={() => setFile(null)} />}
+        {file && rpc && <FileDiffView file={file} loadKey={`${key}:${file}`} commentKey={`git:${gitTargetKey(target)}\0${target.project}\0${comparison.base}..${comparison.target}\0${file}`} load={() => rpc.call('git.diff', { ...target, sha: comparison.target, base: comparison.base, file })} onBack={() => setFile(null)} navigation={comparisonNavigation} />}
       </>}
     </ReadState>
   </>

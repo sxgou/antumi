@@ -12,7 +12,8 @@ import { ChatMarkdown } from './ChatMarkdown'
 import { sendsMessage } from './ChatComposer'
 import { DiscussionDot } from './DiscussionActions'
 import { DiscussionRequests, openMember } from './AgentRequests'
-import { AgentIcon, CloseIcon, EnterIcon, PlayIcon, StopIcon } from './icons'
+import { CloseIcon, EnterIcon, PlayIcon, StopIcon } from './icons'
+import { DiscussionMemberMark } from './DiscussionMemberMark'
 import { ProjectPicker, projectNames } from './ProjectPicker'
 import { Spinner } from './Spinner'
 import { TitleEditor } from './TitleEditor'
@@ -121,7 +122,7 @@ function MemberChip({ member, chair, seat, onMention, leaveBlocker, onLeave }: {
         data-tooltip={t('DiscussionView.clickToViewToolCallsAndApprovalRequests', { value1: member.role ? t('DiscussionView.position', { value1: member.role }) : '' })}
         onClick={() => void openMember(member)}
       >
-        <span className="discussion-member-mark"><AgentIcon agent={member.agent} /></span>
+        <span className="discussion-member-mark"><DiscussionMemberMark member={member} /></span>
         <span className="discussion-member-name">{member.name}</span>
         {seat ? <span className="discussion-member-chair" data-seat={chair ? 'lead' : undefined}>{seat}</span> : chair && <span className="discussion-member-chair">{t('DiscussionView.chair')}</span>}
         <span className="discussion-member-status">
@@ -150,7 +151,7 @@ function MemberChip({ member, chair, seat, onMention, leaveBlocker, onLeave }: {
 function MemberFace({ member, letter }: { member: DiscussionMember | undefined; letter: string | null }) {
   return (
     <span className="discussion-face" aria-hidden="true">
-      {member && <AgentIcon agent={member.agent} />}
+      {member && <DiscussionMemberMark member={member} />}
       {letter && <span className="discussion-face-letter">{letter}</span>}
     </span>
   )

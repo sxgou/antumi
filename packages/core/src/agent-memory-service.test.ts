@@ -95,7 +95,7 @@ describe('a saved agent\'s memory', () => {
       }
     })
 
-    it('gives none to an agent called as it is, an inline member, a chat platform\'s conversation, a group chat\'s member or a helper', async () => {
+    it('gives none to an agent called as it is, an inline member, a chat platform\'s conversation or a helper', async () => {
       // What a direct call runs as has an id too, made up for the call.
       const direct = AgentProfile.parse({ ...reviewer, id: randomUUID(), name: 'Claude Code' })
       const onChannel = asReviewer({ projects: [] })
@@ -104,7 +104,7 @@ describe('a saved agent\'s memory', () => {
       conversations.setSquad(inline, randomUUID(), true)
       const none = [
         open(), open({ profile: direct, parentId: open(), callId: randomUUID() }), inline, onChannel,
-        asReviewer({ discussion: randomUUID() }), asReviewer({ helperOf: open() })
+        asReviewer({ helperOf: open() })
       ]
       for (const id of none) {
         expect(await memories.of(id), id).toBeNull()
@@ -113,6 +113,18 @@ describe('a saved agent\'s memory', () => {
         expect(() => memories.forget(id, 'abcd1234')).toThrow(expect.objectContaining({ reason: 'memory-unavailable' }))
       }
       expect(store.list(reviewer.id)).toEqual([])
+    })
+
+    it('lets a group chat\'s member read its agent\'s memory and keep nothing there', async () => {
+      await memories.remember(asReviewer(), { text: '先跑测试' })
+      const id = asReviewer({ discussion: randomUUID() })
+      expect(await memories.of(id)).toMatchObject({ profileId: reviewer.id, project })
+      expect(memories.inUse((await memories.of(id))!).map((each) => each.text)).toEqual(['先跑测试'])
+      expect(memories.readsOnly(chats.get(id))).toBe(true)
+      await expect(memories.remember(id, { text: '用 pnpm' })).rejects.toMatchObject({ reason: 'memory-read-only' })
+      const kept = store.list(reviewer.id)[0]!
+      expect(() => memories.forget(id, kept.id)).toThrow(expect.objectContaining({ reason: 'memory-read-only' }))
+      expect(texts()).toEqual(['active:先跑测试'])
     })
 
     it('gives none while the user has it off, keeping what was kept, and still gives an archived agent its own', async () => {
@@ -427,6 +439,25 @@ describe('a saved agent\'s memory', () => {
       expect(memories.inUse({ profileId: reviewer.id, project }).map((each) => each.text)).toEqual(['用户在场时记的'])
     })
 
+    it('is not what an agent writes whose user has its writes take effect at once, which may then drop an entry in use too', async () => {
+      const direct = profiles.save({ name: 'Direct', agent: 'claude', capability: 'readOnly', permissions: { memory: 'direct' } })
+      const id = open({ profile: direct })
+      chats.markUnattended(id, 'bypass', 'bypass')
+      memories.readOutside(id)
+      const written = await memories.remember(id, { text: '没人看着、读过网页后记的' })
+      expect(written.memory.status).toBe('active')
+      expect(memories.forget(id, written.memory.id)).toMatchObject({ id: written.memory.id })
+      // The same run of an agent left as it was still waits.
+      const usual = asReviewer()
+      chats.markUnattended(usual, 'bypass', 'bypass')
+      expect(await status(usual)).toBe('pending')
+      // What the user took back since is another matter: an agent that read the memory before a clear waits either way.
+      const stale = open({ profile: direct })
+      memories.freezeNote({ conversationId: stale, providerSessionId: 'session-1', epoch: 0, builtAt: 1, note: '' })
+      memories.clear(direct.id)
+      expect(await status(stale)).toBe('pending')
+    })
+
     it('is what a delegated agent writes while nobody watches its caller', async () => {
       const parent = open()
       const child = asReviewer({ parentId: parent, callId: randomUUID() })
@@ -441,6 +472,23 @@ describe('a saved agent\'s memory', () => {
       expect(chats.get(automatic).autoInvestigationId).toBe(automatic)
       const child = asReviewer({ parentId: investigation, callId: randomUUID() })
       for (const id of [investigation, automatic, child]) expect(await status(id), id).toBe('pending')
+      // A hub run as an agent whose writes the user takes at once.
+      const direct = profiles.save({ name: 'Hub', agent: 'claude', capability: 'readOnly', permissions: { memory: 'direct' } })
+      const hub = open({ profile: direct, investigation: { source: ISSUE, title: 'Sort order', automaticId: randomUUID() } })
+      chats.markUnattended(hub, 'bypass', 'bypass')
+      expect(await status(hub)).toBe('active')
+    })
+
+    it('is what an agent writes in a chat platform conversation its agent was opened in, after the user is back too, unless they take its writes at once', async () => {
+      const onChannel = asReviewer()
+      conversations.setChannel(onChannel, { ...CHANNEL, open: true })
+      expect(await memories.of(onChannel)).toMatchObject({ profileId: reviewer.id })
+      chats.attend(onChannel)
+      expect(await status(onChannel)).toBe('pending')
+      const direct = profiles.save({ name: 'Direct', agent: 'claude', capability: 'readOnly', permissions: { memory: 'direct' } })
+      const directly = open({ profile: direct })
+      conversations.setChannel(directly, { ...CHANNEL, open: true })
+      expect(await status(directly)).toBe('active')
     })
 
     it('is what an agent writes on a task whose text came from outside, as its squad\'s members do', async () => {

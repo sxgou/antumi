@@ -1,4 +1,4 @@
-import { conversationAlert, conversationAsking, isHelper, plainTeamMentions, type Conversation } from '@antumi/protocol'
+import { conversationAlert, conversationAsking, isHelper, isLocked, plainTeamMentions, type Conversation } from '@antumi/protocol'
 import { named, waiting, type ActionableTarget } from './attention'
 import type { CompanionSnapshot } from './pet-companion-state'
 import { agentLabel } from './labels'
@@ -62,7 +62,7 @@ export class PetEventTracker {
       events.push({ id: key, dedupeKey: key, kind, title: t(titles[kind], { title }), body: t(bodies[kind], { agent, detail }), target, conversationId, createdAt: now })
     }
     for (const c of Object.values(next.conversations)) {
-      if (c.archivedAt != null || isHelper(c) || c.discussionId != null || c.channel != null || c.routineId != null) continue
+      if (c.archivedAt != null || isHelper(c) || c.discussionId != null || isLocked(c) || c.routineId != null) continue
       if (isSettledConversation(c, next)) continue
       const before = previous.conversations[c.id]
       const label = named(c, next.tasks, next.squadRuns)

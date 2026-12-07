@@ -1,7 +1,7 @@
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type HTMLAttributes } from 'react'
 import type { EditorView } from '@codemirror/view'
-import { forChannels, canDelegate } from '@antumi/protocol'
+import { forChannels, canDelegate, takesWork } from '@antumi/protocol'
 import type { AgentKind, DelegationTarget, SquadCallTarget, ProjectFileMatch, RpcParams } from '@antumi/protocol'
 import { useCore, useFileMentionsSupported } from '../core-store'
 import { fileTarget, insertMention, matchConversations, matchProjects, mentionQuery, placeMention, type MentionedText, type MentionTarget } from '../chat-mentions'
@@ -115,7 +115,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const conversation = useCore((s) => conversationId ? s.conversations[conversationId] : null)
   const tasks = useCore((state) => state.tasks)
   const draftSupported = Boolean(draft && rpc?.features.includes('draft-mention-targets'))
-  const eligible = conversation ? canDelegate(conversation, Boolean(conversation.taskId && tasks[conversation.taskId]?.squadId)) : draftSupported
+  const eligible = conversation ? canDelegate(conversation, Boolean(conversation.taskId && tasks[conversation.taskId]?.squadId), conversation.profile ? profiles[conversation.profile.id] ?? null : null) : draftSupported
   const delegates = Boolean(rpc?.features.includes('agent-profiles') && eligible)
   const teamsSupported = Boolean(rpc?.features.includes('squad-calls') && eligible)
   const directSupported = delegates && Boolean(rpc?.features.includes('direct-agent-calls'))
@@ -129,7 +129,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const teams = targetResult?.key === targetKey ? targetResult.squads : NO_TEAMS
   const callerProfile = conversation?.profile ?? (draftProfileId ? profiles[draftProfileId] : null)
   const disabledAgents = usePreferences((s) => s.disabledAgents)
-  const callable = Object.values(profiles).filter((profile) => delegates && profile.archivedAt === null && !forChannels(profile) && profile.id !== callerProfile?.id
+  const callable = Object.values(profiles).filter((profile) => delegates && profile.archivedAt === null && !forChannels(profile) && takesWork(profile) && profile.id !== callerProfile?.id
     && !disabledAgents.includes(profile.agent) && (!callerProfile || callerProfile.callableProfiles.includes(profile.id))
     && (!(directSupported || draftSupported) || targets.some((target) => target.profileId === profile.id)))
   // What core says of whom it can delegate to: their quota, and the agents called as they are.

@@ -16,6 +16,10 @@ export const cursor: AgentAdapter = {
   // Its own, then other agents' it reads as third-party skills (on unless turned off in Cursor), and
   // the Agent Skills folder; skills-cursor holds the ones it ships.
   globalSkillDirs: () => ['.cursor', '.claude', '.codex', '.grok', '.agents'].map((folder) => path.join(os.homedir(), folder, 'skills')),
+  nativeRuleFiles: () => [
+    { path: path.join(os.homedir(), '.cursor', 'AGENTS.md'), kind: 'AGENTS.md' },
+    { path: path.join(os.homedir(), '.cursor', 'rules'), kind: 'rules' }
+  ],
   transcripts: cursorTranscripts(),
   maintenance: { native: { roots: { darwin: ['.local/share/cursor-agent'], linux: ['.local/share/cursor-agent'], win32: ['AppData/Local/cursor-agent'] }, args: ['update'] } },
   createDriver: (stageId, options) => new CursorAcp(stageId, options),

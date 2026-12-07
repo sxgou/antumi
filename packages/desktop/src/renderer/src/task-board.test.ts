@@ -50,16 +50,19 @@ describe('task board', () => {
   })
 
   it('narrows by text, project and agent together', () => {
+    const saved = '00000000-0000-4000-8000-000000000001'
     const tasks = [
       task('a', { title: 'Fix login', repos: [repo('/code/web')] }),
       task('b', { title: 'Fix build', repos: [repo('/code/api')], agent: 'codex' }),
-      task('c', { title: 'Docs', repos: [repo('/code/web')], source: { provider: 'jira', instance: 'main', name: 'Jira', key: 'WEB-7', url: 'https://x/WEB-7' } })
+      task('c', { title: 'Docs', repos: [repo('/code/web')], profileId: saved, source: { provider: 'jira', instance: 'main', name: 'Jira', key: 'WEB-7', url: 'https://x/WEB-7' } })
     ]
     const pending = (filter: Partial<BoardFilter>) => ids(boardColumns(tasks, { ...all, ...filter }, 'title', { abandoned: false, allDone: false })[0]?.tasks ?? [])
     expect(pending({ query: 'fix' })).toEqual(['b', 'a'])
     expect(pending({ query: 'web-7' })).toEqual(['c'])
     expect(pending({ project: '/code/web' })).toEqual(['c', 'a'])
     expect(pending({ query: 'fix', agent: 'codex' })).toEqual(['b'])
+    expect(pending({ profile: saved })).toEqual(['c'])
+    expect(pending({ agent: 'claude', profile: saved })).toEqual(['c'])
   })
 
   it('only allows drops to statuses the move rules permit', () => {

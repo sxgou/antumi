@@ -139,7 +139,10 @@ export const SourceTaskProposal = z.object({
     path: z.string().trim().min(1).max(4000),
     reference: z.boolean().optional(),
     startRef: z.string().trim().min(1).max(500).nullable().optional()
-  }).strict()).min(1).max(10)
+  }).strict()).min(1).max(10),
+  // The saved agent the task is given to (feature source-profiles, Task.profileId).
+  profileId: z.string().uuid().nullable().optional()
+    .describe('把任务交给哪个智能体执行：填启动指令里列出的智能体 id，agent 填它所用的外部智能体。填了就用这个智能体自己的模型和服务商，model、effort、modelProvider 不用填。不填按 agent 执行。')
 }).strict()
 export type SourceTaskProposal = z.infer<typeof SourceTaskProposal>
 

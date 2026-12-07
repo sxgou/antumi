@@ -75,6 +75,15 @@ describe('Antumi tool presentation', () => {
     expect(antumiToolTitle(call('antumi.antumi_squad_finish', { summary: 'Delivered changes\nVerification follows' }))).toBe('Delivered changes')
   })
 
+  it('names the agent a delegation went to as it is saved, and by its id where it is not', () => {
+    const id = 'fb17b355-1111-4111-8111-111111111111'
+    const agents = [{ id, name: '审阅员' }]
+    expect(antumiToolTitle(call('antumi.antumi_agent_dispatch', { profileId: id }), agents)).toBe('审阅员')
+    expect(antumiToolTitle(call('antumi.antumi_agent_dispatch', { profileId: id }), [])).toBe(id)
+    expect(antumiToolTitle(call('antumi.antumi_agent_dispatch', { profileId: id }, { profile: { name: '结果里的名字' } }), [])).toBe('结果里的名字')
+    expect(antumiToolTitle(call('antumi.antumi_agent_dispatch', { profileId: id, ref: 'review' }), agents)).toBe('review')
+  })
+
   it('falls back without throwing on malformed or truncated input', () => {
     const input = { ...call('antumi.antumi_agent_profile_update'), input: '{"id":"cut', output: '{"name":"cut' }
     expect(antumiToolTitle(input)).toBe('driver fallback')

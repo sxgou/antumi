@@ -23,6 +23,7 @@ export const omp: AgentDescriptor = {
   } },
   label: 'omp',
   cli: 'omp',
+  instructionDelivery: 'system-append',
   setup: 'provider',
   modes: {
     ask: { label: '默认', description: '读和搜索直接运行；改文件、会改东西的命令和其他工具先问你' },
@@ -35,7 +36,7 @@ export const omp: AgentDescriptor = {
   defaultStartMode: 'ask',
   discussionMode: 'readOnly',
   readOnlyMode: 'readOnly',
-  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: [], accounts: false, managedSteer: true, turnMetrics: { tps: true } },
+  capabilities: { keepsOwnMemory: true, unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: [], accounts: false, managedSteer: true, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面以 `omp acp` 运行它；没装也可以使用其他 Agent。',
     install: 'curl -fsSL https://omp.sh/install | sh（或 brew install can1357/tap/omp）',

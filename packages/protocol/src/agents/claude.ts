@@ -16,6 +16,7 @@ export const claude: AgentDescriptor = {
   } },
   label: 'Claude Code',
   cli: 'claude',
+  instructionDelivery: 'system-append',
   setup: 'account',
   modes: {
     ask: { label: '逐项确认', description: '改文件、运行命令前都先问你' },

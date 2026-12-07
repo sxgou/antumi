@@ -1,5 +1,5 @@
 import { getLocale, localized, t } from './i18n'
-import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, agentDescriptor, type AgentKind, type MemoryOrigin, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestHostKind, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
+import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, agentDescriptor, type AgentKind, type ChannelProfileBlocker, type MemoryOrigin, type PullRequestBlocker, type PullRequestEligibility, type PullRequestFailure, type PullRequestHostKind, type PullRequestProblem, type SourceFailure, type SourceProblem, type TaskStatus } from '@antumi/protocol'
 
 export const STATUS_LABEL: Record<TaskStatus, string> = localized(() => ({
   pending: t('labels.pending'),
@@ -224,6 +224,11 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'too-many-projects': t('labels.upTo10ProjectsPerConversation'),
   'duplicate-project': t('labels.theSameProjectDirectoryCannotBeSelectedTwice'),
   'skills-unavailable': t('labels.thisCoreHasNoSkillsLibrary'),
+  'coding-rules-unsupported': t('labels.codingRulesUnsupported'),
+  'coding-rule-not-found': t('labels.codingRuleNotFound'),
+  'coding-rule-project-required': t('labels.codingRuleProjectRequired'),
+  'coding-rule-native-not-found': t('labels.codingRuleNativeNotFound'),
+  'coding-rule-native-too-large': t('labels.codingRuleNativeTooLarge'),
   'skills-invalid-url': t('labels.onlyHttpsGitRepositoryUrlsAreAccepted'),
   'skills-already-installed': t('labels.thisRepositoryIsAlreadyInstalled'),
   'cc-switch-not-found': t('CcSwitchImport.notFound'),
@@ -242,7 +247,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'mcp-name-taken': t('labels.anMcpServerWithThisNameAlreadyExists'),
   'mcp-duplicate-key': t('labels.theSameKeyWasEnteredTwice'),
   'mcp-relative-cwd': t('labels.workingDirectoryMustBeAnAbsolutePath'),
-  'mcp-insecure-url': t('labels.remoteServersRequireHttpsHttpIsAllowedOnly'),
+  'mcp-bad-url': t('labels.addressMustStartWithHttpOrHttps'),
   'mcp-import-gone': t('labels.thisServerIsNoLongerInTheOriginal'),
   'mcp-import-unsupported': t('labels.thisServerCannotBeImported'),
   'chat-starting': t('labels.agentIsStillStartingWaitBeforeSending'),
@@ -320,6 +325,15 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'chat-item-not-found': t('labels.messageNotFound'),
   'routine-paused': t('labels.routineIsPaused'),
   'previous-running': t('labels.previousRunIsUnfinishedSkippingThisRun'),
+  'previous-awaiting': t('labels.previousRunAwaitsYou'),
+  'profile-not-found': t('labels.profileNotFound'),
+  'profile-delete-active': t('AgentProfiles.deleteActive'),
+  'profile-archived': t('labels.profileArchivedForRoutine'),
+  'profile-read-only': t('labels.profileReadOnly'),
+  'profile-coordinator': t('labels.profileCoordinator'),
+  'profile-managed': t('labels.profileManaged'),
+  'routine-home-unsupported': t('labels.routineHomeUnsupported'),
+  'routine-home-read-only': t('labels.routineHomeReadOnly'),
   'routine-invalid-schedule': t('labels.recurringRuleHasNoTimeSpecified'),
   'routine-no-prompt': t('labels.routineNeedsInstructionsOrAnImage'),
   'agent-lost': t('labels.agentExitedWithoutLeavingAResult'),
@@ -458,5 +472,15 @@ export function channelProblemText(error: string): string {
     case 'wecom-invalid-delivery': return t('AgentChannels.wecom-invalid-delivery')
     case 'wecom-rejected': return t('AgentChannels.wecom-rejected')
     default: return error
+  }
+}
+
+// Why an agent cannot answer on chat platforms on its agent kind (checkChannelProfile). A core that
+// cannot open them has only the one reason, said as it always was.
+export function channelBlockerText(blocker: ChannelProfileBlocker, openSupported: boolean): string {
+  if (!openSupported) return t('ProfileEditor.unsupportedPlatformAgent')
+  switch (blocker) {
+    case 'agent-no-lockdown': return t('ProfileEditor.platformNoLockdown')
+    case 'agent-unattended-unsupported': return t('ProfileEditor.platformUnattendedUnsupported')
   }
 }

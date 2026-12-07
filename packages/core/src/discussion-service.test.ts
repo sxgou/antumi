@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionCreate, type DiscussionPost, type ModelProviderInput } from '@antumi/protocol'
+import { AgentProfile, DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionCreate, type DiscussionPost, type ModelProviderInput } from '@antumi/protocol'
 import { DatabaseSync } from 'node:sqlite'
 import { AttachmentStore } from './attachment-store'
 import { AttachmentSweeper, SWEEP_GRACE_MS } from './attachment-sweep'
@@ -857,5 +858,68 @@ describe('DiscussionService', () => {
       expect(stages(discussions.posts(discussion.id)).at(-1)).toBe('3:final:done')
     })
   })
-})
 
+  describe('a member that is a saved agent', () => {
+    const saved = new Map<string, AgentProfile>()
+    let held: 'acceptEdits' | null
+    const profile = (name: string, fields: Record<string, unknown> = {}) => {
+      const made = AgentProfile.parse({ id: randomUUID(), name, agent: 'claude', instructions: `${name} reviews code.`, archivedAt: null, createdAt: 0, updatedAt: 0, ...fields })
+      saved.set(made.id, made)
+      return made
+    }
+    beforeEach(() => {
+      saved.clear()
+      held = null
+      discussions.setProfiles({ saved: (id) => saved.get(id) ?? null, heldMode: async () => held })
+    })
+
+    it('joins as the agent is now, whatever the member said, and its conversation runs as it', async () => {
+      const reviewer = profile('Reviewer')
+      held = 'acceptEdits'
+      const discussion = await discussions.create(fields({ members: [
+        { profileId: reviewer.id, agent: 'codex', name: 'Someone', model: 'other', effort: 'xhigh', role: 'look for risks' },
+        { agent: 'claude', name: 'Bob' }
+      ], chair: 1 }))
+      const member = by(discussion, 'Reviewer')
+      expect(member).toMatchObject({ profileId: reviewer.id, agent: 'claude', model: null, effort: null, role: 'look for risks', permissionMode: 'acceptEdits' })
+      expect(by(discussion, 'Bob').profileId).toBeNull()
+      expect(conversations.get(member.conversationId).profile).toMatchObject({ id: reviewer.id, name: 'Reviewer' })
+      expect(conversations.get(by(discussion, 'Bob').conversationId).profile ?? null).toBeNull()
+      await until(() => prompts(discussions.get(discussion.id), 'Reviewer').length > 0 && prompts(discussions.get(discussion.id), 'Bob').length > 0)
+      expect(prompts(discussions.get(discussion.id), 'Reviewer')[0]).toContain('你的工作指令里要求修改文件')
+      expect(prompts(discussions.get(discussion.id), 'Bob')[0]).not.toContain('你的工作指令里要求修改文件')
+      await until(() => state(discussion.id) === 'done')
+    })
+
+    it('keeps the mode the member picked over the one the user holds the agent to', async () => {
+      const reviewer = profile('Reviewer')
+      held = 'acceptEdits'
+      const discussion = await discussions.create(fields({ members: [{ profileId: reviewer.id, agent: 'claude', name: 'x', permissionMode: 'plan' }, { agent: 'claude', name: 'Bob' }], chair: 1 }))
+      expect(by(discussion, 'Reviewer').permissionMode).toBe('plan')
+      await until(() => state(discussion.id) === 'done')
+    })
+
+    it('refuses an agent gone, archived, for chat platforms alone, or picked twice', async () => {
+      const archived = profile('Old', { archivedAt: 1 })
+      const channels = profile('Bot', { audience: 'channels' })
+      const reviewer = profile('Reviewer')
+      const two = (first: string, second?: string) => fields({ members: [{ profileId: first, agent: 'claude', name: 'a' }, second ? { profileId: second, agent: 'claude', name: 'b' } : { agent: 'claude', name: 'Bob' }], chair: 0 })
+      await expect(discussions.create(two(randomUUID()))).rejects.toMatchObject({ reason: 'discussion-member-profile-not-found' })
+      await expect(discussions.create(two(archived.id))).rejects.toMatchObject({ reason: 'discussion-member-profile-archived' })
+      await expect(discussions.create(two(channels.id))).rejects.toMatchObject({ reason: 'discussion-member-profile-for-channels' })
+      await expect(discussions.create(two(reviewer.id, reviewer.id))).rejects.toMatchObject({ reason: 'discussion-member-profile-taken' })
+      expect(discussions.list()).toEqual([])
+    })
+
+    it('takes one in midway, once', async () => {
+      const reviewer = profile('Reviewer')
+      const discussion = await discussions.create(fields())
+      const joined = await discussions.addMember(discussion.id, { profileId: reviewer.id, agent: 'claude', name: 'x' })
+      const member = by(joined, 'Reviewer')
+      expect(member.profileId).toBe(reviewer.id)
+      expect(conversations.get(member.conversationId).profile?.id).toBe(reviewer.id)
+      await expect(discussions.addMember(discussion.id, { profileId: reviewer.id, agent: 'claude', name: 'y' })).rejects.toMatchObject({ reason: 'discussion-member-profile-taken' })
+      await until(() => state(discussion.id) === 'done')
+    })
+  })
+})

@@ -1,3 +1,4 @@
+import { isLocked } from './channel'
 import { isHelper, type Conversation } from './conversation'
 
 // When a conversation is worth telling the user about, between two states of it: the desktop's
@@ -13,11 +14,11 @@ export type ConversationAlert = 'crashed' | 'waiting' | 'finished' | 'finishedAs
 
 // How many conversations a phone's app icon counts: those waiting on the user, or holding a
 // question the agent asked in passing, as the phone's own list has them first. Helpers, archived
-// ones and those opened for a chat platform are on no phone's list.
+// ones and those locked down for a chat platform are on no phone's list.
 export function waitingCount(conversations: Iterable<Conversation>): number {
   let count = 0
   for (const conversation of conversations) {
-    if (isHelper(conversation) || conversation.archivedAt != null || conversation.channel) continue
+    if (isHelper(conversation) || conversation.archivedAt != null || isLocked(conversation)) continue
     if (conversationWaiting(conversation) || conversationAsking(conversation)) count += 1
   }
   return count

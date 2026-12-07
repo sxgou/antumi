@@ -1,11 +1,11 @@
 import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { agentSupportsSquadPlanning, ChatPermissionMode, checkSquadStart, squadModes, squadReadOnlyIssues, type SquadPlanRef, type Task } from '@antumi/protocol'
-import { dismissError, openChatWhileStarting, perform, selectSquad, useCore } from '../core-store'
+import { agentSupportsSquadPlanning, ChatPermissionMode, checkSquadStart, squadModes, type SquadPlanRef, type Task } from '@antumi/protocol'
+import { dismissError, openChatWhileStarting, perform, selectSquad, useCore, useReadsByInstruction } from '../core-store'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { reasonText } from '../labels'
-import { resolveSquadRoster, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
+import { resolveSquadRoster, squadSeatIssues, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
 import { usePreferences } from '../preferences'
 import { useAgentBackend } from './ChatOptionsBar'
 import { useEditsInPlace } from './TaskLaunch'
@@ -52,6 +52,7 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
   const inPlace = useEditsInPlace(task)
   const error = useCore((state) => state.error)
   const available = Object.values(squads).filter((squad) => squad.archivedAt === null)
+  const byInstruction = useReadsByInstruction()
   const [squadId, setSquadId] = useState(task.squadId ?? available[0]?.id ?? '')
   // Each team starts in the mode it last started or ran in, until another is picked here.
   const remembered = usePreferences((state) => state.squadModes)
@@ -70,7 +71,7 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
   const planTitle = <b>{t('SquadLaunchDialog.planWithTheLeaderFirst')}</b>
   const planDetail = <span className="muted">{t(leaderCanPlan ? 'SquadLaunchDialog.theLeaderReadsCodeAndDiscussesThePlan' : 'SquadLaunchDialog.leaderPlanUnsupported')}</span>
   const modes = resolvedSquad ? squadModes(resolvedSquad, true) : []
-  const readOnlyIssue = resolvedSquad ? squadReadOnlyIssues(resolvedSquad)[0] ?? null : null
+  const readOnlyIssue = resolvedSquad ? squadSeatIssues(resolvedSquad, byInstruction)[0] ?? null : null
   const mode = modes.includes(requested) ? requested : modes[0] ?? 'ask'
   const dependencies = task.dependsOn.flatMap((id) => tasks[id] ? [tasks[id]] : [])
   // Planning reads only, so it may begin before the dependencies are done.

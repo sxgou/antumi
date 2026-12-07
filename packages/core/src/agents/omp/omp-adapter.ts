@@ -23,6 +23,13 @@ export const omp: AgentAdapter = {
     const dir = ompAgentDir(env)
     return dir ? [path.join(dir, 'skills')] : []
   },
+  nativeRuleFiles: (env) => {
+    const dir = ompAgentDir(env)
+    return dir ? [
+      { path: path.join(dir, 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(dir, 'SYSTEM.md'), kind: 'SYSTEM.md' }
+    ] : []
+  },
   createDriver: (stageId, options) => new AcpDriver(ompDialect, stageId, options),
   command: ompCommand,
   permissionModes: OMP_MODES,

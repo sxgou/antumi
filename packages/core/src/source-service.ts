@@ -3,7 +3,7 @@ import type { InvestigationRun } from './source-investigation-store'
 import { investigationRef } from './source-investigation-service'
 import { createHash } from 'node:crypto'
 import type { SourceUpdateTarget, SourceCommentImage, SourceCommentOptions, SourceUser } from '@antumi/protocol'
-import type { ChatReference } from '@antumi/protocol'
+import type { AgentProfile, ChatReference } from '@antumi/protocol'
 import {
   agentDescriptor,
   DEFAULT_INSTANCE,
@@ -84,7 +84,7 @@ export type SourceConversations = {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass: boolean | undefined,
-    start: { readOnly?: boolean; permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string },
+    start: { readOnly?: boolean; permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; modelProvider?: string; profile?: AgentProfile },
     issue: { source: TaskSource; title: string; automaticId?: string }
   ): Promise<Conversation>
   setPreparing(id: string, step: 'issue' | 'images', error?: { reason: string; message: string } | null): void
@@ -551,10 +551,16 @@ export class SourceService {
     return task
   }
 
+  // The saved agents an automatic investigation's hub may give its task to (sourceExecutors), by the
+  // saved agent the hub runs as.
+  private executors: ((hubProfileId: string) => readonly AgentProfile[]) | undefined
+  setExecutors(executors: (hubProfileId: string) => readonly AgentProfile[]): void { this.executors = executors }
+
   private investigationTask: ((conversation: Conversation, snapshot?: SourceSnapshot) => void) | undefined
   setInvestigationTask(ensure: (conversation: Conversation, snapshot?: SourceSnapshot) => void): void { this.investigationTask = ensure }
 
-  investigate(id: string, instance: string, rawKey: string, options: InvestigateOptions, automaticId?: string): Promise<Conversation> {
+  // profile: the saved agent an automatic investigation's hub runs as.
+  investigate(id: string, instance: string, rawKey: string, options: InvestigateOptions, automaticId?: string, profile?: AgentProfile): Promise<Conversation> {
     return this.track(id, async () => {
       const check = this.guard(id, instance)
       const key = await this.checkedKey(this.provider(id), rawKey)
@@ -568,7 +574,7 @@ export class SourceService {
           try { return this.requireConversations().get(pending.conversationId) } catch { /* Not created yet. */ }
         }
         if (automaticId && this.requireConversations().investigations(id, instance).has(key)) throw new Rejection('source-already-investigated', '事项已有分析会话')
-        return this.investigateInner(id, instance, key, options, automaticId)
+        return this.investigateInner(id, instance, key, options, automaticId, profile)
       })
       this.investigationLocks.set(lockKey, run)
       void run.finally(() => { if (this.investigationLocks.get(lockKey) === run) this.investigationLocks.delete(lockKey) }).catch(() => {})
@@ -579,7 +585,7 @@ export class SourceService {
   // The conversation opens at once, named after the issue as the inbox has it; the issue is
   // fetched in full behind it, as for an import, and handed to its agent to read first. An issue
   // the inbox does not hold has its text fetched first, for the name and address.
-  private async investigateInner(id: string, instance: string, rawKey: string, options: InvestigateOptions, automaticId?: string): Promise<Conversation> {
+  private async investigateInner(id: string, instance: string, rawKey: string, options: InvestigateOptions, automaticId?: string, profile?: AgentProfile): Promise<Conversation> {
     const conversations = this.requireConversations()
     const check = this.guard(id, instance)
     const ready = this.requireReady(id, instance)
@@ -599,7 +605,7 @@ export class SourceService {
     // Unless asked otherwise, it only reads: a finding first, then the user decides on a fix.
     const permissionMode = start.permissionMode ?? agentDescriptor(agent).discussionMode
     if (automaticId) this.checkAutomatic(id, instance, automaticId)
-    const conversation = await conversations.openInvestigation(agent, projectPaths, allowBypass, { ...start, ...(automaticId && this.investigationTask ? { worktree: false } : {}), permissionMode }, { source, title: known.title.trim() || known.key, ...(automaticId ? { automaticId } : {}) })
+    const conversation = await conversations.openInvestigation(agent, projectPaths, allowBypass, { ...start, ...(automaticId && this.investigationTask ? { worktree: false } : {}), permissionMode, ...(profile ? { profile } : {}) }, { source, title: known.title.trim() || known.key, ...(automaticId ? { automaticId } : {}) })
     if (automaticId) this.investigationTask?.(conversation, first?.snapshot)
     this.investigating.set(conversation.id, { note: note?.trim() || null, ...(references ? { references } : {}), images: imageIds, running: true })
     this.emitInbox(id, instance)
@@ -678,7 +684,8 @@ export class SourceService {
         title,
         brief: investigationBrief(source, snapshot, images, later ? text.deferred : 0, Boolean(auto && this.automatic?.owns(conversationId))),
         readable: images.flatMap((image) => (image.path ? [image.path] : []))
-      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false)) : pending?.note || `分析 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
+      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false),
+        auto.config?.profileId ? this.executors?.(auto.config.profileId) ?? [] : []) : pending?.note || `分析 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
       if (auto) this.automatic?.submitted(auto.id)
       this.investigating.delete(conversationId)
       this.emitInbox(source.provider, source.instance)

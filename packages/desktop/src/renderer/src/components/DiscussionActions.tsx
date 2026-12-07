@@ -5,7 +5,8 @@ import { archiveDiscussion, deleteDiscussion, discussionProgress, setDiscussionP
 import { agentLabel } from '../labels'
 import { askConfirm } from '../confirm-dialog'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
-import { AgentIcon, ArchiveIcon, BookmarkIcon, GroupChatIcon, PencilIcon, PinIcon, TrashIcon } from './icons'
+import { ArchiveIcon, BookmarkIcon, GroupChatIcon, PencilIcon, PinIcon, TrashIcon } from './icons'
+import { DiscussionMemberMark } from './DiscussionMemberMark'
 
 export async function removeDiscussion(discussion: Discussion): Promise<void> {
   if (!await askConfirm({ message: t('SidebarDiscussions.deleteGroupChatMemberConversationsAndPostsAre', { value1: discussion.title }), confirm: t('ChatCommandSettings.delete'), danger: true })) return
@@ -36,7 +37,7 @@ export function DiscussionMarks({ discussion }: { discussion: Discussion }) {
     <span className="discussion-marks">
       {discussion.members.map((member) => (
         <span key={member.id} className="conversation-agent" role="img" aria-label={`${member.name}（${agentLabel(member.agent)}）`} title={member.name}>
-          <AgentIcon agent={member.agent} />
+          <DiscussionMemberMark member={member} />
         </span>
       ))}
     </span>

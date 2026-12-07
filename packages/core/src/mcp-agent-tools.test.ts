@@ -1,10 +1,32 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createRpcClient, type RpcConnection } from '@antumi/protocol'
-import { agentToolsOverCore } from './mcp-agent-tools'
+import { agentToolsOverCore, askCallerToolOverCore } from './mcp-agent-tools'
 import { createMcpHandler } from './mcp-server'
 
 describe('agent delegation MCP', () => {
+  it('lets a caller answer and a member ask only on a core that takes questions, as who each is', async () => {
+    const Frame = z.object({ id: z.number(), method: z.string(), params: z.unknown() })
+    const sent: { method: string; params: unknown }[] = []
+    const client = createRpcClient((text) => {
+      const frame = Frame.parse(JSON.parse(text))
+      sent.push(frame)
+      queueMicrotask(() => client.receive(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 1, message: 'stop here' } })))
+    })
+    const id = '00000001-0000-4000-8000-000000000000'
+    const callId = '00000003-0000-4000-8000-000000000000'
+    const connected = (features: string[]): RpcConnection => ({ ...client, features, close: () => {}, closed: new Promise(() => {}) })
+    const names = (features: string[]) => agentToolsOverCore(async (action) => action(connected(features)), id, features).map((tool) => tool.spec.name)
+    expect(names(['agent-profiles'])).not.toContain('antumi_agent_reply')
+    const agents = agentToolsOverCore(async (action) => action(connected(['agent-profiles', 'agent-call-questions'])), id, ['agent-call-questions'])
+    await agents.find((tool) => tool.spec.name === 'antumi_agent_reply')!.run({ callId, answer: 'main' })
+    expect(sent.at(-1)).toMatchObject({ method: 'agentCalls.reply', params: { id, callId, answer: 'main', by: 'caller' } })
+    const [ask] = askCallerToolOverCore(async (action) => action(connected(['agent-call-questions'])), id)
+    expect((await ask!.run({ question: '' })).isError).toBe(true)
+    const refused = await ask!.run({ question: 'Which branch?', options: ['main'] })
+    expect(sent.at(-1)).toMatchObject({ method: 'conversations.askCaller', params: { id, text: 'Which branch?', options: ['main'] } })
+    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('stop here') }] })
+  })
   it('exposes scoped delegation in a read-only caller and rejects invalid arguments', async () => {
     const client = createRpcClient(() => {})
     const rpc: RpcConnection = { ...client, features: ['agent-profiles'], close: () => {}, closed: new Promise(() => {}) }
@@ -95,6 +117,27 @@ describe('agent delegation MCP', () => {
     const older = dispatch(agentToolsOverCore(async (action) => action(rpc), id, ['agent-profiles', 'direct-agent-calls', 'delegation-worktree']))
     expect(JSON.stringify(older.spec.inputSchema)).not.toContain('"scope"')
     expect((await older.run({ agent: 'codex', capability: 'develop', instruction: 'Run the simulation', ref: 's-2', scope: ['sim'] })).content[0]!.text).toContain('不支持 scope')
+    expect(sent.filter((frame) => frame.method === 'agentCalls.dispatch')).toHaveLength(1)
+  })
+  it('lets a caller name a member\'s mode only on a core that takes it', async () => {
+    const sent: { method: string; params: unknown }[] = []
+    const client = createRpcClient((text) => {
+      const frame = z.object({ id: z.number(), method: z.string(), params: z.unknown() }).parse(JSON.parse(text))
+      sent.push(frame)
+      queueMicrotask(() => client.receive(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} })))
+    })
+    const features = ['agent-profiles', 'direct-agent-calls', 'delegation-worktree', 'delegation-scope', 'caller-permission-mode']
+    const rpc: RpcConnection = { ...client, features, close: () => {}, closed: new Promise(() => {}) }
+    const id = '00000001-0000-4000-8000-000000000000'
+    const dispatch = (tools: ReturnType<typeof agentToolsOverCore>) => tools.find((tool) => tool.spec.name === 'antumi_agent_dispatch')!
+    const able = dispatch(agentToolsOverCore(async (action) => action(rpc), id, features))
+    expect(JSON.stringify(able.spec.inputSchema)).toContain('"permissionMode"')
+    expect(able.spec.description).toContain('不能比你当前的模式宽')
+    await able.run({ agent: 'codex', instruction: 'Look', ref: 'm-1', permissionMode: 'ask' })
+    expect(sent.at(-1)).toMatchObject({ method: 'agentCalls.dispatch', params: { permissionMode: 'ask' } })
+    const older = dispatch(agentToolsOverCore(async (action) => action(rpc), id, features.slice(0, -1)))
+    expect(JSON.stringify(older.spec.inputSchema)).not.toContain('"permissionMode"')
+    expect((await older.run({ agent: 'codex', instruction: 'Look', ref: 'm-2', permissionMode: 'ask' })).content[0]!.text).toContain('不支持指定成员的权限模式')
     expect(sent.filter((frame) => frame.method === 'agentCalls.dispatch')).toHaveLength(1)
   })
   it('passes a word on to a member at work, and interrupts it only when asked to', async () => {

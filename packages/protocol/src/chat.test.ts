@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { previewLayout, previewRequest } from './chat'
+import { ChatSettings, previewLayout, previewRequest } from './chat'
 
 describe('previewRequest', () => {
   it('reads one file, a set, or falls back to the title the call carried', () => {
@@ -23,5 +23,14 @@ describe('previewLayout', () => {
     expect(previewLayout(['/a.html', '/b.png'], 'grid')).toBe('tabs')
     expect(previewLayout(['/a.svg', '/b.svg'], 'compare')).toBe('compare')
     expect(previewLayout(['/1.png', '/2.png', '/3.png', '/4.png', '/5.png'], 'compare')).toBe('grid')
+  })
+})
+
+describe('per-agent limits in the settings', () => {
+  it('drops agents this build does not know rather than fail the settings, and still checks the known ones', () => {
+    expect(ChatSettings.parse({ promptSuggestions: true, agentConcurrency: { claude: 2, 'agent-from-later': 4 } }).agentConcurrency).toEqual({ claude: 2 })
+    expect(ChatSettings.parse({ promptSuggestions: true, agentConcurrency: { 'agent-from-later': 99 } }).agentConcurrency).toEqual({})
+    expect(ChatSettings.safeParse({ promptSuggestions: true, agentConcurrency: { claude: 0 } }).success).toBe(false)
+    expect(ChatSettings.parse({ promptSuggestions: true }).agentConcurrency).toBeUndefined()
   })
 })

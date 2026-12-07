@@ -1,10 +1,12 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ChatItem } from '@antumi/protocol'
 import type { ChatDriver, ChatStageOptions } from '../../chat-driver'
 import { AcpDriver } from '../acp/acp-driver'
-import { qoder, qodercn } from './qoder-adapter'
+import { qoder, qodercn, qoderMemoryArgs } from './qoder-adapter'
 import { qoderDialect, qodercnDialect } from './qoder-dialect'
 
 const Frame = z.looseObject({ id: z.union([z.string(), z.number()]).optional(), method: z.string().optional(), params: z.unknown().optional(), result: z.unknown().optional() })
@@ -208,5 +210,13 @@ describe('Qoder Global & Qoder CN ACP', () => {
       args: ['--acp', '--plugin-dir', '/bundle'],
       env: { QODERCN_CONFIG_DIR: '/acct/cn' }
     })
+  })
+
+  it('starts without its own memory when it runs as an agent, through a settings file of the stage', async () => {
+    const stage = { sessionsRoot: mkdtempSync(path.join(os.tmpdir(), 'qoder-memory-')), conversationId: 'c1', stageId: 's1', planOnly: false }
+    expect(await qoderMemoryArgs(stage, {})).toEqual([])
+    const args = await qoderMemoryArgs(stage, { nativeMemory: 'off' })
+    expect(args[0]).toBe('--settings')
+    expect(JSON.parse(readFileSync(args[1]!, 'utf8'))).toEqual({ autoMemoryEnabled: false, autoMemoryUserScopeEnabled: false })
   })
 })

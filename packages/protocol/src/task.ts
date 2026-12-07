@@ -4,6 +4,8 @@ import { TaskImage } from './attachments'
 import { TaskLaunchOptions, type ChatTurnActivity } from './chat'
 import { SourceSnapshot, TaskSource } from './source'
 import { TaskChannelSource } from './channel'
+import type { AgentProfile } from './agent-profile'
+import { checkTaskProfile, type TaskProfileBlocker, type TaskTaker } from './task-profile'
 
 // A live delivery event, with a new identity each time the task is handed in.
 export const TaskReviewNotice = z.object({ id: z.string().uuid(), taskId: z.string().uuid() })
@@ -115,6 +117,11 @@ export const Task = z.object({
   autoRun: z.boolean().optional(),
   agent: AgentKind.nullable(),
   squadId: z.string().uuid().nullable().optional(),
+  // The saved agent it is given to (feature task-profiles), never with a squad: its chat runs as
+  // that agent, with its instructions, memory and the mode the user holds it to. Core keeps `agent`
+  // the one the saved agent runs on, so a client that does not know the field starts it all the
+  // same. Older cores leave it out.
+  profileId: z.string().uuid().nullable().optional(),
   // The abandoned task this one redoes, from before redoing kept the task.
   derivedFrom: z.string().nullable().default(null),
   // Why the task was cancelled (or, from before, given up for a redo).
@@ -223,9 +230,11 @@ export function checkStartMode(dependencies: readonly Pick<Task, 'status'>[], mo
 }
 
 // planning: the task's read-only chat is open and it still cannot run; it goes on by message.
-export type StartBlocker = 'not-pending' | 'missing-repo' | 'missing-agent' | 'planning' | 'dependencies-unfinished'
+export type StartBlocker = 'not-pending' | 'missing-repo' | 'missing-agent' | 'planning' | 'dependencies-unfinished' | TaskProfileBlocker
 
-export function checkStart(task: Task, dependencies: readonly Pick<Task, 'status'>[]): StartBlocker | null {
+// profile: the saved agent the task is given to, as it is now (null once it is gone). A caller
+// that does not have it leaves it out, and core asks again as it starts the task.
+export function checkStart(task: Task, dependencies: readonly Pick<Task, 'status'>[], profile?: TaskTaker | null): StartBlocker | null {
   if (task.status !== 'pending') {
     return 'not-pending'
   }
@@ -236,7 +245,9 @@ export function checkStart(task: Task, dependencies: readonly Pick<Task, 'status
     return 'missing-agent'
   }
   if (task.squadId && startKind(dependencies) === 'plan') return 'dependencies-unfinished'
-  return task.conversationId && startKind(dependencies) === 'plan' ? 'planning' : null
+  // Its planning can still be read, whatever became of the agent it was given to.
+  if (task.conversationId && startKind(dependencies) === 'plan') return 'planning'
+  return task.profileId && profile !== undefined ? checkTaskProfile(profile) : null
 }
 
 export type SubmitBlocker = 'not-running' | 'not-chat' | 'agent-working'

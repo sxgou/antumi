@@ -16,6 +16,17 @@
 - 认领后 7 天内提 PR（草稿 PR 也行），在 PR 描述里写 `Fixes #<编号>` 关联。到期还没有关联的 PR 会自动释放；还在做的话再评论一次 `/take`，重新计 7 天。
 - 不做了评论 `/release`。
 
+## 设计原则
+
+动手前请对照这几条，审查 PR 时也按它们来。
+
+1. **不破坏用户原有的东西。** 不能直接或间接让用户原来的软件不可用。不写入其他软件的数据目录、数据库和配置，需要时只读。非写不可的，必须用户主动开启，关掉后能清理干净，卸载 Antumi 也不留东西。
+2. **少数人用的功能做成插件。** 插件做不到时，core 只开一个窄的、只读的扩展点（比如「会话一轮结束」事件和会话文件的位置），其余放进插件。还没有扩展点的，先做成默认关闭的设置项。
+3. **不阻塞 Antumi 的进程。** core 主线程上不做重的同步操作：`node:sqlite` 的调用全是同步的，算大文件哈希、遍历整个库都算重操作，放到子进程或延后做。启动的耗时不能随历史数据增长。
+4. **尽量少消耗资源。** 开销只跟这次变化的量成正比，不跟历史总量成正比。不轮询。默认关闭的功能，关着时开销为零。
+5. **改动规模和问题的价值相称。** 一个 PR 只做一件事，顺手的改动拆出去。需要几千行去防各种边界情况，说明方案选错了，应该退回去换个简单的做法，而不是继续堆防护。
+6. **不改写外部的私有格式。** 外部软件的内部格式（逆向出来的 protobuf、别人的 SQLite 表结构）最多只读，不写也不合成。依赖第三方实现细节的代码，失败时安静地退回原样，不影响主流程。宁可少统计，也不写推算出来的数据。
+
 ## 常见的贡献
 
 - **接入新的 Agent**：按 [接入新的 Agent](docs/ADDING-AN-AGENT.md) 一步步来。
@@ -77,6 +88,17 @@ Any unclaimed issue can be claimed: comment `/take` on it and the bot assigns it
 - You can hold up to 2 at a time.
 - Open a PR (a draft is fine) within 7 days and link it with `Fixes #<number>` in its description. A claim with no linked PR by then is released; if you're still on it, comment `/take` again to restart the 7 days.
 - Comment `/release` to give it back.
+
+## Design principles
+
+Check your plan against these before you start; PRs are reviewed against them too.
+
+1. **Never break what the user already has.** Nothing may, directly or indirectly, leave the user's other software unusable. Don't write to another program's data directory, database or config; read it if you must. Where writing is unavoidable, the user turns it on, turning it off cleans up fully, and uninstalling Antumi leaves nothing behind.
+2. **Features few people use belong in plugins.** Where a plugin can't do it yet, core opens one narrow, read-only extension point (say, a "turn ended" event with the session file's location) and the rest lives in the plugin. Until that point exists, ship it as a setting that is off by default.
+3. **Never block Antumi's processes.** No heavy synchronous work on core's main thread: every `node:sqlite` call is synchronous, and hashing large files or walking a whole database counts as heavy, so move it to a child process or defer it. Startup time must not grow with history.
+4. **Use as few resources as possible.** Cost scales with what changed, not with everything there is. No polling. A feature that is off costs nothing.
+5. **Keep the change in proportion to the problem.** One PR does one thing; split off anything done in passing. If guarding the edge cases takes thousands of lines, the approach is wrong: step back to a simpler one instead of adding more guards.
+6. **Never rewrite another program's private formats.** Another program's internal formats (reverse-engineered protobuf, someone else's SQLite schema) are read-only at most, never written or synthesized. Code relying on a third party's internals fails quietly back to how things were, without touching the main flow. Better to count less than to write estimated data.
 
 ## Common contributions
 

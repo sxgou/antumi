@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  AutoInvestigationConfig, AutoInvestigationRun, ChatPermissionMode, SOURCE_RUN_AWAITING_REPLY, SOURCE_RUN_STOPPED, agentDescriptor, isStartRef, sourceRunStop, type AgentKind, type ChatItem,
+  AutoInvestigationConfig, AutoInvestigationRun, ChatPermissionMode, SOURCE_RUN_AWAITING_REPLY, SOURCE_RUN_STOPPED, agentDescriptor, answersUnattended, checkHubProfile, isStartRef, savedHubProfile, sourceHubConfig, sourceHubRun, sourceRunStop, type AgentKind, type AgentProfile, type ChatItem,
   type SourceReport, type SourceTaskDraft, type SourceTaskProposal, type SourceFixInfo, type Task, type UnattendedMode, type AutoInvestigationInfo, type AutoInvestigationSummary, type Conversation, type RpcResult, type SourceIssue, type SourceOutcome
 } from '@antumi/protocol'
 import type { TaskCreationLink } from './task-store'
@@ -11,6 +11,7 @@ import { CONTINUE_INSTRUCTION, continueRefFor, reconcile, runFacts, type SourceR
 import { SOURCE_RUN_EVENT, type SourceRunEvents } from './source-run-events'
 import { EXPIRED_MESSAGE, REPLY_GOING_ON, blockedMessage, retryingMessage, unaskedMessage, undeliveredMessage, waitingMessage, type QuestionDesk } from './source-question-loop'
 import type { SourceQuestion } from './source-question-store'
+import { HUB_UNFIT } from './source-hub'
 
 export type InvestigationSnapshot = {
   provider: string; instance: string; binding: string; scope: string
@@ -19,6 +20,8 @@ export type InvestigationSnapshot = {
 type Deps = {
   snapshot(provider: string, instance: string): InvestigationSnapshot | null
   validate(config: AutoInvestigationConfig): Promise<void>
+  // The saved agent a hub may run as, as it is now (feature source-profiles).
+  hubProfile?(id: string): AgentProfile | null
   available(config: AutoInvestigationConfig): string | null
   capacity(config: AutoInvestigationConfig): boolean
   getConversation(id: string): Conversation | null
@@ -32,6 +35,8 @@ type Deps = {
   reportOutcome?(id: string): SourceOutcome | undefined
   finishTask?(id: string, status: 'done' | 'abandoned'): void
   createTask?(proposal: SourceTaskProposal, run: InvestigationRun): Promise<Task>
+  // The proposal as the saved agent it names would carry it out, or why that one cannot (source-hub.ts).
+  executor?(proposal: SourceTaskProposal, run: InvestigationRun): SourceTaskProposal
   // The user going on with a conversation themselves: stops a task core advances there.
   takeoverFix?(id: string): void
   // Whether the task core advances in this conversation is stopped for its issue's change.
@@ -59,7 +64,8 @@ const QUEUED = new Set(['queued', 'retry-wait'])
 const ACTIVE = new Set(['preparing', 'running'])
 const CONNECTION_BLOCKED = new Set(['source-auth-failed', 'source-not-configured', 'source-bad-query', 'source-invalid-settings'])
 const READ_ONLY_UNSUPPORTED = 'agent-read-only-unsupported'
-const FATAL = new Set(['invalid-configuration', 'source-not-found', 'source-forbidden', 'source-invalid-key', 'source-auth-failed', 'source-bad-query', 'source-not-configured', 'missing-repo', 'agent-unavailable', READ_ONLY_UNSUPPORTED, 'chat-option-invalid', 'model-provider-unavailable'])
+const FATAL = new Set(['invalid-configuration', 'source-not-found', 'source-forbidden', 'source-invalid-key', 'source-auth-failed', 'source-bad-query', 'source-not-configured', 'missing-repo', 'agent-unavailable', READ_ONLY_UNSUPPORTED, 'chat-option-invalid', 'model-provider-unavailable',
+  ...Object.keys(HUB_UNFIT)])
 // Only an instruction from the user's own chat turn can authorize a repair.
 export function repairReply(text: string): 'as-proposed' | 'with-scope' | null {
   const value = text.trim()
@@ -80,6 +86,15 @@ export const investigationRef = (id: string) => `auto-investigate:${id}`
 // The mode an automatic investigation runs in: the one picked, else where the agent only reads.
 export const investigationPermission = (agent: AgentKind, mode: ChatPermissionMode | undefined): ChatPermissionMode =>
   mode ?? agentDescriptor(agent).discussionMode
+// How core answers for the user while an investigation runs in this mode. A mode picked is taken
+// literally: allowing everything is answered for, any other waits for the user. None picked leaves
+// the agent where it only reads, and an analysis that only reads never waits on anyone: what reads
+// goes through (Antumi's own tools among it), the rest, a plan too, is refused.
+export function investigationAnswering(agent: AgentKind, picked: ChatPermissionMode | undefined, permission: ChatPermissionMode): { mode?: UnattendedMode; permission: ChatPermissionMode; reads?: 'only' } {
+  if (permission === 'bypass') return { mode: 'bypass', permission }
+  const { discussionMode, readOnlyMode } = agentDescriptor(agent)
+  return !picked && (permission === discussionMode || permission === readOnlyMode) ? { mode: 'acceptEdits', permission, reads: 'only' } : { permission }
+}
 
 // A durable discovery ledger and one foreground investigation slot, separate from unattended runs.
 export class SourceInvestigationService {
@@ -102,6 +117,10 @@ export class SourceInvestigationService {
   private readonly replying = new Set<string>()
   private readonly repairReplies = new Map<string, { ref: string; delivered: boolean; completed: boolean; draftId?: string }>()
   private startConfirmedRepair: ((id: string, draftId: string) => Promise<Task>) | undefined
+
+  configurationsUsingProfile(profileId: string): { provider: string; instance: string }[] {
+    return this.store.settings().filter((entry) => entry.config.profileId === profileId).map(({ provider, instance }) => ({ provider, instance }))
+  }
 
   setRepairStarter(start: (id: string, draftId: string) => Promise<Task>): void { this.startConfirmedRepair = start }
 
@@ -210,9 +229,14 @@ export class SourceInvestigationService {
     const previous = this.store.setting(provider, instance)
     // Older clients cannot edit repair policy; saving their investigation fields must keep it.
     if (config.autoFix === undefined && previous?.config.autoFix) config = { ...config, autoFix: previous.config.autoFix }
+    config = this.hubConfig(previous?.config, config)
     if (config.enabled) {
       if (!config.agent) throw new Rejection('invalid-params', '请选择中枢 Agent')
       await this.deps.validate(config)
+      if (config.profileId) {
+        const blocker = checkHubProfile(this.deps.hubProfile?.(config.profileId) ?? null)
+        if (blocker) throw new Rejection(blocker, HUB_UNFIT[blocker])
+      }
     }
     const cancelled = this.store.transaction(() => {
       this.store.saveSetting({ provider, instance, config, binding: previous?.binding ?? null, scope: previous?.scope ?? null,
@@ -226,6 +250,17 @@ export class SourceInvestigationService {
     if (config.enabled && snapshot?.healthy) this.accept(snapshot)
     this.announce(provider, instance)
     void this.tick()
+  }
+  // The settings as the hub runs as the saved agent they name, which is checked only where the
+  // hub is to run; none named, a bare agent's.
+  private hubConfig(previous: AutoInvestigationConfig | undefined, config: AutoInvestigationConfig): AutoInvestigationConfig {
+    const { profileId: _named, ...bare } = config
+    const profileId = savedHubProfile(previous, config)
+    if (!profileId) return bare
+    const profile = this.deps.hubProfile?.(profileId) ?? null
+    const blocker = checkHubProfile(profile)
+    if (config.enabled && blocker) throw new Rejection(blocker, HUB_UNFIT[blocker])
+    return profile ? sourceHubConfig(config, profile) : { ...bare, profileId }
   }
   reset(provider: string, instance: string): void {
     const setting = this.store.setting(provider, instance)
@@ -308,7 +343,7 @@ export class SourceInvestigationService {
     return !!run && ACTIVE.has(run.status)
   }
   // Keep the approval policy of already-started read-only investigations.
-  unattended(id: string): { mode?: UnattendedMode; permission: ChatPermissionMode; reads?: 'only' } | null {
+  unattended(id: string): { mode?: UnattendedMode; permission: ChatPermissionMode; reads?: 'only'; waits?: true } | null {
     const run = this.store.run(id)
     const config = run?.config
     // Waiting on a reply on the issue is still unattended: the reply starts its turn before the run runs again.
@@ -316,8 +351,16 @@ export class SourceInvestigationService {
     const conversation = this.deps.getConversation(id)
     const selected = ChatPermissionMode.safeParse(conversation?.chatOptions?.permissionMode).data
     if (conversation?.workspaceReadOnly) return { mode: 'acceptEdits', permission: selected ?? agentDescriptor(config.agent).readOnlyMode, reads: 'only' }
+    // A hub run as a saved agent held to a mode goes as the user holds it: allowed everything, or
+    // waiting for them where its mode asks (answersUnattended).
+    const profile = conversation?.profile
+    const how = sourceHubRun(profile, config.permissionMode)
+    if (profile && how.kind === 'held') {
+      const permission = selected ?? how.mode
+      return answersUnattended(profile) ? { mode: 'bypass', permission } : { permission, waits: true }
+    }
     const permission = selected ?? investigationPermission(config.agent, config.permissionMode)
-    return permission === 'bypass' ? { mode: 'bypass', permission } : { permission }
+    return investigationAnswering(config.agent, config.permissionMode, permission)
   }
   managed(id: string): boolean {
     const run = this.store.run(id)
@@ -411,7 +454,7 @@ export class SourceInvestigationService {
     if (!ACTIVE.has(run.status)) throw new Rejection('invalid-configuration', '这个会话已不是进行中的自动分析，不能新建任务')
     if (!this.store.setting(run.provider, run.instance)?.config.autoFix?.enabled) throw new Rejection('invalid-configuration', '这个来源的事项自动化不允许新建任务')
     if (!this.deps.createTask) throw new Rejection('invalid-configuration', '新建任务尚未就绪')
-    return this.deps.createTask(proposal, run)
+    return this.deps.createTask(this.deps.executor?.(proposal, run) ?? proposal, run)
   }
   async proposeTask(id: string, proposal: SourceTaskProposal): Promise<RpcResult<'sources.proposeTask'>> {
     const run = this.taskProposalRun(id)
@@ -429,7 +472,7 @@ export class SourceInvestigationService {
     }
     const repos = proposal.repos.map((repo) => ({ ...repo, path: normalizeRepoPath(repo.path) }))
     if (new Set(repos.map(({ path }) => path)).size !== repos.length) throw new Rejection('invalid-params', '任务项目重复')
-    const taskDraft = { id: randomUUID(), task: { ...proposal, repos } }
+    const taskDraft = { id: randomUUID(), task: { ...(this.deps.executor?.(proposal, run) ?? proposal), repos } }
     const reply = this.repairReplies.get(id)
     const startsAfterReply = reply && !reply.completed
     if (startsAfterReply) reply.draftId = taskDraft.id

@@ -8,6 +8,7 @@ const primary = (key: string, shift = false) => (platform: ShortcutPlatform): Sh
   { key, shift, ctrl: platform !== 'darwin', meta: platform === 'darwin', alt: false }
 ]
 const plain = (key: string, shift = false) => (): ShortcutBinding[] => [{ key, shift, ctrl: false, meta: false, alt: false }]
+const alt = (key: string) => (): ShortcutBinding[] => [{ key, shift: false, ctrl: false, meta: false, alt: true }]
 // ⌘G is Git's: the find box steps with Enter and ⇧Enter, F3 and ⇧F3 from anywhere it owns.
 const findKeys = (previous: boolean) => plain('F3', previous)
 
@@ -33,6 +34,8 @@ export const SHORTCUTS = {
   'find-next': { label: 'KeyboardShortcuts.findNext', group: 'chat', scope: 'content', defaults: findKeys(false) },
   'find-previous': { label: 'KeyboardShortcuts.findPrevious', group: 'chat', scope: 'content', defaults: findKeys(true) },
   'save-file': { label: 'KeyboardShortcuts.saveFile', group: 'files', scope: 'file', defaults: primary('s') },
+  'previous-diff-file': { label: 'Inspector.previousFile', group: 'files', scope: 'diff', defaults: alt('ArrowUp') },
+  'next-diff-file': { label: 'Inspector.nextFile', group: 'files', scope: 'diff', defaults: alt('ArrowDown') },
   'toggle-files': { label: 'KeyboardShortcuts.files', group: 'panels', scope: 'app', defaults: (platform: ShortcutPlatform) => [defaultPanelShortcut('toggle-files', platform)], browser: true },
   // On macOS ⌘J too, as editors toggle their bottom panel; elsewhere Ctrl+J is the shell's.
   'toggle-terminal': { label: 'KeyboardShortcuts.terminal', group: 'panels', scope: 'app', defaults: (platform: ShortcutPlatform) => [...(platform === 'darwin' ? primary('j')(platform) : []), defaultPanelShortcut('toggle-terminal', platform)], browser: true },
@@ -51,7 +54,7 @@ export const SHORTCUT_GROUP_LABELS = {
 } as const
 export const SHORTCUT_SCOPE_LABELS = {
   app: 'KeyboardShortcuts.scopeApp', board: 'KeyboardShortcuts.scopeBoard', 'quick-add': 'KeyboardShortcuts.scopeQuickAdd',
-  composer: 'KeyboardShortcuts.scopeComposer', content: 'KeyboardShortcuts.scopeContent', file: 'KeyboardShortcuts.scopeFile', form: 'KeyboardShortcuts.scopeForm'
+  composer: 'KeyboardShortcuts.scopeComposer', content: 'KeyboardShortcuts.scopeContent', file: 'KeyboardShortcuts.scopeFile', diff: 'KeyboardShortcuts.scopeDiff', form: 'KeyboardShortcuts.scopeForm'
 } as const
 
 // Keep the saved panel action IDs and preference field so existing customizations survive.

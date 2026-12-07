@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { isScheduleOpen, type Routine, type ScheduledRun } from '@antumi/protocol'
 import { selectConversation, setAwakeMode, useCore } from '../core-store'
 import { reasonText } from '../labels'
-import { deleteRoutine, fetchRoutineRuns, isUnread, markRoutineAllSeen, nextRunText, routineAgentLabel, runOutcomeText, runRoutineNow, scheduleText, updateRoutine } from '../routines'
+import { deleteRoutine, fetchRoutineRuns, isUnread, markRoutineAllSeen, nextRunText, pausedText, routineRunnerLabel, runOutcomeText, runRoutineNow, scheduleText, updateRoutine } from '../routines'
 import { scheduleTime, UNATTENDED_LABEL } from '../schedules'
 import { useNow } from '../usage-format'
 import { ChevronRightIcon, ClockIcon, MoreIcon, PencilIcon, PlayIcon, PlusIcon, TrashIcon } from './icons'
@@ -77,6 +77,7 @@ function History({ routine, now }: { routine: Routine; now: number }) {
 // A rule per row: what a run needs most (its results, running it, editing it) stays at hand, the
 // rest waits in its menu, so a page of rules is not a column of red links.
 function Row({ routine, now, onEdit }: { routine: Routine; now: number; onEdit: () => void }) {
+  const profiles = useCore((s) => s.agentProfiles)
   const conversation = useCore((s) => routine.conversationId ? s.conversations[routine.conversationId] : undefined)
   const [open, setOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -84,6 +85,7 @@ function Row({ routine, now, onEdit }: { routine: Routine; now: number; onEdit: 
   const acting = useRef(false)
   const [menu, setMenu] = useState<{ at: MenuPoint; trigger: HTMLElement } | null>(null)
   const failure = routine.lastRun && (routine.lastRun.status === 'failed' || routine.lastRun.outcome === 'failed') ? routine.lastRun.error : null
+  const paused = pausedText(routine)
   const manual = routine.schedule.kind === 'manual'
   const status = manual ? 'manual' : routine.enabled ? 'enabled' : 'paused'
   const statusText = manual ? t('RoutinesSection.manualOnly') : routine.enabled ? t('McpSettingsSection.enabled') : t('SquadWorkPanel.paused')
@@ -106,10 +108,11 @@ function Row({ routine, now, onEdit }: { routine: Routine; now: number; onEdit: 
             {routine.unread > 0 && <span className="inbox-entry-count routine-unread" aria-label={t('RoutinesSection.unreadRuns', { value1: routine.unread })}>{routine.unread}</span>}
           </span>
           <span className="schedule-meta">
-            {scheduleText(routine.schedule)} · {routineAgentLabel(routine.target.agent)} · {manual || !routine.enabled ? t('RoutinesSection.noAutomaticRuns') : nextRunText(routine, now)}
+            {scheduleText(routine.schedule)} · {routineRunnerLabel(routine, profiles)} · {manual || !routine.enabled ? t('RoutinesSection.noAutomaticRuns') : nextRunText(routine, now)}
             {routine.lastRun && isScheduleOpen(routine.lastRun) && <span> · {runOutcomeText(routine.lastRun, now)}</span>}
           </span>
-          {failure && <span className="routine-failure">{t('RoutinesSection.lastFailure', { reason: reasonText(failure, failure) })}</span>}
+          {paused ? <span className="routine-failure">{paused}</span>
+            : failure && <span className="routine-failure">{t('RoutinesSection.lastFailure', { reason: reasonText(failure, failure) })}</span>}
         </span>
         <span className="schedule-actions routine-actions">
           {deleting ? (

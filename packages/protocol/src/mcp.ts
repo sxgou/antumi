@@ -5,6 +5,11 @@ import { AgentKind } from './agent'
 // Antumi's own. Nothing goes into an agent's own configuration. `antumi` is Antumi's own server's
 // name in every agent, which tool names are read by (antumiToolName), so no user server takes it.
 export const RESERVED_MCP_SERVER_NAME = 'antumi'
+// The second server of Antumi's an open chat platform conversation is given, beside its own: the
+// platform's tools its connection gives. Outside McpServerName's pattern (it has a capital), so no
+// user server can be named so; reserving a name the pattern allows would make a saved list already
+// holding it unreadable.
+export const CHANNEL_MCP_SERVER_NAME = 'antumiChannel'
 export const McpServerName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/).refine((name) => name !== RESERVED_MCP_SERVER_NAME)
 export type McpServerName = z.infer<typeof McpServerName>
 

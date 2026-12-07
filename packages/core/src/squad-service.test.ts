@@ -530,12 +530,10 @@ describe('squad execution', () => {
     ...squad, members: squad.members.map((member) => member.id === memberId ? { ...member, agent } : member)
   })
 
-  it.each([[id(1), 'gemini'], [id(4), 'kimi']] as const)('refuses unsupported read-only members on create and update', (memberId, agent) => {
+  it.each([[id(1), 'gemini'], [id(4), 'kimi']] as const)('takes a leader or read-only member on an agent with no read-only mode, its instructions holding it', (memberId, agent) => {
     const fields = withAgent(memberId, agent)
-    const error = expect.objectContaining({ reason: 'squad-read-only-unsupported', message: expect.stringContaining(agentDescriptor(agent).label) })
-    expect(() => squads.create(fields)).toThrow(error)
-    expect(() => squads.update(squad.id, fields)).toThrow(error)
-    expect(squads.list()).toEqual([squad])
+    expect(squads.create(fields).members.find((member) => member.id === memberId)).toMatchObject({ agent })
+    expect(squads.update(squad.id, fields).members.find((member) => member.id === memberId)).toMatchObject({ agent })
   })
 
   it('allows Antigravity as squad leader, read-only member, or developer', () => {
@@ -572,61 +570,21 @@ describe('squad execution', () => {
     } finally { chats.validateStartOptions = original }
   })
 
-  it('allows Gemini as a developer and refuses to dispatch or retry read-only work on unsupported agents', async () => {
+  it('hands read-only work to a member on an agent with no read-only mode', async () => {
     const developer = squads.create(withAgent(id(2), 'gemini'))
     expect(developer.members[1]).toMatchObject({ agent: 'gemini', capability: 'develop' })
     const run = await start()
-    store.saveRun({ ...run, squad: { ...developer, members: developer.members.map((member) => member.id === id(4) ? { ...member, agent: 'kimi' } : member) } })
-    await expect(dispatch(id(2), 'readOnly')).rejects.toMatchObject({
-      reason: 'squad-read-only-unsupported', message: expect.stringContaining('或选择开发测试')
-    })
-    await expect(dispatch(id(4), 'readOnly')).rejects.toMatchObject({
-      reason: 'squad-read-only-unsupported', message: expect.not.stringContaining('或选择开发测试')
-    })
-    expect(current().works).toEqual([])
-    const failedWork: SquadWork = {
-      id: id(9), memberId: id(4), instruction: 'Inspect', capability: 'readOnly',
-      conversationId: null, state: 'failed', result: null, error: 'unsupported', delivered: true, createdAt: 0, updatedAt: 0
-    }
-    store.patchRun(run.id, { works: [failedWork] })
-    await expect(squads.retry(run.id, failedWork.id)).rejects.toMatchObject({ reason: 'squad-read-only-unsupported' })
-    expect(current().works).toEqual([failedWork])
+    store.saveRun({ ...run, squad: developer })
+    expect(await dispatch(id(2), 'readOnly')).toMatchObject({ memberId: id(2), capability: 'readOnly' })
   })
 
-  it('checks the linked profile instead of the saved agent when validating a read-only member', () => {
-    const profile = AgentProfile.parse({ id: id(5), name: 'Linked', agent: 'gemini', capability: 'develop', createdAt: 0, updatedAt: 0, archivedAt: null })
+  it('takes no agent that only coordinates as a member', () => {
+    const profile = AgentProfile.parse({ id: id(5), name: 'Lead', agent: 'claude', capability: 'develop', coordinator: true, createdAt: 0, updatedAt: 0, archivedAt: null })
     squads.setProfiles(() => profile)
-    const link = (memberId: string) => ({ ...squad, members: squad.members.map((member) =>
-      member.id === memberId ? { ...member, profileId: profile.id } : member) })
-    expect(() => squads.create(link(id(1)))).toThrow(expect.objectContaining({ reason: 'squad-read-only-unsupported' }))
-    expect(() => squads.update(squad.id, link(id(4)))).toThrow(expect.objectContaining({ reason: 'squad-read-only-unsupported' }))
-    expect(squads.create(link(id(2))).members[1]?.profileId).toBe(profile.id)
-  })
-
-  it.each([[id(1), '队长「Lead」'], [id(4), '只读成员「Review」']] as const)('loads a legacy roster and blocks both launch paths before changing the task', async (memberId, role) => {
-    const legacy = store.update(squad.id, withAgent(memberId, 'gemini'))
-    expect(squads.list()).toEqual([legacy])
-    const pending = service.get(taskId)
-    for (const planFirst of [false, true]) {
-      await expect(squads.start(taskId, false, {}, legacy.id, undefined, planFirst)).rejects.toMatchObject({
-        reason: 'squad-read-only-unsupported', message: expect.stringContaining(role)
-      })
-      expect(squads.runs(taskId)).toEqual([])
-      expect(service.get(taskId)).toEqual(pending)
-      expect(daemon.spawns).toEqual([])
-    }
-  })
-
-  it('loads a legacy run and refuses to resume its unsupported lead', async () => {
-    const run = await start()
-    await squads.control(run.id, 'stop')
-    const paused = store.patchRun(run.id, { state: 'paused' })
-    const legacy = store.saveRun({ ...paused, squad: withAgent(id(1), 'gemini') })
-    expect(squads.runs(taskId)).toEqual([legacy])
-    const spawnCount = daemon.spawns.length
-    await expect(squads.resume(taskId)).rejects.toMatchObject({ reason: 'squad-read-only-unsupported' })
-    expect(current()).toEqual(legacy)
-    expect(daemon.spawns).toHaveLength(spawnCount)
+    const link = { ...squad, members: squad.members.map((member) => member.id === id(2) ? { ...member, profileId: profile.id } : member) }
+    expect(() => squads.create(link)).toThrow(expect.objectContaining({ reason: 'profile-coordinator' }))
+    squads.setProfiles(() => ({ ...profile, coordinator: false }))
+    expect(squads.create(link).members[1]?.profileId).toBe(profile.id)
   })
 
   it('runs both a custom team leader and its member on their configured provider', async () => {

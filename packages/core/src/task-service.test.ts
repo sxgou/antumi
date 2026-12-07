@@ -6,7 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { Task, Terminal } from '@antumi/protocol'
+import { AgentProfile, heldMode, type AgentPermissions, type Task, type Terminal } from '@antumi/protocol'
+import { UNATTENDED_NOTE, UNATTENDED_WAITS_NOTE } from './agent-prompt'
 import { AgentRunStore } from './agent-run-store'
 import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-command'
 import { AttachmentStore } from './attachment-store'
@@ -367,14 +368,33 @@ describe('TaskService', () => {
     const repo = initRepo('capacity-project')
     const task = readyTask('Wait for capacity', [repo])
     conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => {})
-    const working = await conversations.create('claude', [])
-    // At work: an idle one would be stopped to make room.
+    // At work, so it is not let go to make room.
     daemon.reply = () => {}
-    await conversations.send(working.id, 'still going')
+    const busy = await conversations.create('claude', [])
+    await conversations.send(busy.id, 'still going')
 
     await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'agent-capacity' })
     expect(service.get(task.id).status).toBe('pending')
     expect(existsSync(path.join(dir, 'worktrees', task.id))).toBe(false)
+  })
+
+  it('takes the user\'s message to a task let go at full capacity once an idle agent has gone for it', async () => {
+    const repo = initRepo('capacity-resume-project')
+    const task = await service.start(readyTask('Resume at capacity', [repo]).id)
+    const conversationId = task.conversationId!
+    await settle()
+    await conversations.stop(conversationId)
+    expect(conversations.get(conversationId).sessionId).toBeNull()
+    conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => {})
+    const idle = await conversations.create('claude', [])
+    await conversations.send(idle.id, 'done already')
+    await settle()
+
+    await message(task.id, 'one more thing')
+    expect(conversations.get(idle.id).sessionId).toBeNull()
+    expect(conversations.get(conversationId).sessionId).not.toBeNull()
+    await settle()
+    expect(conversations.messages(conversationId).some((each) => each.role === 'user' && each.text.includes('one more thing'))).toBe(true)
   })
 
   it('creates a task with repos, agent, dependencies and details in one call', () => {
@@ -1236,6 +1256,185 @@ describe('TaskService', () => {
     const handed = await handing
     expect(conversations.get(handed.conversationId ?? '')).toMatchObject({ agent: 'codex', modelProvider: null, route: null })
     expect(Object.values(daemon.spawns.at(-1)?.env ?? {})).not.toContain('sk-task-key')
+  })
+
+  describe('a task given to a saved agent', () => {
+    let saved: Map<string, AgentProfile>
+    const modeOf = () => { const args = daemon.spawns.at(-1)?.args ?? []; return args[args.indexOf('--permission-mode') + 1] }
+    const ask = { type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'toolu_ask-1' } }
+
+    function agent(fields: { name?: string; agent?: 'claude' | 'codex'; capability?: 'readOnly' | 'develop'; permissions?: AgentPermissions; archivedAt?: number; audience?: 'user' | 'channels'; model?: string; coordinator?: boolean } = {}): AgentProfile {
+      const profile = AgentProfile.parse({
+        id: randomUUID(), name: fields.name ?? '实现者', agent: fields.agent ?? 'claude', capability: fields.capability ?? 'develop', instructions: '先写测试再改代码', model: fields.model ?? null,
+        permissions: fields.permissions ?? null, delegationMode: fields.permissions?.mode ?? null, audience: fields.audience ?? 'user', archivedAt: fields.archivedAt ?? null, createdAt: 0, updatedAt: 0,
+        ...(fields.coordinator === undefined ? {} : { coordinator: fields.coordinator })
+      })
+      saved.set(profile.id, profile)
+      return profile
+    }
+    function given(profile: AgentProfile, title = 'Given'): Task {
+      const task = service.create({ title, profileId: profile.id })
+      return service.update({ id: task.id, details: 'x', repos: [initRepo(`app-${saved.size}-${title}`)] })
+    }
+
+    beforeEach(() => {
+      saved = new Map()
+      service.setProfiles({ saved: (id) => saved.get(id) ?? null, heldMode: async (profile) => heldMode(profile, ['ask', 'acceptEdits', 'auto', 'bypass']) })
+      conversations.setProfiles((id) => saved.get(id) ?? null)
+    })
+
+    it('takes only an agent that develops, runs on its agent, and comes off it when an agent is named instead', () => {
+      const create = (profileId: string) => () => service.create({ title: 'T', profileId })
+      expect(create(randomUUID())).toThrow(expect.objectContaining({ reason: 'profile-not-found' }))
+      expect(create(agent({ name: '归档', archivedAt: 1 }).id)).toThrow(expect.objectContaining({ reason: 'profile-archived' }))
+      expect(create(agent({ name: '平台', audience: 'channels' }).id)).toThrow(expect.objectContaining({ reason: 'profile-for-channels' }))
+      expect(create(agent({ name: '只读', capability: 'readOnly' }).id)).toThrow(expect.objectContaining({ reason: 'profile-read-only' }))
+      expect(create(agent({ name: '协调', coordinator: true }).id)).toThrow(expect.objectContaining({ reason: 'profile-coordinator' }))
+      expect(() => service.create({ title: 'T', profileId: agent({ name: '两者' }).id, squadId: randomUUID() })).toThrow(expect.objectContaining({ reason: 'invalid-params' }))
+      const developer = agent()
+      const task = service.create({ title: 'T', profileId: developer.id })
+      expect(task).toMatchObject({ profileId: developer.id, agent: 'claude' })
+      // A client that does not know the field changes other things without taking it off the agent.
+      expect(service.update({ id: task.id, details: 'more', agent: 'claude' })).toMatchObject({ profileId: developer.id, agent: 'claude' })
+      expect(service.update({ id: task.id, agent: 'codex' })).toMatchObject({ profileId: null, agent: 'codex' })
+      expect(service.update({ id: task.id, profileId: developer.id })).toMatchObject({ profileId: developer.id, agent: 'claude' })
+      expect(service.update({ id: task.id, profileId: null })).toMatchObject({ profileId: null, agent: 'claude' })
+    })
+
+    it('starts as the agent, with its instructions and model, in the mode the user holds it to unless one is picked', async () => {
+      // Populate the catalog from a fake stage, without probing an installed CLI.
+      await conversations.create('claude', [])
+      const allowed = agent({ permissions: { mode: 'bypass' }, model: 'haiku' })
+      const first = given(allowed, 'Allowed')
+      // Allowing everything is on the agent: the start need not say so.
+      const started = await service.start(first.id)
+      expect(started.status).toBe('running')
+      expect(modeOf()).toBe('bypassPermissions')
+      expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--model', 'haiku']))
+      expect(JSON.stringify(daemon.spawns.at(-1)?.args)).toContain('先写测试再改代码')
+      expect(conversations.get(started.conversationId ?? '')).toMatchObject({ profile: { id: allowed.id } })
+      expect(told(first.id)).toContain('直接开始实现')
+      // What was picked for the task alone is kept: the rest is the agent's at each start.
+      expect(service.get(first.id).launch).toEqual({})
+      // A client sends the mode it showed: the agent's own is no pick, so the next start follows the agent.
+      const shown = given(allowed, 'Shown')
+      await service.start(shown.id, true, undefined, { permissionMode: 'bypass' })
+      expect(service.get(shown.id).launch).toEqual({})
+
+      const plain = given(agent({ name: '不限' }), 'Plain')
+      await service.start(plain.id)
+      expect(modeOf()).toBe('plan')
+      const picked = given(allowed, 'Picked')
+      await service.start(picked.id, undefined, undefined, { permissionMode: 'ask', model: 'sonnet' })
+      expect(modeOf()).toBe('default')
+      expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--model', 'sonnet']))
+      expect(service.get(picked.id).launch).toEqual({ permissionMode: 'ask', model: 'sonnet' })
+      await expect(service.handoff(picked.id, 'codex', '')).rejects.toMatchObject({ reason: 'profile-managed' })
+      // A client from before says null where no model was picked: the agent's still.
+      const old = given(allowed, 'Old client')
+      await service.start(old.id, undefined, undefined, { permissionMode: 'ask', model: null, effort: null })
+      expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--model', 'haiku']))
+      // What was picked for one agent does not go along to the next.
+      const other = agent({ name: '另一个' })
+      const moved = given(allowed, 'Moved')
+      service.update({ id: moved.id, launch: { permissionMode: 'ask' } })
+      expect(service.update({ id: moved.id, profileId: other.id })).toMatchObject({ profileId: other.id, launch: {} })
+    })
+
+    it('carries out an issue in the analysis conversation as the agent the task is given to, or as none, never as the hub', async () => {
+      const hub = agent({ name: '分诊' })
+      saved.set(hub.id, { ...hub, instructions: '只做分诊' })
+      const executor = agent({ name: '修复', permissions: { mode: 'bypass' } })
+      const source = { provider: 'demo', instance: 'default', key: 'D-9', name: 'Demo', url: 'https://demo.test/D-9' }
+      service.setInvestigationTasks({ ref: (task) => `source-fix:${task.id}`, check() {}, transfer: () => null, beforeDelete() {} })
+      const hand = async (key: string, profileId?: string) => {
+        const id = randomUUID()
+        await conversations.openInvestigation('claude', [], false, { permissionMode: 'ask', profile: saved.get(hub.id)! }, { source: { ...source, key }, title: key, automaticId: id })
+        service.ensureInvestigationTask(conversations.get(id))
+        await conversations.beginInvestigation(id, { title: key, brief: 'Bug details', readable: [] }, 'Investigate')
+        await settle()
+        expect(conversations.get(id).profile).toMatchObject({ id: hub.id })
+        const task = await service.createLinkedTask({
+          title: `Repair ${key}`, details: 'Fix it.', agent: 'claude', squadId: null, source: { ...source, key }, ...(profileId ? { profileId } : {}),
+          repos: [{ path: initRepo(`hub-${key}`), branch: null, worktreePath: null, startRef: null, start: null }]
+        }, { id: randomUUID(), investigationId: id, write() {} })
+        await service.start(task.id, true, 'bypass')
+        await settle()
+        return id
+      }
+      const givenTo = await hand('D-9', executor.id)
+      expect(conversations.get(givenTo).profile).toMatchObject({ id: executor.id })
+      expect(JSON.stringify(daemon.spawns.at(-1)?.args)).toContain('先写测试再改代码')
+      expect(JSON.stringify(daemon.spawns.at(-1)?.args)).not.toContain('只做分诊')
+      const bare = await hand('D-10')
+      expect(conversations.get(bare).profile).toBeFalsy()
+      expect(JSON.stringify(daemon.spawns.at(-1)?.args)).not.toContain('只做分诊')
+    })
+
+    it('does not start once its agent is archived or only reads, and runs on the agent its agent moved to', async () => {
+      const developer = agent()
+      const task = given(developer)
+      saved.set(developer.id, { ...developer, archivedAt: 1 })
+      await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'profile-archived' })
+      saved.set(developer.id, { ...developer, capability: 'readOnly' })
+      await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'profile-read-only' })
+      // Given to it before it came to only coordinate, it is the user's to give to another.
+      saved.set(developer.id, { ...developer, coordinator: true })
+      await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'profile-coordinator' })
+      saved.delete(developer.id)
+      await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'profile-not-found' })
+      const moved = { ...developer, agent: 'codex' as const }
+      saved.set(developer.id, moved)
+      service.profileChanged(moved)
+      expect(service.get(task.id)).toMatchObject({ agent: 'codex', profileId: developer.id })
+    })
+
+    it('goes with nobody watching as the user holds the agent: allowed everything, or in its mode and waiting for them', async () => {
+      daemon.reply = (id) => daemon.emit(id, ask)
+      // Held to no mode, it is allowed everything whatever unattended runs are set to.
+      const free = given(agent({ name: '不限' }), 'Free')
+      const run = await service.start(free.id, undefined, 'acceptEdits')
+      expect(modeOf()).toBe('bypassPermissions')
+      expect(told(free.id)).toContain(UNATTENDED_NOTE)
+      expect(conversations.chatPage(run.conversationId ?? '').items.find((item) => item.kind === 'approval')).toMatchObject({ resolution: 'allowed' })
+
+      const held = given(agent({ name: '谨慎', permissions: { mode: 'acceptEdits' } }), 'Held')
+      const waiting = await service.start(held.id, true, 'bypass')
+      expect(modeOf()).toBe('acceptEdits')
+      expect(told(held.id)).toContain(UNATTENDED_WAITS_NOTE)
+      expect(conversations.allowsBypass(waiting.conversationId ?? '')).toBe(false)
+      expect(conversations.isUnattended(waiting.conversationId ?? '')).toBe(true)
+      expect(conversations.chatPage(waiting.conversationId ?? '').items.find((item) => item.kind === 'approval')).toMatchObject({ resolution: null })
+    })
+
+    it('leaves its chat no saved agent\'s once it is given to none', async () => {
+      const developer = agent()
+      const blocker = service.create({ title: 'First' })
+      const task = service.update({ id: given(developer).id, dependsOn: [blocker.id] })
+      // What it builds on is unfinished: it plans, as the agent.
+      const planning = await service.start(task.id)
+      expect(conversations.get(planning.conversationId ?? '')).toMatchObject({ planOnly: true, profile: { id: developer.id } })
+      await settle()
+      service.update({ id: task.id, profileId: null })
+      expect(conversations.get(planning.conversationId ?? '').profile ?? null).toBeNull()
+    })
+
+    it('goes to a squad or to the agent, never both, and back to the agent when the squad does not start', () => {
+      const developer = agent()
+      const task = given(developer)
+      expect(service.assignSquad(task.id, randomUUID(), 'codex')).toMatchObject({ profileId: null, agent: 'codex' })
+      const taken = service.get(task.id)
+      service.restoreSquadAssignment(task.id, { status: 'pending', squadId: null, agent: 'claude', plan: null, launch: {} }, { squadId: taken.squadId, agent: 'codex', plan: taken.plan, launch: taken.launch })
+      expect(service.get(task.id)).toMatchObject({ profileId: developer.id, squadId: null, agent: 'claude' })
+      // A squad that started it keeps it; one that later takes it from no saved agent has none to put back.
+      const kept = given(developer, 'Kept')
+      service.assignSquad(kept.id, randomUUID(), 'codex')
+      service.update({ id: kept.id, squadId: null })
+      service.assignSquad(kept.id, randomUUID(), 'codex')
+      const again = service.get(kept.id)
+      service.restoreSquadAssignment(kept.id, { status: 'pending', squadId: null, agent: 'codex', plan: null, launch: {} }, { squadId: again.squadId, agent: 'codex', plan: again.plan, launch: again.launch })
+      expect(service.get(kept.id)).toMatchObject({ profileId: null, squadId: null })
+    })
   })
 
   it('takes a task by the id prefix the CLI names it by', async () => {

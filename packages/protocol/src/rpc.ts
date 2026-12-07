@@ -10,7 +10,8 @@ import { SourceWritebackConfig, WritebackLane, WritebackOptions, WritebackPerson
 import { BrowserDownload, BrowserDownloadAction, BrowserUploadOptions } from './browser'
 import { ChatReference } from './chat-reference'
 import { AgentGroup, AgentGroupName } from './agent-group'
-import { AgentProfile, AgentProfileFields, AgentCall, AgentCallResumeCheck, AgentCallScope, AgentCallWorkspace, DelegationTarget, DirectAgentCall } from './agent-profile'
+import { AgentProfile, AgentProfileDeletionBlocker, AgentProfileFields, DelegationMode, AgentCall, AgentCallResumeCheck, AgentCallScope, AgentCallWorkspace, DelegationTarget, DirectAgentCall } from './agent-profile'
+import { CallerAnswerText, CallerQuestion, CallerQuestionAnswerer, CallerQuestionOptions, CallerQuestionText } from './caller-question'
 import { AgentMemory, ConversationMemory, MemoryId, MemoryInput, MemoryScope, MemoryWrite } from './agent-memory'
 import { gitParams, GitProject, GitTarget, GitBranch, GitStatus, GitHistory, GitDetail, GitComparison, GitAction, GitResult, GitOutgoing } from './git'
 import { AgentKind, MAX_DETAILS_LENGTH, MAX_TASK_REPOS, RepoStartOptions, Task, TaskStatus } from './task'
@@ -32,6 +33,7 @@ import { PortList, PortRef } from './ports'
 import { ProjectConfig, ProjectConfigInfo } from './project-config'
 import { ProjectColors } from './project-color'
 import { ChatCommandFields, SavedChatCommand } from './chat-commands'
+import { CodingRule, CodingRuleFields, CodingRulesPreview, ConversationRuleSnapshots } from './coding-rules'
 import { ProjectFileMatch } from './project-files'
 import { DirectoryListing, FileRead, FileWrite, MAX_FILE_PREVIEW_BYTES, ResolvedFile } from './files'
 import { AgentPreviewRef, VisualizationFile } from './visualization'
@@ -48,6 +50,7 @@ import { Discussion, DiscussionAction, DiscussionCreate, DiscussionFormat, Discu
 import { DiscussionPreset, DiscussionPresetFields, DiscussionPresetName } from './discussion-preset'
 
 import { SquadCall, SquadCallTarget } from './squad-call'
+import { TaskCall, TaskCallBrief, TaskCallMessageText, TaskCallTitle } from './task-call'
 import { Squad, SquadFields, SquadRun, SquadWork, SquadPlanRef } from './squad'
 import { KnowledgeFolder, KnowledgeVault } from './knowledge'
 import { CommitSha, LocalSkillFolder, RecommendedSkillRepo, SkillActivation, SkillRepo, SkillRepoId, SkillSearchResult, SkillUpdateCheck } from './skills'
@@ -64,6 +67,7 @@ import { BrowserSite } from './browser-sites'
 import { TaskReviewNotice } from './task'
 import { WorkFailureNotice } from './work-failure'
 import { MOBILE_EXTRA_HOSTS_MAX, MobileAccess, MobileBridgeAddress, MobileExtraHost, MobileOfflinePreferences, MobilePairing, MobilePort, MobilePushSubscription, MobilePushUrl, MobileRelayServer, MobileRelaySetup, MobileStatus } from './mobile'
+import { AgentWork } from './agent-work'
 import { Channel, ChannelInput, ChannelReadiness, ChannelRequest, ChannelTaskFeedback, ChannelTaskReport, ChannelToolCall, ChannelToolSpec } from './channel'
 
 // Bump only for breaking changes; additive optional fields keep the version.
@@ -79,7 +83,10 @@ const TaskFields = z.object({
   repos: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS).optional(),
   dependsOn: z.array(z.string().trim().min(1)).max(50).optional(),
   agent: AgentKind.nullable().optional(),
-  squadId: z.string().uuid().nullable().optional()
+  squadId: z.string().uuid().nullable().optional(),
+  // The saved agent it is given to (Task.profileId, feature task-profiles); naming one takes the
+  // task off any squad and sets its agent, and naming an agent or a squad takes it off this one.
+  profileId: z.string().uuid().nullable().optional()
 })
 const CreateTaskFields = TaskFields.extend({ title: TaskTitle, launch: TaskLaunchOptions.optional(), images: z.array(ImageRef).max(MAX_TASK_IMAGES).optional() })
 const SessionRef = z.object({ sessionId: z.string().min(1) })
@@ -166,8 +173,22 @@ const UsageParams = z.object({ windowKinds: z.array(z.string()).optional() })
 // plugin-pages: a plugin may ship pages the desktop frames (PluginInfo.pages, plugins.pageFiles, plugins.pageCall; docs/PLUGINS.md).
 // agent-process-check: Antumi's MCP server acts for its conversation only from under that conversation's
 //   running agent process (conversations.ownsProcess).
-export const CORE_FEATURES = ['provider-selection-v2', 'deferred-workspace', 'chat-queue-order', 'agent-proxy', 'squad-calls', 'mobile', 'wechat-remote', 'source-auto-investigation', 'chat-references', 'conversation-references', 'agent-profiles', 'pets', 'pets-ecosystem', 'pets-community-thumbnails', 'plugins', 'plugin-recommendations', 'plugin-packages', 'chat-options', 'chat-images', 'task-start', 'worktrees', 'conversation-branches', 'conversation-commit-push', 'find-file', 'conversation-projects', 'conversation-add-project', 'browser', 'browser-collaboration', 'browser-file-transfers', 'keep-awake', 'terminal-commands', 'bookmarks', 'browser-history', 'usage-limit', 'agent-stats', 'conversation-stats', 'prompt-suggestions', 'environment', 'conversation-pin', 'schedules', 'chat-commands', 'file-mentions', 'plan-modes', 'agent-terminals', 'schedule-images', 'dashboard', 'task-conversation-summaries', 'routines', 'ports', 'conversation-fork', 'conversation-configuration', 'conversation-commit-steps', 'conversation-worktrees', 'conversation-start-branch', 'wire-log', 'file-preview', 'deferred-conversation-start', 'agent-cli-installation', 'agent-cli-maintenance', 'task-launch-options', 'git-management', 'git-commit-branches', 'task-handoff', 'handoff-model', 'handoff-mode', 'task-launch', 'discussions', 'discussion-members', 'discussion-projects', 'discussion-topics', 'discussion-requirements', 'discussion-model-providers', 'discussion-presets', 'task-cancel', 'task-redo-in-place', 'conversation-archive', 'discussion-archive', 'translate', 'commit-message', 'squads', 'squad-leader-planning', 'conversation-todos', 'knowledge-base', 'knowledge-base-kind', 'skills-library', 'skills-search', 'skills-activation', 'mcp-servers', 'source-investigate', 'source-investigate-images', 'source-issue-preview', 'todo-overview', 'conversation-helper', 'small-model-stats', 'terminal-color-prompt', 'git-commit-actions', 'file-editor', 'project-config', 'project-config-edit', 'model-providers', 'git-update', 'git-push-target', 'git-cherry-pick', 'git-amend', 'git-force-push', 'task-auto-run', 'session-import', 'agent-accounts', 'usage-analytics', 'task-references', 'release-idle-chats', 'project-star', 'git-favorites', 'project-files', 'git-projects', 'git-branch-browser', 'git-rebase', 'direct-agent-calls', 'discussion-formats', 'discussion-format-suggest', 'discussion-attachments', 'agent-call-resume', 'delegation-worktree', 'pasted-text', 'task-conversation-rows', 'inline-visualizations', 'archived-worktrees', 'model-provider-models', 'skills-local', 'model-provider-headers', 'provider-model-images', 'source-comments-v1', 'pull-requests', 'pull-request-base-branches', 'pull-requests-gitlab', 'browser-sites', 'chat-command-pins', 'agent-profile-delegation-mode', 'attachment-sweep', 'mobile-handoff', 'channels', 'chat-catalog-problem', 'chat-catalog-refresh', 'channel-readiness', 'channel-tasks', 'plugin-pages', 'plugin-browser-sessions', 'account-keys', 'conversation-accounts', 'handoff-images', 'handoff-provider', 'source-writeback', 'cc-switch-import', 'plugin-update-check', 'source-writeback-lanes', 'source-writeback-per-type', 'source-auto-fix', 'source-agent-task-proposals', 'project-choices', 'project-suggestions', 'source-hub-tasks', 'source-task-drafts', 'source-start-repair', 'source-repair-permission', 'source-investigation-tasks', 'source-investigation-configured-permissions', 'draft-mention-targets', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools', 'channel-follow-ups', 'managed-steer', 'managed-steer-images', 'agent-call-redirect', 'delegation-chat', 'mobile-push', 'delegation-scope', 'mobile-push-harmony', 'mobile-translate', 'mobile-conversation-actions', 'agent-memory', 'agent-memory-review', 'mobile-todos', 'mobile-agent-calls', 'mobile-background', 'chat-interrupt-settle', 'conversation-rewind', 'mobile-push-failure-v2', 'mobile-push-task-review', 'mobile-offline-alerts', 'quota-alerts', 'new-api-quota', 'mobile-task-chat-resume', 'chat-queue-edit', 'chat-queue-edit-receipt', 'chat-turn-retry-receipt', 'task-turn-retry', 'chat-send-attempt', 'scoped-agent-previews', 'worktree-root', 'chat-command-discovery', 'agent-process-check', 'squad-permission-mode', 'mobile-mentions', 'mobile-draft-completions', 'mobile-project-folders', 'account-notices', 'account-sign-in-link', 'source-run-reconcile', 'source-tracker-questions', 'source-rework', 'danmaku', 'chat-interrupt-recovery', 'account-credits', 'account-browser-sign-in', 'workbuddy-images', 'workbuddy-video', 'workbuddy-plugins', 'model-provider-gemini', 'default-permission-mode', 'routine-conversation-mode', 'mobile-routines', 'project-colors', 'discussion-member-modes', 'project-icons', 'agent-groups'] as const
+export const CORE_FEATURES = ['provider-selection-v2', 'deferred-workspace', 'chat-queue-order', 'agent-proxy', 'squad-calls', 'mobile', 'wechat-remote', 'source-auto-investigation', 'chat-references', 'conversation-references', 'agent-profiles', 'pets', 'pets-ecosystem', 'pets-community-thumbnails', 'plugins', 'plugin-recommendations', 'plugin-packages', 'chat-options', 'chat-images', 'task-start', 'worktrees', 'conversation-branches', 'conversation-commit-push', 'find-file', 'conversation-projects', 'conversation-add-project', 'browser', 'browser-collaboration', 'browser-file-transfers', 'keep-awake', 'terminal-commands', 'bookmarks', 'browser-history', 'usage-limit', 'agent-stats', 'conversation-stats', 'prompt-suggestions', 'environment', 'conversation-pin', 'schedules', 'chat-commands', 'file-mentions', 'plan-modes', 'agent-terminals', 'schedule-images', 'dashboard', 'task-conversation-summaries', 'routines', 'ports', 'conversation-fork', 'conversation-configuration', 'conversation-commit-steps', 'conversation-worktrees', 'conversation-start-branch', 'wire-log', 'file-preview', 'deferred-conversation-start', 'agent-cli-installation', 'agent-cli-maintenance', 'task-launch-options', 'git-management', 'git-commit-branches', 'task-handoff', 'handoff-model', 'handoff-mode', 'task-launch', 'discussions', 'discussion-members', 'discussion-projects', 'discussion-topics', 'discussion-requirements', 'discussion-model-providers', 'discussion-presets', 'task-cancel', 'task-redo-in-place', 'conversation-archive', 'discussion-archive', 'translate', 'commit-message', 'squads', 'squad-leader-planning', 'conversation-todos', 'knowledge-base', 'knowledge-base-kind', 'skills-library', 'skills-search', 'skills-activation', 'mcp-servers', 'source-investigate', 'source-investigate-images', 'source-issue-preview', 'todo-overview', 'conversation-helper', 'small-model-stats', 'terminal-color-prompt', 'git-commit-actions', 'file-editor', 'project-config', 'project-config-edit', 'model-providers', 'git-update', 'git-push-target', 'git-cherry-pick', 'git-amend', 'git-force-push', 'task-auto-run', 'session-import', 'agent-accounts', 'usage-analytics', 'task-references', 'release-idle-chats', 'project-star', 'git-favorites', 'project-files', 'git-projects', 'git-branch-browser', 'git-rebase', 'direct-agent-calls', 'discussion-formats', 'discussion-format-suggest', 'discussion-attachments', 'agent-call-resume', 'delegation-worktree', 'pasted-text', 'task-conversation-rows', 'inline-visualizations', 'archived-worktrees', 'model-provider-models', 'skills-local', 'model-provider-headers', 'provider-model-images', 'source-comments-v1', 'pull-requests', 'pull-request-base-branches', 'pull-requests-gitlab', 'browser-sites', 'chat-command-pins', 'agent-profile-delegation-mode', 'attachment-sweep', 'mobile-handoff', 'channels', 'chat-catalog-problem', 'chat-catalog-refresh', 'channel-readiness', 'channel-tasks', 'plugin-pages', 'plugin-browser-sessions', 'account-keys', 'conversation-accounts', 'handoff-images', 'handoff-provider', 'source-writeback', 'cc-switch-import', 'plugin-update-check', 'source-writeback-lanes', 'source-writeback-per-type', 'source-auto-fix', 'source-agent-task-proposals', 'project-choices', 'project-suggestions', 'source-hub-tasks', 'source-task-drafts', 'source-start-repair', 'source-repair-permission', 'source-investigation-tasks', 'source-investigation-configured-permissions', 'draft-mention-targets', 'channel-task-reports', 'channel-task-cards', 'channel-platform-tools', 'channel-follow-ups', 'managed-steer', 'managed-steer-images', 'agent-call-redirect', 'delegation-chat', 'mobile-push', 'delegation-scope', 'mobile-push-harmony', 'mobile-translate', 'mobile-conversation-actions', 'agent-memory', 'agent-memory-review', 'mobile-todos', 'mobile-agent-calls', 'mobile-background', 'chat-interrupt-settle', 'conversation-rewind', 'mobile-push-failure-v2', 'mobile-push-task-review', 'mobile-offline-alerts', 'quota-alerts', 'new-api-quota', 'mobile-task-chat-resume', 'chat-queue-edit', 'chat-queue-edit-receipt', 'chat-turn-retry-receipt', 'task-turn-retry', 'chat-send-attempt', 'scoped-agent-previews', 'worktree-root', 'chat-command-discovery', 'agent-process-check', 'squad-permission-mode', 'mobile-mentions', 'mobile-draft-completions', 'mobile-project-folders', 'account-notices', 'account-sign-in-link', 'source-run-reconcile', 'source-tracker-questions', 'source-rework', 'danmaku', 'chat-interrupt-recovery', 'account-credits', 'account-browser-sign-in', 'workbuddy-images', 'workbuddy-video', 'workbuddy-plugins', 'model-provider-gemini', 'default-permission-mode', 'routine-conversation-mode', 'mobile-routines', 'project-colors', 'discussion-member-modes', 'project-icons', 'unattended-allowed', 'agent-permissions', 'routine-profiles', 'agent-home', 'task-profiles', 'channel-task-profile', 'agent-work', 'channel-open', 'source-profiles', 'agent-call-questions', 'agent-work-tools', 'task-calls', 'agent-coordinator', 'routine-todos', 'agent-patrol', 'agent-mobile', 'channel-connection-open', 'read-only-by-instruction', 'caller-permission-mode', 'agent-avatar', 'agent-groups', 'discussion-profiles', 'team-call-waiting', 'wechat-agents', 'agent-profile-deletion', 'coding-rules'] as const
+// coding-rules: opt-in cross-agent coding rules (codingRules.*, ChatSettings.codingRulesEnabled, AgentProfileFields.inheritCodingRules, Conversation.codingRulesDisabled, Conversation.codingRuleIds).
 // discussion-presets: named reusable group chat configurations.
+// team-call-waiting: a team call says who of its team waits on the user (SquadCall.waiting); its approvals show above the caller's composer, a chat platform's asker and a routine's run hear of them as of a delegation's.
+// discussion-profiles: a group chat member may be a saved agent (DiscussionMemberFields.profileId): its instructions and memory, read-only, with its agent and model.
+// wechat-agents: personal WeChat may be given saved agents (wechatRemote.bindAgent / setAgentAccess, WechatRemoteStatus.authorizedAgentIds / agentId): it talks to the agent's home conversation, follows it when it is replaced, and a message starts it under the agent's own permissions.
+// source-profiles: source automation's hub may run as a saved agent (AutoInvestigationConfig.profileId), and its proposal may give the issue's task to one (SourceTaskProposal.profileId): its own callable agents, or itself where it develops.
+// task-profiles: a task may be given to a saved agent that develops (Task.profileId): its chat runs as that agent, and an unattended start goes as the user holds the agent, waiting for them where its mode asks.
+// channel-task-profile: a chat platform connection names the saved agent the tasks it collects are given to (ChannelFields.taskProfileId).
+// agent-work: agentProfiles.work lists what a saved agent has on its hands: its tasks, the open delegations to it and its routines' latest runs.
+// channel-open: a connection whose conversations are open answers in an open conversation (ConversationChannel.open): the agent's own skills, MCP, memory and mode, in the connection's projects, as a routine's run of it goes.
+// channel-connection-open: whether a connection's conversations are open is the connection's (ChannelFields.open), chosen by the user when they set it up, no longer the agent's permissions.channels.
+// agent-home: a saved agent has a home conversation that stays (AgentProfile.homeConversationId, agentProfiles.openHome / resetHome) and follows the agent as it is edited; a routine may send its runs there (RoutineTarget into home).
+// routine-profiles: a routine may run a saved agent (RoutineTarget kind profile), in the mode the user holds it to: one that asks waits for them, and a run still waiting has the next occurrence skipped (previous-awaiting).
+// agent-permissions: the user sets what an agent may do wherever it runs (AgentProfile.permissions): its mode, whether a write to its memory waits for them, and more as entries come to read them.
+// unattended-allowed: every run nobody watches is allowed everything; the careful mode is gone, ChatSettings.unattendedMode always reads bypass, and unattendedWidened tells a home that had it.
 // agent-groups: saved agents filed under named groups (agentGroups.*, agentProfiles.setGroup).
 // model-provider-gemini: core supports Gemini API endpoints on model providers (for Antigravity via local agy).
 // session-import: core lists the sessions agents ran outside Antumi and imports them as conversations (sessionImports.*).
@@ -203,6 +224,14 @@ export const CORE_FEATURES = ['provider-selection-v2', 'deferred-workspace', 'ch
 // managed-steer: conversations.send with steer alone goes into the running turn of a delegation's or a squad's member, and never starts one (AgentDescriptor.capabilities.managedSteer); agentCalls.steer does the same for the caller's agent, through the antumi_agent_steer tool.
 // managed-steer-images: an image sent into a member’s turn waits for the agent to take it.
 // delegation-chat: conversations.send, conversations.continue and tasks.resumeChat go through while a delegated member edits directories the conversation shares, the message carrying a note for its agent (delegationWritingMessage); what core sends by itself is still refused with agent-call-writing.
+// read-only-by-instruction: a saved agent that only reads is held to reading by its instructions (READ_ONLY note, Conversation.readOnlyByInstruction), never fenced in its agent's read-only mode: its conversations run in the mode picked (the read-only one by default where its agent has one), it may run on an agent with no read-only mode, and a routine's 这次只读 is a line in the run's message. A team's leader and read-only members, held so since, take any agent kind too. Only a member of a caller that reads in a read-only mode, plans or is fenced is still fenced.
+// caller-permission-mode: agentCalls.dispatch, taskCalls.dispatch and squadCalls.dispatch take permissionMode, the mode the caller names for the work, refused where wider than its own now (checkCallerMode); a mode the user set on the agent comes first (handedOutMode), and a team keeps the one named (SquadCall.pickedMode).
+// agent-patrol: a routine may be marked as an agent's patrol (Routine.patrol), which the agent's page turns on and off; the management tools leave the mark alone.
+// agent-mobile: phones may list saved agents and their work, open an agent's home conversation where it has one (agentProfiles.openHome refuses to make one for a phone), see the tasks a conversation handed out, answer a member's or a handed-out task's question as the user, and send a handed-out task back at review (MOBILE_METHODS).
+// routine-todos: a routine's run reads the to-dos its routine's other runs left undone (todos.routineOpen), so user_todo_list shows them and it does not write them down again.
+// agent-work-tools: a conversation that may delegate has antumi_work_list: what it handed out, by whom each waits on, and, running as a saved agent, that agent's own work.
+// task-calls: a conversation that may delegate hands code work out as ordinary board tasks (taskCalls.*, the antumi_task_* tools), given to an agent it may delegate to that takes tasks. Each comes back to it when it reaches review, fails or is cancelled, as a result does, and its questions (conversations.askCaller from the task's conversation) as a member's do, answered by agentCalls.reply with the task call's id.
+// agent-call-questions: a delegated member asks its caller (conversations.askCaller, the antumi_ask_caller tool), the call waits with the question in AgentCall.questions, the caller is handed it after its turn as a message of its own (u:agent-question:<callId>#<n>), and the caller (antumi_agent_reply) or the user (agentCalls.reply) answers, which has the member go on.
 // agent-call-redirect: agentCalls.redirect interrupts a member at work and has it go on in its own conversation with the user's note, never ending the call (AgentCall.redirects, resumedFrom.redirected).
 // delegation-worktree: agentCalls.dispatch takes workspace; a developing member may work in a worktree of its own (AgentCall.workspace, AgentCall.worktree, ManagedWorktree.agentCall).
 // delegation-scope: agentCalls.dispatch takes scope, the directories a shared developing member may edit; members whose scopes do not overlap work at once, and a result comes back while only scoped members still edit, with the note (AgentCall.scope).
@@ -296,9 +325,17 @@ export const rpcMethods = {
   'plugins.pageFiles': { params: z.object({ id: PluginId, page: PluginPageId }), result: PluginPageFiles },
   'plugins.pageCall': { params: z.object({ id: PluginId, page: PluginPageId, method: PluginPageMethod, params: z.unknown() }), result: z.object({ result: z.unknown() }) },
   'agentProfiles.list': { params: z.object({}), result: z.array(AgentProfile) },
-  // groupId: the group a new profile goes in (feature agent-groups); an existing one keeps its own.
-  'agentProfiles.save': { params: AgentProfileFields.extend({ id: z.string().uuid().optional(), groupId: z.string().uuid().nullable().optional() }), result: AgentProfile },
+  // delegationMode left out keeps the saved mode (a writer from before the field); null clears it. groupId: the group a new
+  // profile goes in (feature agent-groups); an existing one keeps its own.
+  'agentProfiles.save': { params: AgentProfileFields.extend({ id: z.string().uuid().optional(), delegationMode: DelegationMode.nullable().optional(), groupId: z.string().uuid().nullable().optional() }), result: AgentProfile },
   'agentProfiles.archive': { params: z.object({ id: z.string().uuid(), archived: z.boolean() }), result: AgentProfile },
+  'agentProfiles.deleteCheck': { params: z.object({ id: z.string().uuid() }), result: z.array(AgentProfileDeletionBlocker) },
+  'agentProfiles.delete': { params: z.object({ id: z.string().uuid() }), result: z.array(AgentProfileDeletionBlocker) },
+  // Its home conversation (feature agent-home): opened once, pinned, started only by its first
+  // message, and the same one from then on. resetHome puts the one it has away and opens another.
+  'agentProfiles.openHome': { params: z.object({ id: z.string().uuid() }), result: Conversation },
+  'agentProfiles.resetHome': { params: z.object({ id: z.string().uuid() }), result: Conversation },
+  'agentProfiles.work': { params: z.object({ id: z.string().uuid() }), result: AgentWork },
   'agentProfiles.available': { params: ConversationRef, result: z.array(AgentProfile) },
   // Groups the Agents page files saved agents under (feature agent-groups), by name. Deleting one
   // leaves its agents ungrouped; setGroup moves agents into one, or out of any with null.
@@ -339,7 +376,7 @@ export const rpcMethods = {
   // Profiles and ready agents a conversation can delegate to, with their quota (feature direct-agent-calls).
   'agentCalls.targets': { params: ConversationRef, result: z.array(DelegationTarget) },
   // A saved profile by profileId, or, on a core with direct-agent-calls, an agent as it is.
-  'agentCalls.dispatch': { params: ConversationRef.extend({ profileId: z.string().uuid().optional(), ...DirectAgentCall.partial().shape, instruction: AgentCall.shape.instruction, ref: z.string().min(1).max(200).optional(), workspace: AgentCallWorkspace.optional(), scope: AgentCallScope.optional() }), result: AgentCall },
+  'agentCalls.dispatch': { params: ConversationRef.extend({ profileId: z.string().uuid().optional(), ...DirectAgentCall.partial().shape, instruction: AgentCall.shape.instruction, ref: z.string().min(1).max(200).optional(), workspace: AgentCallWorkspace.optional(), scope: AgentCallScope.optional(), permissionMode: DelegationMode.optional() }), result: AgentCall },
   'agentCalls.cancel': { params: ConversationRef.extend({ callId: z.string().uuid() }), result: AgentCall },
   // A call that stopped short, taken up again in its own conversation where it left off, with what
   // the user adds; and, before that, what going on would mean. Needs agent-call-resume.
@@ -352,10 +389,32 @@ export const rpcMethods = {
   // conversation, with the user's note: one step, so the caller is never told it was cancelled.
   // Needs agent-call-redirect.
   'agentCalls.redirect': { params: ConversationRef.extend({ callId: z.string().uuid(), note: z.string().trim().min(1).max(4000) }), result: AgentCall },
+  // Answers a member's open question and has it go on: by the caller's tool, or the user from the
+  // delegation card (by left out). questionId: the one answered, refused if it is no longer open.
+  // Needs agent-call-questions.
+  // On a core with task-calls, callId may be a task call's, which answers with that call.
+  'agentCalls.reply': { params: ConversationRef.extend({ callId: z.string().uuid(), questionId: z.string().uuid().optional(), answer: CallerAnswerText, by: CallerQuestionAnswerer.optional() }), result: z.union([AgentCall, TaskCall]) },
+  // A delegated member's question to its caller, by the member's conversation (id); it then ends
+  // its turn and waits. Needs agent-call-questions; with task-calls, a handed-out task's
+  // conversation asks the conversation that handed it out.
+  'conversations.askCaller': { params: ConversationRef.extend({ text: CallerQuestionText, options: CallerQuestionOptions.optional() }), result: CallerQuestion },
   'squadCalls.targets': { params: ConversationRef, result: z.array(SquadCallTarget) },
-  'squadCalls.dispatch': { params: ConversationRef.extend({ squadId: z.string().uuid(), instruction: z.string().trim().min(1).max(20000), ref: z.string().min(1).max(200), images: z.array(AttachmentId).max(MAX_TASK_IMAGES).optional() }), result: SquadCall },
+  'squadCalls.dispatch': { params: ConversationRef.extend({ squadId: z.string().uuid(), instruction: z.string().trim().min(1).max(20000), ref: z.string().min(1).max(200), images: z.array(AttachmentId).max(MAX_TASK_IMAGES).optional(), permissionMode: DelegationMode.optional() }), result: SquadCall },
   'squadCalls.list': { params: ConversationRef.extend({ read: z.boolean().optional() }), result: z.array(SquadCall) },
   'squadCalls.cancel': { params: ConversationRef.extend({ callId: z.string().uuid() }), result: SquadCall },
+  // A board task handed out by a conversation (feature task-calls): given to a saved agent
+  // (profileId) or an agent as it is (agent, with model, effort and provider), in some of the
+  // conversation's projects (its writable ones when left out), planning first where plan is set.
+  // ref: the caller's own; the same one again returns the task it made.
+  'taskCalls.dispatch': { params: ConversationRef.extend({ title: TaskCallTitle, brief: TaskCallBrief, projects: z.array(z.string().trim().min(1).max(4000)).min(1).max(MAX_TASK_REPOS).optional(),
+    profileId: z.string().uuid().optional(), ...DirectAgentCall.omit({ capability: true }).partial().shape, plan: z.boolean().optional(), ref: z.string().min(1).max(200), permissionMode: DelegationMode.optional() }), result: TaskCall },
+  // read: from the caller's own status tool, whose reading returns the outcomes it sees.
+  'taskCalls.list': { params: ConversationRef.extend({ read: z.boolean().optional() }), result: z.array(TaskCall) },
+  // A follow-up to the task's conversation: the caller's (by left out), or the user's sending it back at review.
+  'taskCalls.message': { params: ConversationRef.extend({ callId: z.string().uuid(), text: TaskCallMessageText, by: CallerQuestionAnswerer.optional() }), result: TaskCall },
+  'taskCalls.cancel': { params: ConversationRef.extend({ callId: z.string().uuid() }), result: TaskCall },
+  // The call a task's conversation (id) works on; null for one no conversation handed out.
+  'taskCalls.ofConversation': { params: ConversationRef, result: TaskCall.nullable() },
   'squads.list': { params: z.object({}), result: z.array(Squad) },
   'squads.create': { params: SquadFields, result: Squad },
   'squads.update': { params: SquadFields.safeExtend({ id: z.string().uuid() }), result: Squad },
@@ -633,7 +692,11 @@ export const rpcMethods = {
       // helper runs on its parent's. Needs model-providers.
       modelProvider: ModelProviderId.optional(),
       // The account it runs on, kept for it (conversations.setAccount). Needs conversation-accounts.
-      account: AgentAccountId.optional()
+      account: AgentAccountId.optional(),
+      // Opt this conversation out of platform coding rules (feature coding-rules).
+      codingRulesDisabled: z.boolean().optional(),
+      // Optional per-conversation rule subset selected at creation time; null/omitted uses default auto-matching.
+      codingRuleIds: z.array(z.string().uuid()).max(100).nullable().optional()
     }),
     result: Conversation
   },
@@ -699,6 +762,9 @@ export const rpcMethods = {
   'todos.list': { params: ConversationRef, result: TodoList },
   // Every conversation with something left to do, with its whole list, for the overview. Needs todo-overview.
   'todos.open': { params: z.object({}), result: z.array(z.object({ conversationId: z.string(), groups: TodoList })) },
+  // What the other runs of this conversation's routine left undone, only their open groups and undone
+  // items; none for a conversation no routine opened. Needs routine-todos.
+  'todos.routineOpen': { params: ConversationRef, result: z.array(z.object({ conversationId: z.string(), groups: TodoList })) },
   'todos.add': {
     params: ConversationRef.extend({
       title: TodoTitle,
@@ -1024,6 +1090,9 @@ export const rpcMethods = {
   'wechatRemote.confirmPairing': { params: z.object({ id: z.string().uuid(), conversationId: z.string().uuid() }), result: WechatRemoteStatus },
   'wechatRemote.bindConversation': { params: z.object({ conversationId: z.string().uuid(), retainAllowed: z.boolean().optional() }), result: WechatRemoteStatus },
   'wechatRemote.setConversationAccess': { params: z.object({ conversationId: z.string().uuid(), allowed: z.boolean() }), result: WechatRemoteStatus },
+  // The same for a saved agent, which WeChat then follows to whichever home conversation it has.
+  'wechatRemote.bindAgent': { params: z.object({ profileId: z.string().uuid(), retainAllowed: z.boolean().optional() }), result: WechatRemoteStatus },
+  'wechatRemote.setAgentAccess': { params: z.object({ profileId: z.string().uuid(), allowed: z.boolean() }), result: WechatRemoteStatus },
   'wechatRemote.setNotification': { params: z.object({ kind: WechatRemoteNotification, enabled: z.boolean() }), result: WechatRemoteStatus },
   'wechatRemote.setEnabled': { params: z.object({ enabled: z.boolean() }), result: WechatRemoteStatus },
   'wechatRemote.remove': { params: z.object({}), result: WechatRemoteStatus },
@@ -1067,6 +1136,31 @@ export const rpcMethods = {
   'chatCommands.save': { params: ChatCommandFields.extend({ id: z.string().uuid().optional() }), result: SavedChatCommand },
   'chatCommands.delete': { params: z.object({ id: z.string().uuid() }), result: Ok },
   'chatCommands.pin': { params: z.object({ id: z.string().uuid(), pinned: z.boolean() }), result: SavedChatCommand },
+  // Unified cross-agent coding rules (feature coding-rules), off by default in ChatSettings.
+  'codingRules.list': { params: z.object({}), result: z.array(CodingRule) },
+  'codingRules.save': { params: CodingRuleFields.extend({ id: z.string().uuid().optional() }), result: CodingRule },
+  'codingRules.delete': { params: z.object({ id: z.string().uuid() }), result: Ok },
+  'codingRules.reorder': { params: z.object({ ids: z.array(z.string().uuid()).max(200) }), result: z.array(CodingRule) },
+  'codingRules.preview': {
+    params: z.object({
+      projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS),
+      agent: AgentKind,
+      workMode: z.enum(['develop', 'readOnly']).default('develop'),
+      profileId: z.string().uuid().nullable().optional(),
+      allNativeFiles: z.boolean().optional(),
+      selectedRuleIds: z.array(z.string().uuid()).max(100).nullable().optional()
+    }),
+    result: CodingRulesPreview
+  },
+  // Fail-closed read of a discovered native rule file for one-click import into platform rules.
+  'codingRules.readNativeFile': {
+    params: z.object({
+      path: z.string().trim().min(1).max(4096),
+      projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS).optional()
+    }),
+    result: z.object({ path: z.string(), displayPath: z.string(), content: z.string() })
+  },
+  'codingRules.conversationSnapshots': { params: ConversationRef, result: ConversationRuleSnapshots },
   'sessions.attach': {
     params: SessionRef.extend({
       fromOffset: z.number().int().nonnegative().optional(),
@@ -1411,12 +1505,14 @@ export const rpcNotifications = {
   'mobile.routinesChanged': z.object({ routines: z.array(RoutineSummary) }),
   // A group chat changed: its state, its members' status, or a post was added or settled.
   'agentProfiles.changed': z.object({ profile: AgentProfile }),
+  'agentProfiles.deleted': z.object({ id: z.string().uuid() }),
   // Every group (agentGroups.list) whenever one is made, renamed or deleted.
   'agentGroups.changed': z.object({ groups: z.array(AgentGroup) }),
   // Only that it changed: a client showing that agent's memory lists it again.
   'agentMemories.changed': z.object({ profileId: z.string() }),
   'agentCalls.changed': z.object({ call: AgentCall }),
   'squadCalls.changed': z.object({ call: SquadCall }),
+  'taskCalls.changed': z.object({ call: TaskCall }),
   'squads.changed': z.object({ squad: Squad }),
   'squads.runChanged': z.object({ run: SquadRun }),
   'discussions.changed': z.object({ discussion: Discussion }),
@@ -1453,6 +1549,8 @@ export const rpcNotifications = {
   // Only that it changed: a client asks again for what it shows.
   'browserHistory.changed': z.object({}),
   'chatCommands.changed': z.object({ commands: z.array(SavedChatCommand) }),
+  'codingRules.changed': z.object({ rules: z.array(CodingRule) }),
+  'codingRules.snapshotsChanged': z.object({ conversationId: z.string() }),
   // The hosted browser: its status to every connection; a conversation's tabs to the connections
   // watching them (browser.watch).
   'browser.changed': z.object({ status: BrowserStatus }),

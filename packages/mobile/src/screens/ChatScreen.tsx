@@ -5,12 +5,13 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as ImagePicker from 'expo-image-picker'
 import { ArrowUp, ChevronDown, MessageSquare, Plus, SlidersHorizontal, Square, Users, X } from 'lucide-react-native'
-import { MAX_CHAT_IMAGES, chatItemKey, conversationAsking, conversationWaiting, conversationWorking, formatTokens, isSubagent, type ChatContextUse, type ChatItem, type ChatOption, type Conversation } from '@antumi/protocol'
+import { MAX_CHAT_IMAGES, agentQuestionCallIds, chatItemKey, formatTokens, isSubagent, type ChatContextUse, type ChatItem, type ChatOption, type Conversation } from '@antumi/protocol'
 import {
   ApprovalDock, AssistantText, ChatImageView, ChatNotice, NoticeLine, ProjectRoots, QuestionDock, ReasoningLine, RequestLine, TodosCard, ToolGroup, TurnEnd, TurnHead, UsageLimitLine, UserMessage,
   WorkingLine, type Tool
 } from '../components/chat'
 import { ComposerInput, expandSaved, useSavedCommands } from '../components/ComposerInput'
+import { CallerQuestionsDock, DelegationQuestions, HandedOutContext, TaskReviews, WaitersDock, useHandedOut } from '../components/handed-out'
 import { ChoiceList, Sheet } from '../components/sheet'
 import { EmptyState, IconButton, Muted, Screen, confirmTap, tap } from '../components/ui'
 import { t } from '../i18n'
@@ -20,6 +21,7 @@ import { agentName, effortName, modeName, where } from '../labels'
 import { pop, push, useNavigation } from '../navigation'
 import { canHandOff, canOperate, cancelQueued, computerOf, EMPTY_DRAFT, interrupt, isCurrentPairing, loadOlder, releaseQueued, restoreDelivery, synchronizeDelivery, submitDraft, setDraft, setDraftText, setOption, unwatch, uploadImage, useSession, viewsOnly, watch } from '../session'
 import { withDeliveries } from '../chat-deliveries'
+import { composerBusy, turnRunning } from '../conversation-actions'
 import { openRequest } from '../open-request'
 import { showingConversation } from '../push'
 import { radius, space, type, useTheme } from '../theme'
@@ -93,7 +95,8 @@ function rowsOf(items: readonly ChatItem[], working: boolean, docked: ChatItem |
 
 function ItemView({ item, conversation }: { item: ChatItem; conversation: Conversation }) {
   switch (item.kind) {
-    case 'user': return <DeliveryMessage item={item} conversation={conversation} />
+    // Questions its members or tasks asked it read as a row, answered in its place where still open.
+    case 'user': return agentQuestionCallIds(item).length > 0 ? <DelegationQuestions item={item} /> : <DeliveryMessage item={item} conversation={conversation} />
     case 'assistant': return <AssistantText text={item.text} />
     case 'reasoning': return <ReasoningLine item={item} />
     case 'approval':
@@ -190,8 +193,8 @@ function Composer({ conversation, state, canInsert, onOptions }: { conversation:
   const saved = useSavedCommands(conversation.projectPaths)
   const setText = (next: string) => setDraftText(conversation.id, next)
   const [uploading, setUploading] = useState(false)
-  // Only background work left running: the turn is over and a message starts the next one.
-  const running = conversationWorking(conversation) && !conversation.chat?.betweenTurns
+  // Only the turn counts: an open delegation, or background work between two turns, leaves a message to start the next one.
+  const running = composerBusy(conversation)
   const empty = !text.trim() && images.length === 0
   const canSend = !empty && !uploading
   const picking = useRef(false)
@@ -300,23 +303,6 @@ function openCaller(id: string): void {
   else push({ name: 'chat', id })
 }
 
-// Members this conversation delegated to that wait on the user, each a way into its chat to answer.
-function DelegatesWaiting({ id }: { id: string }) {
-  const theme = useTheme()
-  const conversations = useSession((s) => s.conversations)
-  const waiting = useMemo(() => Object.values(conversations).filter((each) => each.parentConversationId === id && (conversationWaiting(each) || conversationAsking(each))), [conversations, id])
-  if (waiting.length === 0) return null
-  return (
-    <View style={[styles.delegates, { borderTopColor: theme.border }]}>
-      {waiting.map((each) => (
-        <Pressable key={each.id} accessibilityRole="button" onPress={() => { tap(); push({ name: 'chat', id: each.id }) }}>
-          <NoticeLine tone="warning" more text={t(each.chat?.request?.kind === 'question' ? 'delegateAsks' : 'delegateNeedsApproval', { name: each.title || where(each) })} />
-        </Pressable>
-      ))}
-    </View>
-  )
-}
-
 export function ChatScreen({ id }: { id: string }) {
   const theme = useTheme()
   const conversation = useSession((s) => s.conversations[id])
@@ -337,8 +323,10 @@ export function ChatScreen({ id }: { id: string }) {
   const request = useMemo(() => openRequest(items), [items])
   const state = useMemo(() => latestState(items), [items])
   // A question asked in passing leaves the agent at work.
-  const working = conversation ? conversationWorking(conversation) && (!request || (request.kind === 'question' && request.async === true)) : false
+  const working = conversation ? turnRunning(conversation) && (!request || (request.kind === 'question' && request.async === true)) : false
   const rows = useMemo(() => rowsOf(items, working, request).reverse(), [items, working, request])
+  // A delegated member's chat hands nothing out of its own.
+  const handedOut = useHandedOut(id, Boolean(conversation && !conversation.parentConversationId))
   if (!conversation) {
     // Opened from a push, the conversation arrives once the computer is reached.
     return <Screen title={t('appName')} onBack={() => pop()}><Muted>{t(status === 'connecting' ? 'connecting' : 'noConversations')}</Muted></Screen>
@@ -363,6 +351,7 @@ export function ChatScreen({ id }: { id: string }) {
       </>}
     >
       <ProjectRoots.Provider value={conversation.projectPaths}>
+      <HandedOutContext.Provider value={handedOut}>
       <KeyboardLift>
         <FlatList
           inverted
@@ -386,7 +375,9 @@ export function ChatScreen({ id }: { id: string }) {
           ) : undefined}
         />
         <QueuedMessages conversation={conversation} state={state} canInsert={canInsert} />
-        <DelegatesWaiting id={conversation.id} />
+        <TaskReviews handedOut={handedOut} />
+        <WaitersDock id={conversation.id} handedOut={handedOut} />
+        <CallerQuestionsDock handedOut={handedOut} />
         {request && request.kind === 'approval' ? <ApprovalDock key={request.requestId} item={request} conversation={conversation} /> : null}
         {request && request.kind === 'question' ? <QuestionDock key={request.requestId} item={request} conversation={conversation} /> : null}
         {caller ? (
@@ -397,6 +388,7 @@ export function ChatScreen({ id }: { id: string }) {
           <View style={[styles.viewOnly, { borderTopColor: theme.border }]}><Muted center>{t('viewOnly')}</Muted></View>
         ) : null}
       </KeyboardLift>
+      </HandedOutContext.Provider>
       </ProjectRoots.Provider>
       {options && !caller && (state || handoff) ? <OptionsSheet conversation={conversation} state={state} handoff={handoff} onClose={() => setOptions(false)} /> : null}
     </Screen>
@@ -432,6 +424,5 @@ const styles = StyleSheet.create({
   insert: { height: 36, justifyContent: 'center', borderRadius: radius.pill, paddingHorizontal: space.sm },
   send: { width: 36, height: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', marginLeft: 'auto' },
   viewOnly: { borderTopWidth: StyleSheet.hairlineWidth, padding: space.lg },
-  link: { textAlign: 'center', fontWeight: '600' },
-  delegates: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.sm }
+  link: { textAlign: 'center', fontWeight: '600' }
 })

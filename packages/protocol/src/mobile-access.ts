@@ -27,12 +27,23 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // A conversation's to-dos, as its inspector shows them on the computer.
   'todos.list': 'view',
   'agentCalls.list': 'view',
+  // Saved agents and what they have on their hands (agent-mobile); setting them up stays on the
+  // computer. The tasks a conversation handed out, as its acceptance cards show them.
+  'agentProfiles.list': 'view',
+  'agentProfiles.work': 'view',
+  'taskCalls.list': 'view',
   // A phone that only views is told of conversations too.
   'mobile.pushKey': 'view',
   'mobile.setPush': 'view',
   'mobile.setOfflineAlerts': 'view',
   'mobile.chatDefaults': 'view',
   'conversations.respond': 'operate',
+  // An agent's home conversation, only where it has one: opening one anew stays on the computer.
+  'agentProfiles.openHome': 'operate',
+  // The user answering a member's or handed-out task's question in its caller's place, and
+  // sending a handed-out task back from its acceptance card; core takes neither as the caller.
+  'agentCalls.reply': 'operate',
+  'taskCalls.message': 'operate',
   'conversations.send': 'operate',
   'conversations.cancelQueued': 'operate',
   'conversations.sendQueued': 'operate',
@@ -92,6 +103,9 @@ export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<Rp
   'usage.changed',
   'quota.alert',
   'agentCalls.changed',
+  'agentProfiles.changed',
+  'agentProfiles.deleted',
+  'taskCalls.changed',
   'todos.changed'
 ])
 

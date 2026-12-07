@@ -15,6 +15,10 @@ export const kimi: AgentAdapter = {
     const generic = [path.join(os.homedir(), '.config', 'agents', 'skills'), path.join(os.homedir(), '.agents', 'skills')].find((dir) => existsSync(dir))
     return [...['.kimi', '.claude', '.codex'].map((folder) => path.join(os.homedir(), folder, 'skills')), ...(generic ? [generic] : [])]
   },
+  nativeRuleFiles: () => [
+    { path: path.join(os.homedir(), '.kimi', 'AGENTS.md'), kind: 'AGENTS.md' },
+    { path: path.join(os.homedir(), '.kimi', 'rules'), kind: 'rules' }
+  ],
   transcripts: kimiTranscripts(),
   maintenance: { packageName: '@moonshot-ai/kimi-code' },
   createDriver: (stageId, options) => new AcpDriver(kimiDialect, stageId, options),

@@ -1,7 +1,7 @@
 import { relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Task } from '@antumi/protocol'
-import { agentCallsNote, agentPrompt, chatPlanPrompt, chatStartPrompt, knowledgeBaseNote, startNote, teamCallsNote, withoutStartNote } from './agent-prompt'
+import { agentCallsNote, askCallerNote, callerQuestionsNote, coordinatorNote, handedOutNote, handedOutTaskNote, agentPrompt, chatPlanPrompt, chatStartPrompt, knowledgeBaseNote, startNote, teamCallsNote, withoutStartNote } from './agent-prompt'
 import { memoryNote } from './agent-memory-note'
 import { PLAN_NOTE } from './plan-replies'
 import { MEMORY_NOTE_TOOL } from '@antumi/protocol'
@@ -83,6 +83,56 @@ describe('startNote', () => {
   })
 })
 
+describe('what a caller and the task it handed out are told', () => {
+  it('sends follow-ups to what has the work, and tasks only where it may hand them out', () => {
+    const own = (name: string) => name
+    expect(handedOutNote(own, true)).toContain('任务用 antumi_task_message')
+    expect(handedOutNote(own, true)).toContain('antumi_task_dispatch')
+    expect(handedOutNote(own, false)).not.toContain('antumi_task')
+    expect(handedOutNote(own, false)).toContain('antumi_agent_steer')
+  })
+  it('tells the task who reads it, that a plan it gives is approved by itself, and that its turn\'s end hands it in', () => {
+    expect(handedOutTaskNote('主会话', true)).toContain('计划会自动批准')
+    expect(handedOutTaskNote('主会话', false)).toContain('直接开始实现')
+    expect(handedOutTaskNote('主会话', false)).toContain('自动提交验收')
+  })
+})
+
+describe('what an agent that only coordinates is told', () => {
+  const own = (name: string) => name
+  it('says it does not change the projects, whatever its mode allows, and how code work goes out', () => {
+    const note = coordinatorNote(own, { delegates: true, tasks: true })
+    expect(note).toContain('即使当前权限允许')
+    expect(note).toContain('antumi_task_dispatch')
+    expect(note).toContain('只读委派')
+    expect(note).toContain('不要派会在这里改文件的开发委派')
+    expect(note).toContain('自己做')
+    expect(coordinatorNote(own, { delegates: true, tasks: false })).not.toContain('antumi_task')
+  })
+  it('does as the user asks where they insist on its own edit, but not for a scheduled run or a chat platform\'s asker', () => {
+    const note = coordinatorNote(own, { delegates: true, tasks: true })
+    expect(note).toContain('用户本人明确要你亲手改')
+    expect(note).toContain('可以派成任务交给别人做')
+    expect(note).toContain('「你自己直接改」，就照用户说的自己改')
+    expect(note).toContain('用户本人的话优先于这段说明')
+    // Not standing leave: the next code work goes out again.
+    expect(note).toContain('这只管那一件：之后的代码活照旧派出去')
+    expect(note).toContain('「这是我预约的……」')
+    expect(note).toContain('聊天平台上别人提的要求')
+    expect(coordinatorNote(own, { delegates: true, tasks: false })).toContain('可以交给团队做')
+    expect(coordinatorNote(own, { delegates: false, tasks: true })).toContain('可以只把要改的写清楚')
+  })
+  it('only looks and reports where it may hand nothing out', () => {
+    const note = coordinatorNote(own, { delegates: false, tasks: true })
+    expect(note).toContain('这里不能派活')
+    expect(note).not.toContain('antumi_task_dispatch')
+  })
+  it('comes off a first message as the other start notes do', () => {
+    const note = coordinatorNote(own, { delegates: true, tasks: true })
+    expect(withoutStartNote(`${note}\n\n${handedOutNote(own, true)}\n\n你好`)).toBe('你好')
+  })
+})
+
 describe('withoutStartNote: what a message carried ahead of the user’s words, taken off', () => {
   const own = (name: string) => name
   const TEAM_CALLS_NOTE = teamCallsNote(own)
@@ -91,10 +141,12 @@ describe('withoutStartNote: what a message carried ahead of the user’s words, 
   const role = '你是用户配置的智能体「审阅员」。\n只读审阅代码。\n\n先看测试。'
 
   it('takes off every kind of note Antumi sends ahead of a first message, in the order it sends them, leaving the user’s words', () => {
-    const note = startNote({ instructions: [role, agentCallsNote(own, MEMORY_NOTE_TOOL), TEAM_CALLS_NOTE, memory].join('\n\n'), knowledgeBase: base, stepProgress: true, todos: true })!
+    const note = startNote({ instructions: [role, agentCallsNote(own, MEMORY_NOTE_TOOL), callerQuestionsNote(own), TEAM_CALLS_NOTE, handedOutNote((name) => `mcp__antumi__${name}`, true), memory].join('\n\n'), knowledgeBase: base, stepProgress: true, todos: true })!
     expect(withoutStartNote(`${note}\n\n你好`)).toBe('你好')
     expect(withoutStartNote(`${note}\n\n${PLAN_NOTE}\n\n先看看代码`)).toBe('先看看代码')
     expect(withoutStartNote(`${agentCallsNote(own, null)}\n\n看一下\n\n第二段`)).toBe('看一下\n\n第二段')
+    // A member's: its role, then how it asks its caller, under whatever names its tools go by.
+    expect(withoutStartNote(`${role}\n\n${askCallerNote((name) => `mcp__antumi__${name}`)}\n\n看一下`)).toBe('看一下')
   })
 
   it('leaves the user’s own words whole: one that quotes a note, one with no note, and a note in the middle', () => {
@@ -123,6 +175,13 @@ describe('withoutStartNote: what a message carried ahead of the user’s words, 
     expect(withoutStartNote(`${role}\n\n${TEAM_CALLS_NOTE}\n\n问题`)).toBe('问题')
     // A role note with no other known note after it cannot be told from the user's words: it is left as it is.
     expect(withoutStartNote(`${role}\n\n问题`)).toBe(`${role}\n\n问题`)
+  })
+
+  it('strips an injected coding rules block ahead of role and tool notes without touching user quotes', () => {
+    const rules = '<antumi_rules>\n## Global\nAlways run tests.\n</antumi_rules>'
+    expect(withoutStartNote(`${rules}\n\n${role}\n\n${agentCallsNote(own, null)}\n\n你好`)).toBe('你好')
+    expect(withoutStartNote(`${rules}\n\n问题`)).toBe('问题')
+    expect(withoutStartNote(`请看这段：\n\n${rules}\n\n行不行`)).toBe(`请看这段：\n\n${rules}\n\n行不行`)
   })
 })
 

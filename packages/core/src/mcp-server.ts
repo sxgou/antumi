@@ -1,5 +1,7 @@
 import { teamToolsOverCore } from './mcp-team-tools'
-import { agentToolsOverCore } from './mcp-agent-tools'
+import { agentToolsOverCore, askCallerToolOverCore } from './mcp-agent-tools'
+import { workToolsOverCore } from './mcp-work-tools'
+import { taskCallToolsOverCore } from './mcp-task-call-tools'
 import { bookmarkToolsOverCore } from './mcp-bookmark-tools'
 import { imageToolsOverCore } from './mcp-image-tools'
 import { videoToolsOverCore } from './mcp-video-tools'
@@ -102,6 +104,12 @@ export type McpTools = {
   history?: HistoryTools
   teams?: ReturnType<typeof teamToolsOverCore>
   agents?: ReturnType<typeof agentToolsOverCore>
+  // What the conversation handed out, there where it may delegate on a core that lists it.
+  work?: ReturnType<typeof workToolsOverCore>
+  // The board tasks it hands out, there likewise on a core with task-calls.
+  tasks?: ReturnType<typeof taskCallToolsOverCore>
+  // A delegated member's question to its caller, there for a member on a core that takes them.
+  askCaller?: ReturnType<typeof askCallerToolOverCore>
   squad?: SquadTools
   management?: Awaited<ReturnType<typeof managementToolsOverCore>>
   // The agent's own in-place step checklist, for agents whose headless wire omits a native one.
@@ -145,7 +153,7 @@ const describe = (error: unknown) => (error instanceof Error ? error.message : S
 // arguments are the model's to fix, so they come back as a tool error it can read.
 type ToolEntry = { spec: object & { name: string }; run(args: Record<string, unknown>): Promise<McpResult> }
 
-function toolTable({ preview, previewDirectory, browser, bookmarks, images, videos, terminal, history, squad, agents, teams, management, stepProgress, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
+function toolTable({ preview, previewDirectory, browser, bookmarks, images, videos, terminal, history, squad, agents, work, tasks, askCaller, teams, management, stepProgress, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
   const entries: ToolEntry[] = [
     {
       spec: previewDirectory ? {
@@ -223,6 +231,11 @@ function toolTable({ preview, previewDirectory, browser, bookmarks, images, vide
   }
   if (squad) entries.push(...squad)
   if (agents) entries.push(...agents)
+  if (work) entries.push(...work)
+  // Handing a task out is refused for a caller that only reads, with the reason, as delegating to write is.
+  if (tasks) entries.push(...tasks)
+  // Asking changes nothing: a read-only member asks too.
+  if (askCaller) entries.push(...askCaller)
   if (teams) entries.push(...teams)
   if (management) entries.push(...management.filter((entry) => !planOnly || entry.spec.annotations.readOnlyHint))
   if (stepProgress) entries.push(...stepProgress)
@@ -386,7 +399,7 @@ export async function serveMcp(home: string | undefined, conversationId?: string
     // A task from a chat platform has no issue, but its summary goes back to the thread it came from.
     const chat = view?.supported !== true && view?.reportable === true
     const writeback = (view?.supported === true && (view.comments || rpc.features.includes('source-auto-fix'))) || chat || (!!conversation.autoInvestigationId && rpc.features.includes('source-auto-fix'))
-    return { ...conversationToolLimits(conversation), discussion: Boolean(conversation.discussionId), agent: conversation.agent, run, features: rpc.features, writeback, audience: chat ? 'chat' as const : 'issue' as const, hubTasks: !!conversation.autoInvestigationId && !conversation.taskId && rpc.features.includes('source-hub-tasks'), delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)), memory: await conversationMemory(rpc, conversationId) }
+    return { ...conversationToolLimits(conversation), discussion: Boolean(conversation.discussionId), agent: conversation.agent, run, features: rpc.features, writeback, audience: chat ? 'chat' as const : 'issue' as const, hubTasks: !!conversation.autoInvestigationId && !conversation.taskId && rpc.features.includes('source-hub-tasks'), delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)), asks: rpc.features.includes('agent-call-questions') && (Boolean(conversation.agentCallId) || (Boolean(conversation.taskId) && rpc.features.includes('task-calls') && await rpc.call('taskCalls.ofConversation', { id: conversationId }).then((call) => call !== null, () => false))), memory: conversation.discussionId ? null : await conversationMemory(rpc, conversationId) }
   }) : null
   const attachments = new AttachmentStore(antumiPaths(home).attachments)
   const previewDirectory = conversationId && scope?.features.includes('scoped-agent-previews')
@@ -397,8 +410,11 @@ export async function serveMcp(home: string | undefined, conversationId?: string
     ...(conversationId ? { gate: processGate(() => withCore((rpc) => askOwnsProcess(rpc, conversationId, process.pid))) } : {}),
     ...(conversationId ? { management: await managementToolsOverCore(withCore, conversationId, planOnly) } : {}),
     ...(conversationId && scope?.run ? { squad: squadToolsOverCore(withCore, conversationId, scope.run) } : {}),
-    ...(conversationId && scope?.delegate && scope.features.includes('squad-calls') ? { teams: teamToolsOverCore(withCore, conversationId) } : {}),
+    ...(conversationId && scope?.delegate && scope.features.includes('squad-calls') ? { teams: teamToolsOverCore(withCore, conversationId, scope.features) } : {}),
     ...(conversationId && scope?.delegate ? { agents: agentToolsOverCore(withCore, conversationId, scope.features) } : {}),
+    ...(conversationId && scope?.delegate && scope.features.includes('agent-work-tools') ? { work: workToolsOverCore(withCore, conversationId) } : {}),
+    ...(conversationId && scope?.delegate && scope.features.includes('task-calls') ? { tasks: taskCallToolsOverCore(withCore, conversationId, scope.features) } : {}),
+    ...(conversationId && scope?.asks ? { askCaller: askCallerToolOverCore(withCore, conversationId) } : {}),
     initialized,
     ...(listed ? { listed } : {}),
     ...(conversationId && previewDirectory

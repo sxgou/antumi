@@ -26,9 +26,10 @@ function normalized(path: string): string {
   return prefix + parts.join('/')
 }
 
+const isAbsolute = (path: string) => /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
+
 function absoluteFile(path: string, cwd: string): string {
-  const absolute = /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path)
-  return normalized(absolute ? path : `${cwd.replace(/[\\/]+$/, '')}/${path}`)
+  return normalized(isAbsolute(path) ? path : `${cwd.replace(/[\\/]+$/, '')}/${path}`)
 }
 
 function within(file: string, folder: string): boolean {
@@ -51,4 +52,21 @@ export function locateInspectorFile(path: string, cwd: string, projects: readonl
   // Core can still find files outside a selected subfolder but inside its git repository.
   const project = matching[0] ?? projects[0]
   return project ? { project: project.project, file } : null
+}
+
+// Where the file the inspector shows sits among the changes. A turn names it by its absolute path,
+// git from the repository's root, which the desktop does not know: the folder or one above it.
+// Among the changes the path could be there, only a single one counts.
+export function changedFileIndex(entries: readonly { project: string; file: string }[], shown: { project: string; file: string }, folder: string): number {
+  if (!isAbsolute(shown.file)) return entries.findIndex((entry) => entry.project === shown.project && entry.file === shown.file)
+  const file = normalized(shown.file)
+  const base = normalized(folder)
+  const fold = (value: string) => /^[a-z]:\/|^\/\//i.test(file) ? value.toLowerCase() : value
+  const fits = entries.flatMap((entry, index) => {
+    const suffix = `/${entry.file}`
+    if (entry.project !== shown.project || !fold(file).endsWith(fold(suffix))) return []
+    const root = file.slice(0, -suffix.length) || '/'
+    return fold(root) === fold(base) || within(base, root) ? [index] : []
+  })
+  return fits.length === 1 ? fits[0] ?? -1 : -1
 }

@@ -2,12 +2,35 @@ import { z } from 'zod'
 import { AgentKind } from './agent'
 import { SkillRef } from './skills'
 import { ModelProviderId } from './model-provider'
+import { MAX_TASK_REPOS } from './task'
 import { UsageWindow } from './usage'
+import { CallerQuestion, MAX_CALLER_QUESTIONS } from './caller-question'
 
 // The modes a developing profile may be set to work in when delegated to, least to most left to it.
 export const DELEGATION_MODES = ['ask', 'acceptEdits', 'auto', 'bypass'] as const
 export const DelegationMode = z.enum(DELEGATION_MODES)
 export type DelegationMode = z.infer<typeof DelegationMode>
+
+// What the user lets an agent do, wherever it runs (feature agent-permissions; the rules read them
+// through agent-permissions.ts). Each one left out, the agent goes as it did before there were any.
+// Only the user sets them: Antumi's MCP tools don't.
+export const AgentPermissions = z.object({
+  // The mode it works in whoever calls it, and whether or not anyone watches. With nobody
+  // watching, one other than bypass waits for the user instead of being answered for them.
+  mode: DelegationMode.optional(),
+  // What it was before each connection had its own (ChannelFields.open): read once to upgrade its
+  // connections, and kept as it was for clients from before. Core no longer writes or reads it.
+  channels: z.enum(['locked', 'open']).optional(),
+  // A run of it nobody watches may delegate and call teams.
+  unattendedDelegation: z.boolean().optional(),
+  // direct: what it saves to its memory takes effect at once, even where it would wait for the user.
+  memory: z.enum(['confirm', 'direct']).optional()
+})
+export type AgentPermissions = z.infer<typeof AgentPermissions>
+
+// Ids stored as they are, so a client that does not know one draws the face it would have anyway.
+export const AgentProfileAvatar = z.object({ mascot: z.string().min(1).max(40), color: z.string().min(1).max(40) })
+export type AgentProfileAvatar = z.infer<typeof AgentProfileAvatar>
 
 export const AgentProfileFields = z.object({
   name: z.string().trim().min(1).max(60),
@@ -26,7 +49,26 @@ export const AgentProfileFields = z.object({
   callableProfiles: z.array(z.string().uuid()).max(100).default([]),
   callableSquads: z.array(z.string().uuid()).max(100).default([]),
   // Entry points share a role; channel runs always have their own restricted capabilities.
-  audience: z.enum(['user', 'channels', 'both']).default('user')
+  audience: z.enum(['user', 'channels', 'both']).default('user'),
+  // Left out by a writer that does not know them (a client from before, an import), which keeps
+  // what the agent has; null takes them all away. Core keeps mode and delegationMode the same
+  // (savedPermissions). Older cores leave it out.
+  permissions: AgentPermissions.nullable().optional(),
+  // The projects its home conversation works in (feature agent-home); left out or empty, a folder
+  // of its own. A writer that does not know the field keeps what the agent has.
+  projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS).optional(),
+  // A developing agent that only coordinates (feature agent-coordinator): its conversations read
+  // the projects and hand code work out as tasks (agent-coordinator.ts). Only the user sets it; a
+  // writer that does not know the field keeps what the agent has.
+  coordinator: z.boolean().optional(),
+  // The face the user rerolled for it (feature agent-avatar), by mascot and colour id; left out,
+  // its face comes from its id. Only the desktop sets it, Antumi's MCP tools don't; a writer that
+  // does not know the field keeps what the agent has.
+  avatar: AgentProfileAvatar.optional(),
+  // Whether conversations running as this saved agent inherit platform coding rules when enabled
+  // globally (feature coding-rules); left out means true. A writer that does not know the field
+  // keeps what the agent has.
+  inheritCodingRules: z.boolean().optional()
 })
 export type AgentProfileFields = z.input<typeof AgentProfileFields>
 
@@ -37,8 +79,12 @@ export function forChannels(profile: { audience?: 'user' | 'channels' | 'both' }
 export function allowsChannels(profile: { audience?: 'user' | 'channels' | 'both' }): boolean {
   return profile.audience === 'channels' || profile.audience === 'both'
 }
+// homeConversationId: its home conversation, the one that stays (feature agent-home): where the
+// user finds it, and where a routine may send its runs. Core opens and names it; no client or tool
+// sets it. Null or left out, it has none yet.
 export const AgentProfile = AgentProfileFields.extend({
   id: z.string().uuid(), archivedAt: z.number().nullable(), createdAt: z.number(), updatedAt: z.number(),
+  homeConversationId: z.string().uuid().nullable().optional(),
   // The group it is filed under (feature agent-groups); null or left out, none. Not a field the
   // editor saves: only agentProfiles.setGroup, and agentProfiles.save on creating, set it.
   groupId: z.string().uuid().nullable().optional()
@@ -62,6 +108,12 @@ export const DelegationTarget = z.object({
   modelProvider: ModelProviderId.nullable().optional()
 })
 export type DelegationTarget = z.infer<typeof DelegationTarget>
+export const AgentProfileDeletionBlocker = z.object({
+  kind: z.enum(['conversation', 'delegation', 'task', 'team', 'routine', 'source', 'discussionPreset', 'channel']),
+  name: z.string()
+})
+export type AgentProfileDeletionBlocker = z.infer<typeof AgentProfileDeletionBlocker>
+
 export const DirectAgentCall = z.object({
   agent: AgentKind,
   modelProvider: ModelProviderId.nullable().optional(),
@@ -136,6 +188,9 @@ export const AgentCall = z.object({
   // How many of its attempts were the user redirecting it, which do not count against
   // MAX_AGENT_CALL_RESUMES. Older cores leave it out, and count them.
   redirects: z.number().int().nonnegative().optional(),
+  // What the member asked its caller, and the answers (feature agent-call-questions): the call is
+  // awaiting while one is open. Older cores leave it out.
+  questions: z.array(CallerQuestion).max(MAX_CALLER_QUESTIONS).optional(),
   createdAt: z.number(), updatedAt: z.number()
 })
 export type AgentCall = z.infer<typeof AgentCall>
@@ -186,5 +241,7 @@ export type AgentCallResumeCheck = z.infer<typeof AgentCallResumeCheck>
 
 export const AGENT_CALL_TOOLS = {
   list: 'antumi_agent_list', dispatch: 'antumi_agent_dispatch', status: 'antumi_agent_status', cancel: 'antumi_agent_cancel', resume: 'antumi_agent_resume',
-  steer: 'antumi_agent_steer'
+  steer: 'antumi_agent_steer',
+  // agent-call-questions: the caller answers a member's question; the member asks with askCaller.
+  reply: 'antumi_agent_reply', askCaller: 'antumi_ask_caller'
 } as const

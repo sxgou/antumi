@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@antumi/protocol'
-import { canArchiveConversation, canManageConversation } from './conversation-actions'
+import { canArchiveConversation, canManageConversation, composerBusy, turnRunning } from './conversation-actions'
 
 const conversation: Conversation = {
   id: 'conversation', title: '', titleLocked: false, agent: 'codex', workspacePath: '/project', projectPaths: ['/project'],
@@ -26,5 +26,30 @@ describe('mobile conversation actions', () => {
     }
     expect(canArchiveConversation({ ...conversation, starting: true })).toBe(false)
     expect(canArchiveConversation({ ...conversation, chat: null })).toBe(false)
+  })
+})
+
+describe('a conversation at work, as the composer reads it', () => {
+  const delegating = { open: 1, awaiting: 1, writing: false }
+
+  it('follows the turn alone, so an open delegation on an idle conversation is not busy', () => {
+    const idle = { ...conversation, delegation: delegating }
+    expect(turnRunning(idle)).toBe(false)
+    expect(composerBusy(idle)).toBe(false)
+    expect(composerBusy({ ...conversation, chat: null })).toBe(false)
+  })
+
+  it.each(['running', 'awaiting'] as const)('is busy in a turn that is %s, delegating or not', (turn) => {
+    for (const delegation of [undefined, delegating]) {
+      const busy = { ...conversation, chat: { turn }, delegation }
+      expect(turnRunning(busy)).toBe(true)
+      expect(composerBusy(busy)).toBe(true)
+    }
+  })
+
+  it('leaves a message to start the next turn where only background work runs between turns', () => {
+    const between = { ...conversation, chat: { turn: 'running' as const, betweenTurns: true } }
+    expect(turnRunning(between)).toBe(true)
+    expect(composerBusy(between)).toBe(false)
   })
 })

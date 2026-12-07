@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import type { AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { parseCodexQuick } from '../../model-metering'
@@ -8,6 +10,13 @@ import { readTraeUsage } from './trae-usage'
 
 export const trae: AgentAdapter = {
   kind: 'trae',
+  nativeRuleFiles: (env) => {
+    const root = env.TRAE_HOME || path.join(os.homedir(), '.trae')
+    return [
+      { path: path.join(root, 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(root, 'rules'), kind: 'rules' }
+    ]
+  },
   // Its installer keeps each release under ~/.local/share/traecli, which `traecli update` replaces;
   // the latest stable public release is in the installer's own metadata.
   maintenance: { native: {

@@ -16,6 +16,7 @@ import { restoreStatusBar } from './status-bar'
 import { checkDaily } from './updates'
 import { useTheme } from './theme'
 import { DelegationsScreen } from './screens/DelegationsScreen'
+import { AgentScreen, AgentsScreen } from './screens/AgentsScreen'
 import { ChatScreen } from './screens/ChatScreen'
 import { ComputersScreen } from './screens/ComputersScreen'
 import { ConversationsScreen } from './screens/ConversationsScreen'
@@ -36,6 +37,8 @@ function CurrentScreen() {
     case 'conversations': return <ConversationsScreen />
     case 'routine': return <RoutineScreen key={route.id} id={route.id} />
     case 'delegations': return <DelegationsScreen id={route.id} />
+    case 'agents': return <AgentsScreen />
+    case 'agent': return <AgentScreen id={route.id} />
     case 'chat': return <ChatScreen id={route.id} />
     case 'handoff': return <HandoffScreen id={route.id} />
     case 'new': return <NewConversationScreen />

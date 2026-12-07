@@ -1,12 +1,12 @@
 import { useEffect, useId, useState } from 'react'
-import { ChatPermissionMode, checkStartMode, defaultStartMode, squadModes, startModes, type SourceTaskDraft, type TaskSource } from '@antumi/protocol'
+import { ChatPermissionMode, checkStartMode, defaultStartMode, sourceStartMode, squadModes, startModes, type SourceTaskDraft, type TaskSource } from '@antumi/protocol'
 import { resolveModel, useProviderCatalog } from '../agent-models'
 import { perform, selectTask, setNewTaskOpen, useCore } from '../core-store'
 import { t } from '../i18n'
 import { agentLabel } from '../labels'
 import { resolveSquadRoster, squadModeLabel } from '../squads'
 import { ChatMarkdown } from './ChatMarkdown'
-import { modeOptions, useAgentBackend, type RepairPermission } from './ChatOptionsBar'
+import { modeLabel, modeOptions, useAgentBackend, type RepairPermission } from './ChatOptionsBar'
 
 function useSourceTaskDraft(id: string | null) {
   const rpc = useCore((s) => s.rpc)
@@ -48,7 +48,8 @@ export function SourceTaskDraftLink({ id, source }: { id: string; source: TaskSo
   return <button type="button" className="link-button" onClick={() => editDraft(id, source, draft)}>{t('SourceTaskDraft.review')}</button>
 }
 
-export function useSourceRepair(id: string, source: TaskSource | null, started: boolean, blocked: boolean) {
+// hubMode: the mode the analysis conversation is in, which a task given to an agent with none set follows.
+export function useSourceRepair(id: string, source: TaskSource | null, started: boolean, blocked: boolean, hubMode: string | null) {
   const rpc = useCore((s) => s.rpc)
   const canStart = Boolean(source && rpc?.features.includes('source-start-repair'))
   const draft = useSourceTaskDraft(canStart && !started ? id : null)
@@ -69,6 +70,8 @@ export function useSourceRepair(id: string, source: TaskSource | null, started: 
   const backend = useAgentBackend(agent)
   const squad = useCore((s) => squadId ? s.squads[squadId] : undefined)
   const profiles = useCore((s) => squadId ? s.agentProfiles : null)
+  const profileId = configured ? configured.profileId : draft?.task.profileId
+  const given = useCore((s) => profileId ? s.agentProfiles[profileId] : undefined)
   if (!showStart || !source || !tasks) return started && configured ? { configured } : null
 
   const { model } = resolveModel(catalog, { model: launch?.model ?? undefined })
@@ -79,8 +82,11 @@ export function useSourceRepair(id: string, source: TaskSource | null, started: 
   const dependencies = dependencyIds?.flatMap((id) => tasks[id] ? [tasks[id]] : []) ?? []
   const available = offered.filter((mode) => !checkStartMode(dependencies, mode))
   const preferred = squadId ? 'ask' : agent && defaultStartMode(agent, available)
-  const defaultMode = preferred && available.includes(preferred) ? preferred : available[0]
+  const initial = squadId ? null : sourceStartMode(given, hubMode, available, preferred)
+  const defaultMode = squadId ? (preferred && available.includes(preferred) ? preferred : available[0]) : initial?.mode
   const mode = choice?.draftId === draftId ? choice.mode : configured?.launch.permissionMode ?? defaultMode
+  const held = given && initial?.from === 'agent' ? initial.mode : null
+  const note = given && held ? t('SourceTaskDraft.agentMode', { name: given.name, mode: modeLabel(given.agent, held) }) : undefined
   const listed = mode && !offered.includes(mode) ? [mode, ...offered] : offered
   const options = squadId
     ? listed.map((value) => ({ value, label: squadModeLabel(value), disabled: !available.includes(value) }))
@@ -88,7 +94,7 @@ export function useSourceRepair(id: string, source: TaskSource | null, started: 
   // A start can consume its draft before the conversation has switched to the task's stage.
   const starting = startRequest?.id === id
   const permission: RepairPermission | undefined = canChoose ? {
-    value: mode ?? null, options, disabled: starting || catalog === undefined || available.length === 0,
+    value: mode ?? null, options, note, disabled: starting || catalog === undefined || available.length === 0,
     onChange: (value) => {
       const selected = ChatPermissionMode.safeParse(value)
       if (selected.success && available.includes(selected.data)) setChoice({ draftId, mode: selected.data })

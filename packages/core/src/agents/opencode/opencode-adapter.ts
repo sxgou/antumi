@@ -25,6 +25,13 @@ export const opencode: AgentAdapter = {
     const claude = env.OPENCODE_DISABLE_CLAUDE_CODE || env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS ? [] : [path.join(os.homedir(), '.claude', 'skills')]
     return [path.join(config, 'skill'), path.join(config, 'skills'), ...claude, path.join(os.homedir(), '.agents', 'skills')]
   },
+  nativeRuleFiles: (env) => {
+    const config = env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode')
+    return [
+      { path: path.join(config, 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(config, 'rules'), kind: 'rules' }
+    ]
+  },
   transcripts: opencodeTranscripts(),
   maintenance: {
     packageName: '@opencode/cli',

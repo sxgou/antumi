@@ -18,6 +18,13 @@ export const gemini: AgentAdapter = {
     const home = env.GEMINI_CLI_HOME || os.homedir()
     return [path.join(home, '.gemini', 'skills'), path.join(home, '.agents', 'skills')]
   },
+  nativeRuleFiles: (env) => {
+    const root = path.join(env.GEMINI_CLI_HOME || os.homedir(), '.gemini')
+    return [
+      { path: path.join(root, 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(root, 'AGENTS.md'), kind: 'AGENTS.md' }
+    ]
+  },
   transcripts: geminiTranscripts(),
   maintenance: { packageName: '@google/gemini-cli' },
   createDriver: (stageId, options) => new AcpDriver(geminiDialect, stageId, options),

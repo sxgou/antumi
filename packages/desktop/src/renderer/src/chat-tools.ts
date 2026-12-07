@@ -1,7 +1,7 @@
 import { localized, t } from './i18n'
 import { BROWSER_HOST_TOOL, browserToolKind, isBrowserBookmarksTool, CODEX_IMAGE_GENERATION, historyToolKind, isCommandTool, isPreviewTool, isTerminalRunTool, mcpToolParts, terminalToolKind, todoToolKind, type TodoToolKind, type BrowserToolKind, type ChatItem, type ChatToolStatus, type TerminalToolKind } from '@antumi/protocol'
 import { browserOperation } from './browser-activity'
-import { antumiToolPresentation, antumiToolTitle } from './antumi-tool-presentation'
+import { antumiToolPresentation, antumiToolTitle, type SavedAgents } from './antumi-tool-presentation'
 import { isMemoryTool, memoryToolLabel, memoryToolTitle } from './memory-tool-presentation'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
@@ -97,8 +97,8 @@ export function toolLabel(name: string, display?: ToolDisplay | null, status?: C
 
 // What a call was given, as its row says it: Antumi's own tools by what they act on, the rest as
 // the agent's driver titled them.
-export function toolTitle(tool: Pick<ToolItem, 'name' | 'title' | 'input' | 'output' | 'status'>): string {
-  return antumiToolTitle(tool) ?? memoryToolTitle(tool) ?? tool.title
+export function toolTitle(tool: Pick<ToolItem, 'name' | 'title' | 'input' | 'output' | 'status'>, agents?: SavedAgents): string {
+  return antumiToolTitle(tool, agents) ?? memoryToolTitle(tool) ?? tool.title
 }
 
 export type ToolIconKind = 'read' | 'edit' | 'terminal' | 'search' | 'browser' | 'browser-control' | 'image' | 'agent' | 'list' | 'memory' | 'tool'

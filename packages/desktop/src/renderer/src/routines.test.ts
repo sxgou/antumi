@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Routine, ScheduledRun } from '@antumi/protocol'
-import { isLate, isUnread, nextRunText, routineNoticesBetween, runOutcomeText, scheduleText, unreadRoutineConversations } from './routines'
+import { isLate, isUnread, nextRunText, pausedText, routineNoticesBetween, runOutcomeText, scheduleText, unreadRoutineConversations } from './routines'
 
 const at = (year: number, month: number, day: number, hour: number, minute = 0) => new Date(year, month - 1, day, hour, minute).getTime()
 const ROUTINE_ID = '00000000-0000-4000-8000-000000000101'
@@ -112,5 +112,22 @@ describe('routineNoticesBetween', () => {
     expect(routineNoticesBetween([routine({})], [routine({ lastRun: run({ finishedAt: null, outcome: null }) })])).toEqual([])
     const skipped = routine({ lastRun: run({ id: 'y', status: 'cancelled', error: 'previous-running', conversationId: null, finishedAt: null, outcome: null }) })
     expect(routineNoticesBetween([done], [skipped])).toEqual([])
+  })
+
+  it('tells of a routine that just paused itself for failing once, in place of the failure that did it', () => {
+    const failing = routine({ lastRun: run({ id: 'x', status: 'failed', error: 'chat-option-invalid', conversationId: null, finishedAt: null, outcome: null }) })
+    const paused = { ...failing, enabled: false, pausedReason: 'routine-failures', lastRun: run({ status: 'failed', error: 'chat-option-invalid', conversationId: null, finishedAt: null, outcome: null }) }
+    expect(routineNoticesBetween([failing], [paused])).toEqual([{ title: '定时任务「日报」', body: '连续 5 次运行失败，已自动暂停', target: { kind: 'routines' } }])
+    expect(routineNoticesBetween([paused], [paused])).toEqual([])
+  })
+})
+
+describe('pausedText', () => {
+  it('says why core paused a routine while it stays paused', () => {
+    expect(pausedText({ enabled: false, pausedReason: 'routine-failures' })).toBe('连续 5 次运行失败，已自动暂停。恢复后重新计数。')
+    expect(pausedText({ enabled: false, pausedReason: 'profile-archived' })).toMatch(/^已自动暂停：/)
+    expect(pausedText({ enabled: false, pausedReason: null })).toBeNull()
+    expect(pausedText({ enabled: false })).toBeNull()
+    expect(pausedText({ enabled: true, pausedReason: 'routine-failures' })).toBeNull()
   })
 })

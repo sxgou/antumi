@@ -52,7 +52,15 @@ function refusal(item: Extract<ChatItem, { kind: 'approval' }>, message: string)
   return { decision: 'deny', message, ...(choice ? { choice: choice.id } : {}) }
 }
 
-export const CHANNEL_DENIAL = '这一步不允许：你在聊天平台上回答别人的提问，只能用给出的工具读取项目。用已有的工具继续；做不到就直接说明查不到什么。'
+export const OPEN_CHANNEL_QUESTION = '提问人在聊天平台上，看不到这个提问。把要问的写进回复里，由提问人在下一条消息里回答；能按合理假设继续的就继续，并在回复里说明假设。'
+
+// What Antumi answers for an agent opened for a chat platform's asker, nobody watching it: a
+// question that holds it up, with word to ask in its reply instead. Null for anything else.
+export function openChannelAnswer(item: ChatItem): ChatAnswer | null {
+  return item.kind === 'question' && item.resolution === null && !item.async ? { decision: 'deny', message: OPEN_CHANNEL_QUESTION } : null
+}
+
+export const CHANNEL_DENIAL ='这一步不允许：你在聊天平台上回答别人的提问，只能用给出的工具读取项目。用已有的工具继续；做不到就直接说明查不到什么。'
 
 // What Antumi answers for an agent locked down for a chat platform's asker: no, to everything, at
 // once. Nobody there may grant it, and the user is not asked on a stranger's behalf; a question

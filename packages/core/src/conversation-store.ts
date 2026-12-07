@@ -21,6 +21,7 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
   discussion_id AS discussionId, squad_run_id AS squadRunId, workspace_read_only AS workspaceReadOnly, read_only_by_instruction AS readOnlyByInstruction, helper_of AS helperOf, source,
   agent_profile AS profile, parent_conversation_id AS parentConversationId, agent_call_id AS agentCallId,
   model_provider AS modelProvider, auto_investigation_id AS autoInvestigationId, channel,
+  coding_rules_disabled AS codingRulesDisabled, coding_rule_ids AS codingRuleIds,
   (SELECT context_usage FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS context
   FROM conversations`
 const STAGE_SELECT = `SELECT id, conversation_id AS conversationId, agent, provider_session_id AS providerSessionId,
@@ -67,11 +68,14 @@ function parsedJson<T>(raw: unknown, schema: z.ZodType<T>): T | null {
 }
 
 function conversation(row: Record<string, unknown>): Conversation {
-  const { lastExitCode, lastExitAt, ...rest } = row
+  const { lastExitCode, lastExitAt, codingRulesDisabled, codingRuleIds, ...rest } = row
   const references: unknown = JSON.parse(String(row.referencePaths ?? '[]'))
+  const selectedRuleIds = parsedJson(codingRuleIds, z.array(z.string().uuid()))
   return Conversation.parse({ ...rest, context: parsedJson(row.context, ChatContextUse), profile: parsedJson(row.profile, AgentProfile), source: source(row.source), channel: parsedJson(row.channel, ConversationChannel), projectPaths: JSON.parse(String(row.projectPaths)),
     projectGroupPath: row.projectGroupPath ?? undefined, referencePaths: Array.isArray(references) && references.length ? references : undefined,
     titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly), readOnlyByInstruction: Boolean(row.readOnlyByInstruction),
+    ...(codingRulesDisabled ? { codingRulesDisabled: true } : {}),
+    ...(selectedRuleIds ? { codingRuleIds: selectedRuleIds } : {}),
     lastExit: lastExitAt === null ? null : { code: lastExitCode, at: lastExitAt } })
 }
 // An unreadable route is kept as an unknown provider's rather than as the agent's own account, so
@@ -160,8 +164,23 @@ export class ConversationStore {
     return this.get(id)!
   }
 
+  setCodingRulesDisabled(id: string, disabled: boolean): void {
+    this.db.prepare('UPDATE conversations SET coding_rules_disabled = ? WHERE id = ?').run(Number(disabled), id)
+  }
+
+  setCodingRuleIds(id: string, ruleIds: readonly string[] | null): void {
+    this.db.prepare('UPDATE conversations SET coding_rule_ids = ? WHERE id = ?').run(
+      ruleIds ? JSON.stringify([...new Set(ruleIds)]) : null,
+      id
+    )
+  }
+
   setProfile(id: string, profile: AgentProfile, parentId: string | null = null, callId: string | null = null): void {
     this.db.prepare('UPDATE conversations SET agent_profile = ?, parent_conversation_id = ?, agent_call_id = ? WHERE id = ?').run(JSON.stringify(profile), parentId, callId, id)
+  }
+
+  clearProfile(id: string): void {
+    this.db.prepare('UPDATE conversations SET agent_profile = NULL WHERE id = ?').run(id)
   }
 
   // A squad's read-only member is told to read, not fenced: it works in its run's mode.
@@ -474,10 +493,12 @@ export class ConversationStore {
 
   // The latest matching message per conversation: SQLite takes the bare text column from the
   // row holding MAX(sequence). lower() folds only ASCII, which CJK text does not need.
+  // Free conversations only, as list() is (open platform conversations among them), and tasks'
+  // chats and delegated members when asked for. json_extract reads JSON true as 1.
   searchMessages(query: string, includeTasks: boolean, includeDelegates: boolean): Array<{ conversationId: string; text: string; stageId: string; eventKey: string }> {
     return this.db.prepare(`SELECT conversation_id AS conversationId, text, stage_id AS stageId, event_key AS eventKey, MAX(sequence) AS sequence
       FROM conversation_messages WHERE instr(lower(text), lower(?)) > 0
-      AND conversation_id IN (SELECT id FROM conversations WHERE (task_id IS NULL OR ?) AND discussion_id IS NULL AND squad_run_id IS NULL AND helper_of IS NULL AND (parent_conversation_id IS NULL OR ?) AND channel IS NULL) GROUP BY conversation_id`)
+      AND conversation_id IN (SELECT id FROM conversations WHERE (task_id IS NULL OR ?) AND discussion_id IS NULL AND squad_run_id IS NULL AND helper_of IS NULL AND (parent_conversation_id IS NULL OR ?) AND (channel IS NULL OR json_extract(channel, '$.open') = 1)) GROUP BY conversation_id`)
       .all(query, includeTasks ? 1 : 0, includeDelegates ? 1 : 0).map((row) => ({ conversationId: String(row.conversationId), text: String(row.text), stageId: String(row.stageId), eventKey: String(row.eventKey) }))
   }
 

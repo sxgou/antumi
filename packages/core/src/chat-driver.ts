@@ -91,6 +91,9 @@ export type ChatStageOptions = {
   backend?: string | null
   // An external asker's conversation: only the channel tools, with no local environment access.
   lockdown?: boolean
+  // Running as an agent, without the memory its CLI keeps by itself (AgentLaunch.nativeMemory): for a
+  // driver that turns that memory off over its protocol rather than on its command line (ZCode).
+  nativeMemory?: 'off'
   instructions?: string
   cwd: string
   mcp?: McpServer

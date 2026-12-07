@@ -18,8 +18,3 @@
 
 /* Scrollable menus clip CSS tooltips; native titles keep names available there. */
 .sidebar-navigation-items [data-tooltip]::after { display: none; }
-.sidebar-navigation .sidebar-pinned-agents { margin: 4px 8px 8px; max-height: none; overflow: visible; }
-.sidebar-navigation .sidebar-pinned-agent::before,
-.sidebar-navigation .sidebar-pinned-agent::after { display: none; }
-.sidebar-navigation .sidebar-pinned-agent-open { min-height: 40px; justify-content: center; padding: 8px; }
-.sidebar-navigation :is(.sidebar-pinned-agent-name, .sidebar-pinned-agent-menu) { display: none; }

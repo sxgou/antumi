@@ -1,11 +1,11 @@
 import { localized, t, tr } from '../i18n'
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ALLOW_SITE_ALWAYS, isHostApproval, isTerminalRunTool, terminalToolKind, type ChatDecision, type ChatItem, type ChatPermissionMode, type ChatQuestion } from '@antumi/protocol'
-import { antumiToolPresentation, antumiToolTitle } from '../antumi-tool-presentation'
+import { antumiToolPresentation, antumiToolTitle, type SavedAgents } from '../antumi-tool-presentation'
 import { choiceAction, choiceText, chosenText, isPlainDeny } from '../approval-choice-text'
 import { extractApprovalDocument, type ApprovalDocument } from '../approval-document'
 import { questionAnswers } from '../chat-state'
-import { perform } from '../core-store'
+import { perform, useCore } from '../core-store'
 import { commandKeyword, isCommandTool, toolLabel } from '../chat-tools'
 import { ChatPaths } from './ChatToolCard'
 import { DiffLines } from './DiffLines'
@@ -42,10 +42,10 @@ function terminalCommand(item: Extract<ChatItem, { kind: 'approval' }>, input: s
 // not by the title the agent gave its request (Cursor's "antumi-antumi_agent_dispatch: …"). A
 // request may name only the kind of call, as Codex's `mcpToolCall` for any MCP tool: then the call
 // it is about says which tool it is.
-function antumiCall(item: ApprovalItem, tool: ToolItem | undefined): { name: string; title: string | null } | null {
+function antumiCall(item: ApprovalItem, tool: ToolItem | undefined, agents: SavedAgents): { name: string; title: string | null } | null {
   if (!tool) return null
   const name = antumiToolPresentation(item.tool) ? item.tool : antumiToolPresentation(tool.name) ? tool.name : null
-  return name ? { name, title: antumiToolTitle(tool) } : null
+  return name ? { name, title: antumiToolTitle(tool, agents) } : null
 }
 function decisionLabel(item: ApprovalItem, decision: ChatDecision): string {
   return (isHostApproval(item) ? HOST_DECISION_LABEL : isTerminalRunTool(item.tool) ? TERMINAL_DECISION_LABEL : DECISION_LABEL)[decision]
@@ -74,13 +74,14 @@ export function useResponder(conversationId: string, requestId: string) {
 // and saying how it went once answered. An answered question leaves what was asked and answered.
 export function ChatRequestLine({ item, tool }: { item: RequestItem; tool?: ToolItem }) {
   const shorten = useContext(ChatPaths)
+  const agents = useCore((state) => state.agentProfiles)
   if (item.kind === 'question') {
     if (item.resolution !== null) return <ChatQuestionReceipt item={item} />
     return <div className="chat-request-line" data-waiting>{tr('ChatRequestCards.agentAsksAnswerBelow', { value1: item.questions[0]?.question ?? '' })}</div>
   }
   // A command is named by the program it runs; the card below has it in full. Antumi's own
   // question about a site names the site.
-  const antumi = antumiCall(item, tool)
+  const antumi = antumiCall(item, tool, Object.values(agents))
   const subject = antumi?.title ?? (isCommandTool(item.tool) ? commandKeyword(item.title) : isHostApproval(item) ? item.title : shorten(item.title))
   const what = <>{toolLabel(antumi?.name ?? item.tool)}{subject && <> <span className="mono">{subject}</span></>}</>
   return item.resolution === null
@@ -179,10 +180,11 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
     if (!writing && (within || active instanceof HTMLTextAreaElement || editor)) card.current?.focus()
   }, [autoFocus])
   const shorten = useContext(ChatPaths)
+  const agents = useCore((state) => state.agentProfiles)
   const command = isCommandTool(item.tool)
   const host = isHostApproval(item)
   const terminal = terminalCommand(item, tool?.input)
-  const antumi = antumiCall(item, tool)
+  const antumi = antumiCall(item, tool, Object.values(agents))
   const documentCall = !host && terminal === null && !command
   // Clipped arguments take a few parses to read, so not again on every key the card handles.
   const toolDoc = useMemo(() => (documentCall ? extractApprovalDocument(tool?.input) : null), [documentCall, tool?.input])

@@ -17,7 +17,7 @@ import { imageFilesOf, uploadImageFiles } from '../attachment-images'
 import { CloseIcon, MaximizeIcon, MoreIcon, RestoreIcon } from './icons'
 import { Popover } from './Popover'
 import { ChatPicker } from './ChatPicker'
-import { executorOptions } from './TaskExecutorPicker'
+import { executorOptions, executorValue, pickedExecutor, useTaskProfiles } from './TaskExecutorPicker'
 import { MarkdownEditor } from './MarkdownEditor'
 import { SourceLink } from './SourceLink'
 import { useOccludesBrowser } from '../browser-occlusion'
@@ -58,6 +58,10 @@ export function NewTaskDialog() {
   const recommended = useRecommendation(installed)?.agent ?? null
   const squads = useCore((state) => state.squads)
   const [squadId, setSquadId] = useState<string | null>(draft?.squadId ?? null)
+  // A tracker's issue keeps to the agent its draft proposed; a saved agent is for the user's own tasks.
+  const offered = useTaskProfiles()
+  const profiles = sourceDraft ? [] : offered
+  const [profileId, setProfileId] = useState<string | null>(sourceDraft ? null : draft?.profileId ?? null)
   const [dependsOn, setDependsOn] = useState<string[]>(() => proposal?.dependsOn?.filter((id) => tasks[id]) ?? [])
   const [details, setDetails] = useState(proposal?.details ?? '')
   // The details editor holds its own text; a new key starts it empty for the next task.
@@ -112,7 +116,7 @@ export function NewTaskDialog() {
       repos,
       dependsOn,
       agent,
-      ...(squadId ? { squadId } : providersSupported ? { launch: { ...proposedModel, modelProvider: providerId } } : {}),
+      ...(squadId ? { squadId } : profileId ? { profileId } : providersSupported ? { launch: { ...proposedModel, modelProvider: providerId } } : {}),
       images: images.map(({ id, name }) => ({ id, name }))
     }
     const task = await perform((rpc) => sourceDraft
@@ -247,20 +251,24 @@ export function NewTaskDialog() {
           <span className="new-task-agent-chip">
             <ChatPicker
               label={t('NewTaskDialog.assignee')}
-              value={squadId ? `squad:${squadId}` : agent ?? ''}
+              value={executorValue({ agent, squadId, profileId })}
               placeholder={squadId ? t('NewTaskDialog.developmentSquad') : t('AgentPicker.chooseAgent')}
-              options={executorOptions(installed, squads, squadId, recommended)}
+              options={executorOptions(installed, squads, squadId, recommended, profiles, profileId)}
               size="large"
               placement="below"
               onChange={(value) => {
-                if (value.startsWith('squad:')) { setSquadId(value.slice(6)); return }
-                setSquadId(null)
-                const parsed = AgentKind.safeParse(value)
+                const picked = pickedExecutor(value)
+                setSquadId(picked.kind === 'squad' ? picked.id : null)
+                setProfileId(picked.kind === 'profile' ? picked.id : null)
+                if (picked.kind === 'squad') return
+                // A saved agent's external agent is its own, and the task's with it.
+                if (picked.kind === 'profile') return setAgent(profiles.find((each) => each.id === picked.id)?.agent ?? agent)
+                const parsed = AgentKind.safeParse(picked.agent)
                 setAgent(parsed.success ? parsed.data : null)
               }}
             />
           </span>
-          {providersSupported && agent && !squadId && <ProviderPicker agent={agent} value={providerId} remember={!sourceDraft} onChange={(provider) => {
+          {providersSupported && agent && !squadId && !profileId && <ProviderPicker agent={agent} value={providerId} remember={!sourceDraft} onChange={(provider) => {
             if (sourceDraft) setProviderOverrides((known) => ({ ...known, [agent]: provider }))
           }} size="large" placement="below" />}
           <span className="menu-anchor">

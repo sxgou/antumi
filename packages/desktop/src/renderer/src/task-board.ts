@@ -4,8 +4,9 @@ import type { Preferences } from './preferences'
 
 export type TaskSort = Preferences['taskSort']
 
-// What the board is narrowed to; null shows every project or agent.
-export type BoardFilter = { query: string; project: string | null; agent: AgentKind | null }
+// What the board is narrowed to; null shows every project or agent. `profile`: one saved agent's
+// tasks, by its id, rather than all that run on its agent.
+export type BoardFilter = { query: string; project: string | null; agent: AgentKind | null; profile?: string | null }
 
 export type BoardColumn = { status: TaskStatus; tasks: Task[]; total: number }
 
@@ -38,6 +39,7 @@ export function matchesFilter(task: Task, filter: BoardFilter): boolean {
   return matchesQuery(task, filter.query)
     && (filter.project === null || task.repos.some((repo) => repo.path === filter.project))
     && (filter.agent === null || task.agent === filter.agent)
+    && (filter.profile == null || task.profileId === filter.profile)
 }
 
 // One column per status, in the order work moves; done cut to its latest unless all are asked for.

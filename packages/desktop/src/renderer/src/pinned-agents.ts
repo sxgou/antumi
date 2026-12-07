@@ -1,5 +1,6 @@
 import { forChannels } from '@antumi/protocol'
 import type { AgentProfile, Conversation } from '@antumi/protocol'
+import { openAgentHome } from './agent-home'
 import { openConversationDraft, selectConversation, useCore } from './core-store'
 import { setPreference, usePreferences } from './preferences'
 import { isListedConversation } from './search-palette'
@@ -11,9 +12,10 @@ export function pinnedAgents(ids: readonly string[], profiles: Readonly<Record<s
   })
 }
 
-// Keep the conversation already in front; otherwise return to the agent's latest ordinary chat.
+// Keep the conversation already in front; otherwise return to the agent's latest ordinary chat. One a
+// chat platform's asker holds with it is theirs, not the user's.
 export function agentConversation(id: string, conversations: readonly Conversation[], current: string | null): Conversation | null {
-  const eligible = conversations.filter((conversation) => conversation.profile?.id === id && conversation.archivedAt == null && isListedConversation(conversation))
+  const eligible = conversations.filter((conversation) => conversation.profile?.id === id && conversation.archivedAt == null && isListedConversation(conversation) && !conversation.channel)
   return eligible.find((conversation) => conversation.id === current)
     ?? eligible.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id))[0]
     ?? null
@@ -37,6 +39,11 @@ export function openPinnedAgent(id: string): void {
   if (!profile || profile.archivedAt !== null) return
   if (state.section === 'conversations' && state.conversationDraft && state.draftProfileId === id) {
     useCore.setState({ settingsOpen: false, overviewOpen: false, inboxOpen: false, worktreesOpen: false, routinesOpen: false })
+    return
+  }
+  // Where core keeps a home conversation for it, that is where the agent is found.
+  if (state.rpc?.features.includes('agent-home')) {
+    void openAgentHome(id)
     return
   }
   const conversation = agentConversation(id, Object.values(state.conversations), state.section === 'conversations' ? state.selectedConversationId : null)

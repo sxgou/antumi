@@ -7,12 +7,15 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationService, type ConversationEvent } from './conversation-service'
 import { ConversationStore } from './conversation-store'
+import { investigationAnswering } from './source-investigation-service'
+import { READ_ONLY_PLAN_DENIAL } from './unattended-answer'
 import { AgentCall } from '@antumi/protocol'
 import { AgentProfileService } from './agent-profile-service'
 import { AgentProfileStore } from './agent-profile-store'
 import { zcode } from './agents/zcode/zcode-adapter'
 import { dsh } from './agents/dsh/dsh-adapter'
 import { antigravity } from './agents/antigravity/antigravity-adapter'
+import { hermes } from './agents/hermes/hermes-adapter'
 import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-command'
 import { ChatLog } from './chat-log'
 import { Rejection } from './rejection'
@@ -35,7 +38,7 @@ import { ScheduleService } from './schedule-service'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
-import type { ModelProviderInput } from '@antumi/protocol'
+import type { Conversation, ModelProviderInput } from '@antumi/protocol'
 import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS, branchSwitchMessage, ChatItem, parseProcessOwner, PROCESS_OWNER_ENV } from '@antumi/protocol'
 import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import * as chatCatalog from './chat-catalog'
@@ -406,7 +409,7 @@ describe('ConversationService', () => {
       service.setProfiles(saved)
       expect(service.configuration(source.id)).toEqual({
         agent, projectPaths: [root], modelProvider: null, profileId: profile.id,
-        permissionMode: capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : 'acceptEdits', model: 'selected-model', effort: 'high'
+        permissionMode: 'acceptEdits', model: 'selected-model', effort: 'high'
       })
       expect(saved).toHaveBeenCalledWith(profile.id)
     })
@@ -416,7 +419,7 @@ describe('ConversationService', () => {
       expect(service.configuration(sourceFor(profile).id).profileId).toBe(profile.id)
     })
 
-    it('creates the reused read-only identity with its account and workspace restriction', async () => {
+    it('creates the reused read-only identity with its account, read-only by its instructions in the mode it had', async () => {
       const profile = profileFor('claude', 'readOnly')
       accounts()
       service.setProfiles(() => profile)
@@ -425,8 +428,8 @@ describe('ConversationService', () => {
         profile, permissionMode: configuration.permissionMode ?? undefined, model: configuration.model ?? undefined,
         effort: configuration.effort ?? undefined, account: configuration.account ?? undefined, deferStart: true, deferWorkspace: true
       })
-      expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
-      expect(service.get(created.id).chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: 'selected-model', effort: 'high' })
+      expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true, readOnlyByInstruction: true })
+      expect(service.get(created.id).chatOptions).toMatchObject({ account: 'work', permissionMode: 'acceptEdits', model: 'selected-model', effort: 'high' })
       expect(daemon.spawns).toEqual([])
     })
 
@@ -444,8 +447,28 @@ describe('ConversationService', () => {
           const created = await chatRpc(limits, profiles)['conversations.create']({
             agent: 'claude', projectPaths: [root], profileId: profile.id, account: 'work', permissionMode: 'bypass', model, effort, deferStart: true, deferWorkspace: true
           }, connection)
-          expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
-          expect(created.chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: expectedModel, effort: expectedEffort })
+          expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true, readOnlyByInstruction: true })
+          expect(created.chatOptions).toMatchObject({ account: 'work', permissionMode: 'bypass', model: expectedModel, effort: expectedEffort })
+        })
+      } finally { await profiles.close() }
+    })
+
+    it('starts an agent\'s conversation in the mode the user holds it to when the start picks none', async () => {
+      const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+      try {
+        const allowed = profiles.save({ name: 'Allowed', agent: 'claude', capability: 'develop', permissions: { mode: 'bypass' } })
+        const careful = profiles.save({ name: 'Careful', agent: 'claude', capability: 'develop', permissions: { mode: 'acceptEdits' } })
+        await withLimits(async (limits) => {
+          const create = (profileId: string, permissionMode?: 'ask') => chatRpc(limits, profiles)['conversations.create']({ agent: 'claude', projectPaths: [root], profileId, permissionMode, deferStart: true, deferWorkspace: true }, connection)
+          // Allowing everything is the user's, given on the agent: the start need not say it may.
+          const open = await create(allowed.id)
+          expect(open.chatOptions).toMatchObject({ permissionMode: 'bypass' })
+          expect(service.allowsBypass(open.id)).toBe(true)
+          expect((await create(careful.id)).chatOptions).toMatchObject({ permissionMode: 'acceptEdits' })
+          // A mode picked for this conversation stands.
+          const asked = await create(allowed.id, 'ask')
+          expect(asked.chatOptions).toMatchObject({ permissionMode: 'ask' })
+          expect(service.allowsBypass(asked.id)).toBe(false)
         })
       } finally { await profiles.close() }
     })
@@ -465,13 +488,13 @@ describe('ConversationService', () => {
       })
     })
 
-    it('drops a legacy read-only profile on an agent without read-only support', () => {
+    it('keeps a read-only profile on an agent without a read-only mode, as reading is said rather than fenced', () => {
       const profile = AgentProfile.parse({ ...profileFor('claude', 'readOnly'), agent: 'gemini' })
       service.setProfiles(() => profile)
-      expect(service.configuration(sourceFor(profile).id)).not.toHaveProperty('profileId')
+      expect(service.configuration(sourceFor(profile).id)).toMatchObject({ profileId: profile.id })
     })
 
-    it('enforces a live read-only profile even if the stage reports another mode', async () => {
+    it('reuses the mode a read-only profile\'s conversation runs in', async () => {
       const source = await service.create('claude', [], true, { permissionMode: 'acceptEdits' })
       await settle()
       await service.setOption(source.id, 'permissionMode', 'acceptEdits')
@@ -480,7 +503,7 @@ describe('ConversationService', () => {
       const profile = profileFor('claude', 'develop')
       store.setProfile(source.id, profile)
       service.setProfiles(() => ({ ...profile, capability: 'readOnly' }))
-      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, permissionMode: agentDescriptor('claude').readOnlyMode })
+      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, permissionMode: 'acceptEdits' })
     })
 
     it('keeps only a selected account that still exists for the conversation agent', () => {
@@ -531,6 +554,29 @@ describe('ConversationService', () => {
           expect(records.call(call.id).delivered).toBe(false)
         }
         expect(await handlers['agentCalls.list']({ id: parent.id, read: true }, connection)).toMatchObject([{ delivered: true }])
+      })
+    } finally { await profiles.close() }
+  })
+
+  it('lets a phone open an agent\'s home only where it has one, and answer or send back only as the user', async () => {
+    const parent = store.create('claude', root, [root])
+    const records = new AgentProfileStore(path.join(root, 'antumi.db'))
+    const profiles = new AgentProfileService(records, service, { profile() {}, call() {} })
+    service.setProfiles((id) => profiles.saved(id))
+    try {
+      const profile = profiles.save({ name: 'Assistant', agent: 'claude', capability: 'develop' })
+      await withLimits(async (limits) => {
+        const handlers = chatRpc(limits, profiles)
+        const phone: Connection = { ...connection, mobile: { deviceId: 'phone', access: 'operate' } }
+        // Making one is the computer's: the phone is told so, and none is made.
+        await expect(handlers['agentProfiles.openHome']({ id: profile.id }, phone)).rejects.toMatchObject({ reason: 'agent-home-missing' })
+        expect(profiles.saved(profile.id)?.homeConversationId ?? null).toBeNull()
+        const home = await handlers['agentProfiles.openHome']({ id: profile.id }, connection)
+        expect((await handlers['agentProfiles.openHome']({ id: profile.id }, phone)).id).toBe(home.id)
+        const callId = randomUUID()
+        expect(() => handlers['agentCalls.reply']({ id: parent.id, callId, answer: '好', by: 'caller' }, phone)).toThrow(expect.objectContaining({ reason: 'mobile-not-allowed' }))
+        expect(() => handlers['taskCalls.message']({ id: parent.id, callId, text: '再改改' }, phone)).toThrow(expect.objectContaining({ reason: 'mobile-not-allowed' }))
+        expect(() => handlers['taskCalls.message']({ id: parent.id, callId, text: '再改改', by: 'caller' }, phone)).toThrow(expect.objectContaining({ reason: 'mobile-not-allowed' }))
       })
     } finally { await profiles.close() }
   })
@@ -908,6 +954,58 @@ describe('ConversationService', () => {
       expect(await reopened['conversations.watchChat']({ id: chat.id, limit: 1, ...{ delivery } }, connection)).toMatchObject({ deliveryStatus: 'submitted' })
       expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes(outgoing.text))).toHaveLength(1)
     })
+  })
+
+  it('starts a run nobody watches in the widest mode of an agent that has none allowing everything', async () => {
+    // Hermes has no such mode: a start asking for it is refused.
+    await expect(service.create('hermes', [], true, { permissionMode: 'bypass', deferStart: true })).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    const mode = await service.unattendedStartMode('hermes', 'bypass')
+    expect(mode).toBe('auto')
+    const chat = await service.create('hermes', [], true, { permissionMode: mode, deferStart: true })
+    expect(chat.chatOptions?.permissionMode).toBe('auto')
+    // Where the agent has such a mode, the run starts in it.
+    expect(await service.unattendedStartMode('codex', 'bypass')).toBe('bypass')
+  })
+
+  it('answers the approvals of an agent the user allows everything where its agent has no mode for that, until the user turns it down there', async () => {
+    if (!hermes.launch) throw new Error('missing Hermes launch')
+    vi.spyOn(hermes.launch, 'prepare').mockResolvedValue({})
+    const request = daemon.request
+    let asks = 0
+    let prompt: unknown
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      const result = await request(method, params)
+      const write = method === 'write' ? daemon.writes.at(-1) : undefined
+      if (!write?.frame || typeof write.frame !== 'object') return result
+      const id = Reflect.get(write.frame, 'id')
+      const call = Reflect.get(write.frame, 'method')
+      if (call === 'initialize') daemon.emit(write.sessionId, { id, result: { protocolVersion: 1, authMethods: [] } })
+      if (call === 'authenticate' || call === 'session/set_mode' || call === 'session/set_config_option') daemon.emit(write.sessionId, { id, result: {} })
+      if (call === 'session/new') daemon.emit(write.sessionId, { id, result: { sessionId: 'thread', modes: { currentModeId: 'default', availableModes: ['default', 'accept_edits', 'dont_ask'].map((each) => ({ id: each, name: each })) } } })
+      if (call === 'session/prompt') {
+        prompt = id
+        daemon.emit(write.sessionId, { id: `ask-${++asks}`, method: 'session/request_permission', params: { sessionId: 'thread',
+          toolCall: { toolCallId: `call-${asks}`, title: 'rm -rf build', kind: 'execute' },
+          options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } })
+      }
+      // Answered, the turn ends.
+      if (typeof id === 'string' && id.startsWith('ask-')) daemon.emit(write.sessionId, { id: prompt, result: { stopReason: 'end_turn' } })
+      return result
+    })
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Allowed', agent: 'hermes', capability: 'develop', permissions: { mode: 'bypass' }, archivedAt: null, createdAt: 0, updatedAt: 0 })
+    service.setProfiles(() => profile)
+    const chat = await service.create('hermes', [], true, { permissionMode: 'auto', profile })
+    const approvals = () => service.chatPage(chat.id).items.filter((item) => item.kind === 'approval')
+    await service.send(chat.id, 'clean up')
+    await vi.waitFor(() => expect(approvals()).toMatchObject([{ resolution: 'allowed' }]))
+    expect(JSON.stringify(daemon.written(service.get(chat.id).sessionId!))).toContain('"optionId":"allow_once"')
+    await vi.waitFor(() => expect(service.get(chat.id).chat?.turn).toBe('idle'))
+    // Turned down in this conversation, it asks them again.
+    await service.setOption(chat.id, 'permissionMode', 'ask')
+    await service.send(chat.id, 'and the cache')
+    await vi.waitFor(() => expect(approvals()).toHaveLength(2))
+    await settle()
+    expect(approvals().at(-1)).toMatchObject({ resolution: null })
   })
 
   describe('scheduled approval boundaries', () => {
@@ -1867,11 +1965,11 @@ describe('ConversationService', () => {
   it('limits live agents by machine and provider, then admits a new one after a process exits', async () => {
     let released = 0
     service.setCapacity({ maxConcurrentAgents: 2, agentConcurrency: { claude: 1, codex: 2 } }, () => { released++ })
-    const claude = await service.create('claude', [])
-    const codex = await codexOpens(service.create('codex', []))
-    // Each at work: an idle one would be stopped to make room.
+    // Both at work: neither is let go to make room.
     daemon.reply = () => {}
+    const claude = await service.create('claude', [])
     await service.send(claude.id, 'still going')
+    const codex = await codexOpens(service.create('codex', []))
     await service.send(codex.id, 'still going')
     await settle()
     expect(service.capacityAvailable('claude')).toBe(false)
@@ -1879,6 +1977,7 @@ describe('ConversationService', () => {
     await expect(service.create('claude', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
     await expect(service.create('codex', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
     expect(daemon.spawns).toHaveLength(2)
+    expect(daemon.killed).toEqual([])
 
     daemon.exit(claude.sessionId!, 0)
     expect(released).toBeGreaterThan(0)
@@ -1887,6 +1986,82 @@ describe('ConversationService', () => {
     await codexOpens(service.create('codex', []), 'thread-2')
     expect(daemon.spawns).toHaveLength(3)
     expect(service.get(codex.id).sessionId).toBe(codex.sessionId)
+  })
+
+  it('allows an agent Antumi\'s own tools for the user, but a terminal command, a pull request or a skill install', async () => {
+    const chat = await service.create('claude', [])
+    const ask = (id: string, tool: string) => daemon.emit(chat.sessionId!, { type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input: {}, tool_use_id: `toolu_${id}` } })
+    const answered = (id: string) => daemon.written(chat.sessionId!).some((frame) => JSON.stringify(frame).includes(`"request_id":"${id}"`) && JSON.stringify(frame).includes('"behavior":"allow"'))
+    ask('task', 'mcp__antumi__antumi_task_dispatch')
+    ask('page', 'mcp__antumi__browser_click')
+    await settle()
+    expect(answered('task')).toBe(true)
+    expect(answered('page')).toBe(true)
+    for (const [id, tool] of [['run', 'mcp__antumi__terminal_run'], ['pr', 'mcp__antumi__antumi_pull_request_create'], ['skill', 'mcp__antumi__antumi_skill_install'], ['other', 'mcp__github__create_issue']] as const) ask(id, tool)
+    await settle()
+    for (const id of ['run', 'pr', 'skill', 'other']) expect(answered(id), id).toBe(false)
+    expect(service.awaitsApproval(chat.id)).toBe(true)
+  })
+
+  it('lets idle agents go for a start that finds no slot, the one idle longest first, never one awaiting the user', async () => {
+    service.setCapacity({ maxConcurrentAgents: 20, agentConcurrency: { claude: 3 } }, () => {})
+    const asking = await service.create('claude', [])
+    daemon.emit(asking.sessionId!, { type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'toolu_ask' } })
+    await settle()
+    const oldest = await service.create('claude', [])
+    await service.send(oldest.id, 'first')
+    await settle()
+    const newer = await service.create('claude', [])
+    await service.send(newer.id, 'second')
+    await settle()
+    expect(service.awaitsApproval(asking.id)).toBe(true)
+
+    const started = await service.create('claude', [])
+    expect(started.sessionId).not.toBeNull()
+    expect(service.get(oldest.id)).toMatchObject({ sessionId: null, lastExit: { code: null } })
+    expect(service.get(newer.id).sessionId).not.toBeNull()
+    expect(service.get(asking.id).sessionId).not.toBeNull()
+    // Let go, it takes the next message as after the 30-minute release, on the same session.
+    await service.send(newer.id, 'third')
+    await settle()
+    expect(service.get(asking.id).sessionId).not.toBeNull()
+    expect(service.get(oldest.id).sessionId).toBeNull()
+    expect(service.get(newer.id).sessionId).not.toBeNull()
+  })
+
+  it('lets go only an agent of its own kind when that agent\'s limit is what is full', async () => {
+    service.setCapacity({ maxConcurrentAgents: 3, agentConcurrency: { claude: 1, codex: 2 } }, () => {})
+    const codex = await codexOpens(service.create('codex', []))
+    daemon.reply = () => {}
+    const claude = await service.create('claude', [])
+    await service.send(claude.id, 'still going')
+    await settle()
+    // Claude's own limit is full and its one process works: an idle Codex going would not help.
+    await expect(service.create('claude', [])).rejects.toMatchObject({ reason: 'agent-capacity' })
+    expect(service.get(codex.id).sessionId).not.toBeNull()
+
+    // Once that process is idle, it is the one that goes for the start.
+    daemon.emit(claude.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'done', terminal_reason: 'completed', duration_ms: 5 })
+    await settle()
+    expect(service.capacityAvailable('claude')).toBe(true)
+    const started = await service.create('claude', [])
+    expect(started.sessionId).not.toBeNull()
+    expect(service.get(claude.id).sessionId).toBeNull()
+    expect(service.get(codex.id).sessionId).not.toBeNull()
+  })
+
+  it('lets as many idle agents go as a limit lowered below what runs takes, in one start', async () => {
+    const idle: Conversation[] = []
+    for (const text of ['one', 'two', 'three']) {
+      const conversation = await service.create('claude', [])
+      await service.send(conversation.id, text)
+      await settle()
+      idle.push(conversation)
+    }
+    service.setCapacity({ maxConcurrentAgents: 2, agentConcurrency: { claude: 5 } }, () => {})
+    const started = await service.create('claude', [])
+    expect(started.sessionId).not.toBeNull()
+    expect(idle.map((each) => service.get(each.id).sessionId === null)).toEqual([true, true, false])
   })
 
   it('stops the chat idle longest of the same agent to start one past its limit', async () => {
@@ -2657,6 +2832,26 @@ describe('ConversationService', () => {
     expect(daemon.spawns[0]?.args).toContain('bypassPermissions')
   })
 
+  it('starts a hub run as a saved agent on its instructions and the source\'s note both, and retries it as the agent is now', async () => {
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
+    const issue = { source, title: 'Crash', automaticId: id }
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Triage', agent: 'claude', capability: 'develop', instructions: 'Always name the failing module.', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    service.setAutomaticInvestigation({ owns: (candidate) => candidate === id, takeover: () => {} })
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan', profile }, issue)
+    expect(service.get(id).profile).toMatchObject({ id: profile.id, instructions: 'Always name the failing module.' })
+    // Tried again before it started: as the agent is saved now, or as none once it is not named.
+    const edited = { ...profile, instructions: 'Always name the failing file.' }
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan', profile: edited }, issue)
+    expect(service.get(id).profile?.instructions).toBe('Always name the failing file.')
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan' }, issue)
+    expect(service.get(id).profile).toBeFalsy()
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan', profile: edited }, issue)
+    const started = await service.beginInvestigation(id, { title: 'Crash', brief: '# Issue', readable: [] }, 'Check related tests', undefined, [], `auto-investigate:${id}`)
+    expect(JSON.stringify(daemon.spawns[0]?.args)).toContain('Always name the failing file.')
+    expect(JSON.stringify(daemon.written(started.sessionId!))).toContain('Check related tests')
+  })
+
   it('answers what an automatic coordinator asks while it owns the run, reads only, and asks the user once handed over', async () => {
     const id = randomUUID()
     const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
@@ -2683,6 +2878,30 @@ describe('ConversationService', () => {
     ask('ask-3', 'gh issue view 26')
     await settle()
     expect(approval('ask-3')).toMatchObject({ resolution: null })
+  })
+
+  it('never leaves an automatic analysis with no mode picked waiting: refuses its plan, lets Antumi\'s own tools through', async () => {
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
+    service.setAutomaticInvestigation({ owns: (candidate) => candidate === id, takeover: () => {}, unattended: (candidate) => candidate === id ? investigationAnswering('claude', undefined, 'plan') : null })
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan', readOnly: false }, { source, title: 'Crash', automaticId: id })
+    const { sessionId } = await service.beginInvestigation(id, { title: 'Crash', brief: '# Issue', readable: [] }, 'Find the cause', undefined, [], `auto-investigate:${id}`)
+    const ask = (requestId: string, tool: string, input: Record<string, unknown>) => {
+      daemon.emit(sessionId!, { type: 'assistant', message: { id: `m-${requestId}`, model: 'claude-sonnet-5', content: [{ type: 'tool_use', id: `toolu_${requestId}`, name: tool, input }] } })
+      daemon.emit(sessionId!, { type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: tool, input, tool_use_id: `toolu_${requestId}` } })
+    }
+    const approval = (requestId: string) => service.chatPage(id).items.find((item) => item.kind === 'approval' && item.requestId === requestId)
+    ask('plan', 'ExitPlanMode', { plan: '# Fix the crash' })
+    ask('task', 'mcp__antumi__source_task_create', { title: 'Fix the crash' })
+    ask('memory', 'mcp__antumi__memory_save', { text: 'The API crashes on empty input' })
+    ask('edit', 'Edit', { file_path: '/project/a.ts', old_string: 'a', new_string: 'b' })
+    await settle()
+    expect(approval('plan')).toMatchObject({ resolution: 'denied' })
+    expect(approval('task')).toMatchObject({ resolution: 'allowed' })
+    expect(approval('memory')).toMatchObject({ resolution: 'allowed' })
+    expect(approval('edit')).toMatchObject({ resolution: 'denied' })
+    expect(daemon.written(sessionId!).some((frame) => JSON.stringify(frame).includes(READ_ONLY_PLAN_DENIAL))).toBe(true)
+    expect(service.get(id).chatOptions?.permissionMode).toBe('plan')
   })
 
   it('uses a reconciled empty Agent process for an automatic opening that never left core', async () => {
@@ -4476,12 +4695,13 @@ describe('ConversationService', () => {
     })
   })
 
-  it('rejects read-only conversations on agents without read-only support before persisting or spawning', async () => {
-    const legacy = AgentProfile.parse({ id: randomUUID(), name: 'Legacy reader', agent: 'gemini', capability: 'readOnly', archivedAt: null, createdAt: 0, updatedAt: 0 })
-    await expect(service.create('gemini', [], false, { profile: legacy })).rejects.toMatchObject({ reason: 'agent-read-only-unsupported' })
+  it('fences no conversation of a read-only agent, refusing only a fence on an agent with no read-only mode', async () => {
     await expect(service.create('kimi', [], false, { readOnly: true })).rejects.toMatchObject({ reason: 'agent-read-only-unsupported' })
     expect(service.list()).toEqual([])
     expect(daemon.spawns).toEqual([])
+    const reader = AgentProfile.parse({ id: randomUUID(), name: 'Reader', agent: 'gemini', capability: 'readOnly', archivedAt: null, createdAt: 0, updatedAt: 0 })
+    const created = await service.create('gemini', [], false, { profile: reader, permissionMode: 'ask', deferStart: true, deferWorkspace: true })
+    expect(service.get(created.id)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode: 'ask' } })
   })
 
   it('starts whoever runs as an agent without the CLI\'s own memory, and leaves it to the user\'s own conversations', async () => {

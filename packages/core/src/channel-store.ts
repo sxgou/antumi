@@ -143,7 +143,7 @@ export class ChannelStore {
     this.db.exec('BEGIN')
     try {
       this.db.prepare('DELETE FROM channel_tool_calls WHERE request_id IN (SELECT id FROM channel_requests WHERE channel_id = ?)').run(id)
-      for (const table of ['channel_requests', 'channel_threads', 'channel_events', 'channel_outbox']) this.db.prepare(`DELETE FROM ${table} WHERE channel_id = ?`).run(id)
+      for (const table of ['channel_requests', 'channel_threads', 'channel_events', 'channel_outbox', 'channel_result_posts']) this.db.prepare(`DELETE FROM ${table} WHERE channel_id = ?`).run(id)
       // The tasks it collected stay, with what was posted for them; what was still to go never will,
       // and its cards can no longer be redrawn or clicked.
       this.db.prepare("UPDATE channel_task_reports SET state = 'skipped', reason = 'channel-removed' WHERE channel_id = ? AND state IN ('pending', 'queued')").run(id)
@@ -251,6 +251,17 @@ export class ChannelStore {
   runningIn(conversationId: string): StoredRequest | null {
     const row = this.db.prepare(`${REQUEST_SELECT} WHERE conversation_id = ? AND state = 'running' ORDER BY started_at DESC LIMIT 1`).get(conversationId)
     return row ? request(row) : null
+  }
+
+  // The last question asked in a conversation, whatever came of it.
+  latestIn(conversationId: string): StoredRequest | null {
+    const row = this.db.prepare(`${REQUEST_SELECT} WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(conversationId)
+    return row ? request(row) : null
+  }
+
+  // True the first time a returned result's turn in a conversation is taken for its thread.
+  claimResult(conversationId: string, ref: string, channelId: string, now: number): boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO channel_result_posts (conversation_id, ref, channel_id, at) VALUES (?, ?, ?, ?)').run(conversationId, ref, channelId, now).changes > 0
   }
 
   // Newest first, a page at a time, as clients show them.
@@ -373,6 +384,7 @@ export class ChannelStore {
     this.db.prepare('DELETE FROM channel_tool_calls WHERE request_id IN (SELECT id FROM channel_requests WHERE created_at < ?)').run(requestsBefore)
     this.db.prepare('DELETE FROM channel_outbox WHERE state NOT IN (\'pending\', \'sending\') AND created_at < ?').run(requestsBefore)
     this.db.prepare('DELETE FROM channel_requests WHERE created_at < ?').run(requestsBefore)
+    this.db.prepare('DELETE FROM channel_result_posts WHERE at < ?').run(requestsBefore)
     const emptied = old.filter((id) => !this.db.prepare('SELECT 1 FROM channel_requests WHERE conversation_id = ? LIMIT 1').get(id))
     for (const id of emptied) this.db.prepare('DELETE FROM channel_threads WHERE conversation_id = ?').run(id)
     // A task's reports, cards and feedback go with the task, not with the channel's records.

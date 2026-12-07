@@ -44,6 +44,11 @@ describe('history tools', () => {
     expect((await tools.call('list', { since: 'last week' })).isError).toBe(true)
   })
 
+  it('marks a conversation that waits on the user', async () => {
+    const waiting = historyToolsOverCore(fakeCore({ ...answers, 'conversations.list': () => [{ ...conversation(CHAT, '修登录页', day(8), 'codex'), chat: { turn: 'awaiting' } }] }), null, () => day(10))
+    expect((await waiting.call('list', {})).text).toContain(`会话 ${CHAT}「修登录页」· Codex · antumi · 在等用户回答或确认`)
+  })
+
   it('reads what was said, by any agent, within the stretch asked, and a task with its details', async () => {
     const chat = (await tools.call('read', { id: CHAT.slice(0, 8), until: '2026-10-08' })).text
     expect(chat).toContain('会话「修登录页」· Codex')

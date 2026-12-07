@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Archive, ArrowDownWideNarrow, ChevronDown, Clock, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
+import { Archive, ArrowDownWideNarrow, Bot, ChevronDown, Clock, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
 import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, projectColor, type Conversation } from '@antumi/protocol'
 import { canArchiveConversation, canManageConversation } from '../conversation-actions'
 import { isListedMobileConversation } from '../listed-conversations'
@@ -15,7 +15,7 @@ import { AgentAvatar, Button, EmptyState, FloatingButton, IconButton, ListGroup,
 import { ago, locale, strings, t } from '../i18n'
 import { folderName, isCommandRequest, relativePath, where } from '../labels'
 import { pop, push } from '../navigation'
-import { archiveConversation, deleteConversation, canOperate, computerOf, refresh, respond, searchConversations, setConversationList, useSession } from '../session'
+import { agentsSupported, archiveConversation, deleteConversation, canOperate, computerOf, refresh, respond, searchConversations, setConversationList, useSession } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
 import { groupedUnderRoutine, runStatusLabel } from '../routines'
 
@@ -75,6 +75,7 @@ export function ConversationsScreen() {
   const access = welcome?.access
   const online = status === 'online'
   const supported = useSession((s) => s.welcome?.features.includes('mobile-conversation-actions') ?? false)
+  const agents = useSession(agentsSupported)
   const list = useSession((s) => s.current ? s.settings.conversationLists?.[s.current] ?? DEFAULT_CONVERSATION_LIST : DEFAULT_CONVERSATION_LIST)
   const [query, setQuery] = useState('')
   const [searchFocused, setSearchFocused] = useState(false)
@@ -152,6 +153,7 @@ export function ConversationsScreen() {
       onRefresh={online ? refresh : undefined}
       onEndReached={list.view === 'status' && more ? () => setRecentShown((count) => count + RECENT) : undefined}
       actions={<>
+        {agents ? <IconButton icon={Bot} label={t('agents')} onPress={() => push({ name: 'agents' })} /> : null}
         <IconButton icon={ListTodo} label={t('tasks')} onPress={() => push({ name: 'tasks' })} />
         <IconButton icon={Settings} label={t('settings')} onPress={() => push({ name: 'settings' })} />
       </>}

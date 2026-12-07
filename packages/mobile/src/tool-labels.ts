@@ -1,7 +1,7 @@
 import {
   AGENT_CALL_TOOLS, BROWSER_HOST_TOOL, CODEX_IMAGE_GENERATION, MANAGEMENT_TOOLS, PULL_REQUEST_TOOLS, SQUAD_TOOL_NAMES,
-  antumiToolName, browserToolKind, historyToolKind, isBrowserBookmarksTool, isPreviewTool, isTerminalRunTool, mcpToolParts, terminalToolKind, todoToolKind,
-  type ChatItem
+  antumiToolName, browserToolKind, historyToolKind, isBrowserBookmarksTool, isPreviewTool, isTerminalRunTool, mcpToolParts, savedAgentName, terminalToolKind, todoToolKind,
+  type AgentProfile, type ChatItem
 } from '@antumi/protocol'
 import { fill, strings, t } from './i18n'
 
@@ -35,6 +35,14 @@ function antumiLabel(name: string): string | null {
   const key = ANTUMI_TOOLS.get(antumiToolName(name) ?? '')
   const words: Record<string, string> = strings.antumiTools
   return key ? words[key] ?? null : null
+}
+
+// What a call was given, as its row says it: a delegation to a saved agent by the agent's name,
+// where its line has only the id; the rest as the driver put it.
+export function toolDetail(tool: Pick<Tool, 'name' | 'title' | 'description'>, agents: readonly Pick<AgentProfile, 'id' | 'name'>[] | null): string {
+  const detail = tool.description ?? tool.title
+  const call = antumiToolName(tool.name)
+  return agents && call && Object.values<string>(AGENT_CALL_TOOLS).includes(call) ? savedAgentName(detail, agents) : detail
 }
 
 export function toolLabel(name: string, display?: Tool['display']): string {

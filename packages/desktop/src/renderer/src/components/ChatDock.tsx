@@ -4,7 +4,7 @@ import { focusPaneInput, setSchedulesOpen, useCore } from '../core-store'
 import { composerDraft } from '../composer-drafts'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { approvesPlan, cancelSchedule, openRunsForConversation, runAction, scheduleState } from '../schedules'
-import { helperAllowsMode, isHelper, isPlanApproval, type ChatItem, type Conversation, type ScheduledRun } from '@antumi/protocol'
+import { helperAllowsMode, isHelper, isLocked, isPlanApproval, type ChatItem, type Conversation, type ScheduledRun } from '@antumi/protocol'
 import { itemKey } from '../chat-state'
 import { toolLabel } from '../chat-tools'
 import { useChatSurface } from './chat-surface'
@@ -170,6 +170,10 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
   // to go on from, and nothing else.
   const managed = managedInput(conversation, Boolean(state?.steerable), useCore((s) => s.rpc?.features) ?? [])
   const composerHidden = waiting || archived || resting || managed !== null
+  // Locked down for a chat platform's asker: core speaks in it, the user only reads it.
+  if (isLocked(conversation)) return <div className="chat-dock">
+    <p className="chat-dock-note muted">{t('ChannelConversation.readOnly')}</p>
+  </div>
   return (
     <div className="chat-dock">
       {!compact && <div className="chat-dock-header">

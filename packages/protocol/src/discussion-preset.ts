@@ -54,6 +54,7 @@ export function discussionPresetFieldsFrom(
     name,
     description,
     members: discussion.members.map((member) => ({
+      ...(member.profileId ? { profileId: member.profileId } : {}),
       agent: member.agent,
       ...(member.modelProvider ? { modelProvider: member.modelProvider } : {}),
       ...(member.model?.trim() ? { model: member.model.trim() } : {}),

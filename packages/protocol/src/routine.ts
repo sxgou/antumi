@@ -34,7 +34,7 @@ export type RoutineAgent = z.infer<typeof RoutineAgent>
 // What a run does: use `agent` in these projects and send the text and
 // images. model and effort only with a named agent. text or images must be given (core says
 // routine-no-prompt otherwise).
-export const RoutineTarget = z.object({
+const NewTarget = z.object({
   kind: z.literal('new'),
   agent: RoutineAgent,
   projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS),
@@ -44,6 +44,24 @@ export const RoutineTarget = z.object({
   model: z.string().trim().min(1).max(200).optional(),
   effort: z.string().trim().min(1).max(200).optional()
 })
+// A run of a saved agent (feature routine-profiles): the conversation is opened as the agent, with
+// its instructions, memory, skills and the mode the user holds it to, on its own model, effort and
+// provider. A kind of its own rather than a field on `new`: a client from before parses routines
+// one by one and leaves such a routine out, where a field it did not know would show the routine as
+// a bare agent's and save the agent away with the next edit.
+// into: a conversation of its own each run, or the agent's home conversation (core refuses that
+// until it has one). readOnly: this run only reads, whatever the agent may do elsewhere.
+const ProfileTarget = z.object({
+  kind: z.literal('profile'),
+  profileId: z.string().uuid(),
+  into: z.enum(['new', 'home']),
+  readOnly: z.boolean().optional(),
+  projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS),
+  text: z.string().trim().max(100000),
+  images: z.array(AttachmentId).max(MAX_CHAT_IMAGES).optional()
+})
+export type RoutineProfileTarget = z.infer<typeof ProfileTarget>
+export const RoutineTarget = z.discriminatedUnion('kind', [NewTarget, ProfileTarget])
 export type RoutineTarget = z.infer<typeof RoutineTarget>
 
 export const RoutineConversationMode = z.enum(['new', 'reuse'])
@@ -64,6 +82,13 @@ export const Routine = z.object({
   // Runs that finished, or could not start, which the user has not looked at.
   unread: z.number().int().nonnegative(),
   lastRun: ScheduledRun.nullable(),
+  // Why core paused it by itself (its runs kept failing, ROUTINE_PAUSED_BY_FAILURES, or the agent it
+  // runs can no longer run); null or absent while it runs, or once the user paused or resumed it.
+  // A plain string, so a reason a client does not know still reads.
+  pausedReason: z.string().nullable().optional(),
+  // The patrol the user turned on for the agent it runs (feature agent-patrol): how the switch on the
+  // agent's page finds its routine again, whatever it has been renamed or changed to since.
+  patrol: z.boolean().optional(),
   createdAt: z.number(),
   updatedAt: z.number()
 })
@@ -85,7 +110,7 @@ export const RoutineList = z.array(z.unknown()).transform((routines) =>
 )
 
 // What the user may set; core keeps the rest.
-export const RoutineFields = Routine.pick({ title: true, schedule: true, target: true, enabled: true, conversationMode: true }).partial({ enabled: true })
+export const RoutineFields = Routine.pick({ title: true, schedule: true, target: true, enabled: true, conversationMode: true, patrol: true }).partial({ enabled: true })
 export type RoutineFields = z.infer<typeof RoutineFields>
 
 // Times are local to the machine core runs on, built only through the Date(y, m, d, h, mi)

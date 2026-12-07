@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { insideProjects, locateInspectorFile } from './inspector-file'
+import { changedFileIndex, insideProjects, locateInspectorFile } from './inspector-file'
 
 describe('inspector file location', () => {
   const projects = [{ project: '/repo/api', folder: '/wt/api' }, { project: '/repo/api-web', folder: '/wt/api-web' }]
@@ -41,5 +41,28 @@ describe('inspector file location', () => {
     expect(insideProjects('/Users/me/.claude/plans/plan.md', '/wt/api', folders)).toBe(false)
     expect(insideProjects('C:\\Repo\\API\\a.ts', 'C:\\Repo\\API', ['c:\\repo\\api'])).toBe(true)
     expect(insideProjects('a.ts', '/wt/api', [])).toBe(false)
+  })
+
+  it('finds the change a turn named by its absolute path, in a worktree, a subfolder or on Windows', () => {
+    const entries = [
+      { project: '/repo-a', file: 'packages/app/src/index.ts' },
+      { project: '/repo-a', file: 'index.ts' },
+      { project: 'C:\\Work\\Repo', file: 'src/Main.ts' },
+      { project: '\\\\server\\share\\repo', file: 'lib/App.ts' }
+    ]
+    expect(changedFileIndex(entries, { project: '/repo-a', file: 'index.ts' }, '/wt-a')).toBe(1)
+    expect(changedFileIndex(entries, { project: '/repo-a', file: '/wt-a/packages/app/src/index.ts' }, '/wt-a')).toBe(0)
+    expect(changedFileIndex(entries, { project: '/repo-a', file: '/wt-a/packages/app/src/index.ts' }, '/wt-a/packages/app')).toBe(0)
+    // A reverted file in a deeper folder is not the root's index.ts.
+    expect(changedFileIndex(entries, { project: '/repo-a', file: '/wt-a/src/index.ts' }, '/wt-a')).toBe(-1)
+    expect(changedFileIndex(entries, { project: 'C:\\Work\\Repo', file: 'c:\\work\\repo\\src\\main.ts' }, 'C:\\Work\\Repo')).toBe(2)
+    expect(changedFileIndex(entries, { project: '\\\\server\\share\\repo', file: '\\\\SERVER\\share\\repo\\lib\\app.ts' }, '\\\\server\\share\\repo')).toBe(3)
+    expect(changedFileIndex(entries, { project: '/repo-a', file: 'gone.ts' }, '/wt-a')).toBe(-1)
+  })
+
+  it('names no change where the path could be two of them', () => {
+    // Without the repository's root, /w/repo/x.ts is x.ts at /w/repo or repo/x.ts at /w.
+    const entries = [{ project: '/w/repo', file: 'x.ts' }, { project: '/w/repo', file: 'repo/x.ts' }]
+    expect(changedFileIndex(entries, { project: '/w/repo', file: '/w/repo/x.ts' }, '/w/repo')).toBe(-1)
   })
 })

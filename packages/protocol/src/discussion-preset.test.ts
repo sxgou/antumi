@@ -20,6 +20,7 @@ const memberA: DiscussionMember = {
 const memberB: DiscussionMember = {
   id: '33333333-3333-4333-8333-333333333333',
   conversationId: '44444444-4444-4444-8444-444444444444',
+  profileId: '66666666-6666-4666-8666-666666666666',
   agent: 'codex',
   modelProvider: null,
   model: null,
@@ -104,7 +105,7 @@ describe('discussion presets protocol', () => {
       name: 'API Review Config',
       description: 'Saved from review',
       members: [
-        { agent: 'codex', name: 'Security', role: 'Audit auth and persistence' },
+        { profileId: '66666666-6666-4666-8666-666666666666', agent: 'codex', name: 'Security', role: 'Audit auth and persistence' },
         { agent: 'claude', modelProvider: 'custom-anthropic', model: 'claude-sonnet-4-5', effort: 'high', permissionMode: 'readOnly', name: 'Architecture', role: 'Check interfaces and coupling' }
       ],
       chair: 1,

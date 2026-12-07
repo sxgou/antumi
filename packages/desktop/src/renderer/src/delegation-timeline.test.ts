@@ -15,6 +15,7 @@ const reply = (id: string, at: number): ChatItem => ({ ...base, kind: 'assistant
 const dispatch = (output: string | null = null): Extract<ChatItem, { kind: 'tool' }> => ({ ...base, kind: 'tool', id: 'dispatch', at: 10, name: 'mcp__antumi__antumi_agent_dispatch', title: 'Delegate', input: JSON.stringify({ ref: 'review' }), output, status: 'done', diffs: [] })
 const grouped = (items: ChatItem[], foldTurns = true) => chatBlocks(items.map((item) => ({ kind: 'item' as const, item })), { foldTurns })
 const cards = (blocks: ChatBlock[]) => blocks.filter((block) => block.kind === 'delegation')
+const itemsIn = (block: ChatBlock): ChatItem[] => block.kind === 'entry' ? (block.entry.kind === 'item' ? [block.entry.item] : []) : block.kind === 'fold' ? block.blocks.flatMap(itemsIn) : 'tools' in block ? [...block.tools] : []
 
 describe('delegation placement', () => {
   it('keeps the card outside folded work and before the answer, with a stable key as state changes', () => {
@@ -47,6 +48,14 @@ describe('delegation placement', () => {
     const shown = withDelegations(full, [call], false)
     expect(cards(shown)).toHaveLength(1)
     expect(shown[shown.findIndex((block) => block.kind === 'delegation') - 1]?.kind).toBe('tools')
+  })
+
+  it('places the card at the dispatch that went through, not an earlier refused one with the same ref', () => {
+    const refused = { ...dispatch('此会话不能调用这个智能体'), id: 'refused', status: 'failed' as const }
+    const blocks = grouped([user('u1', 0), refused, reply('a', 5), user('u2', 8), dispatch(), reply('b', 20)], false)
+    const shown = withDelegations(blocks, [call], false)
+    const index = shown.findIndex((block) => block.kind === 'delegation')
+    expect(shown.slice(0, index).some((block) => itemsIn(block).some((item) => item.id === 'u2'))).toBe(true)
   })
 
   it('keeps concurrent calls in creation order and matches a returned id when tool input is absent', () => {

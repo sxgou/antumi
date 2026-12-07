@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Task, type AgentKind, type AgentUsage, type ChatItem, type Routine, type ScheduledRun, type ScheduleTaskBlocker, type UnattendedMode } from '@antumi/protocol'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { scheduledRunMessage, Task, type AgentKind, type AgentUsage, type ChatItem, type Routine, type ScheduledRun, type ScheduleTaskBlocker, type UnattendedMode } from '@antumi/protocol'
 import { CONTINUE_TEXT, SCHEDULED_GO_TEXT, UNATTENDED_NOTE } from './agent-prompt'
 import { AttachmentStore } from './attachment-store'
 import { pngBytes } from './image-fixtures'
@@ -465,9 +465,9 @@ describe('ScheduleService', () => {
 
   it('keeps a capacity-blocked run queued without using retry attempts and starts when a slot opens', async () => {
     conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => { void schedules.tick() })
-    const live = await conversations.create('claude', [])
-    // At work: an idle one would be stopped to make room.
+    // At work, so it is not let go to make room.
     daemon.reply = () => {}
+    const live = await conversations.create('claude', [])
     await conversations.send(live.id, 'still going')
     task = pendingTask()
     const queued = schedules.create({ kind: 'task', taskId: 'task-1' }, null)
@@ -477,6 +477,18 @@ describe('ScheduleService', () => {
 
     daemon.exit(live.sessionId!, 0)
     await due()
+    expect(run(queued.id)).toMatchObject({ status: 'started', attempts: 0 })
+    expect(starts).toHaveLength(1)
+  })
+
+  it('starts a run whose slots only idle agents hold, without waiting for them to go', async () => {
+    conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => { void schedules.tick() })
+    const idle = await conversations.create('claude', [])
+    await conversations.send(idle.id, 'done already')
+    task = pendingTask()
+    const queued = schedules.create({ kind: 'task', taskId: 'task-1' }, null)
+    await due()
+    // The idle one is stopped once the run's own chat launches (ConversationService.room).
     expect(run(queued.id)).toMatchObject({ status: 'started', attempts: 0 })
     expect(starts).toHaveLength(1)
   })
@@ -850,7 +862,7 @@ describe('ScheduleService', () => {
 
   describe("a routine's runs", () => {
     const ROUTINE_ID = '00000000-0000-4000-8000-000000000101'
-    function daily(patch: Partial<Routine['target']> = {}, enabled = true): Routine {
+    function daily(patch: Partial<Extract<Routine['target'], { kind: 'new' }>> = {}, enabled = true): Routine {
       return {
         id: ROUTINE_ID, title: '日报', enabled, schedule: { kind: 'daily', time: '09:00' },
         target: { kind: 'new', agent: 'claude', projectPaths: [], text: '写今天的日报', ...patch },
@@ -890,7 +902,7 @@ describe('ScheduleService', () => {
       const conversation = conversations.get(made.id)
       expect(conversation).toMatchObject({ id: made.id, routineId: ROUTINE_ID, titleLocked: true, agent: 'claude' })
       expect(conversation.title.startsWith('日报 · ')).toBe(true)
-      expect(userTexts(made.id)).toEqual([`${UNATTENDED_NOTE}\n\n写今天的日报`])
+      expect(userTexts(made.id)).toEqual([scheduledRunMessage(UNATTENDED_NOTE, '写今天的日报', '日报')])
       expect(rows()).toEqual([expect.objectContaining({ id: made.id, status: 'started', conversationId: made.id, finishedAt: null })])
       expect(heard.map((each) => each.status)).toContain('started')
       // The list keeps the run while it is open only; once started it is the routine's history.
@@ -920,7 +932,7 @@ describe('ScheduleService', () => {
       await due()
       expect(rows()[0]).toMatchObject({ status: 'started', conversationId: made.id })
       expect(store.list().map((each) => each.id)).toEqual([made.id])
-      expect(userTexts(made.id)).toEqual([`${UNATTENDED_NOTE}\n\n写今天的日报`])
+      expect(userTexts(made.id)).toEqual([scheduledRunMessage(UNATTENDED_NOTE, '写今天的日报', '日报')])
     })
 
     it('blocks the next occurrence while a run is open or at work, skipped records notwithstanding', async () => {

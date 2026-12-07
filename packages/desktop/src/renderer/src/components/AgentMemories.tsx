@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
+import { InfoTip } from './InfoTip'
 import { MAX_MEMORY_CHARS, type AgentMemory, type AgentProfile } from '@antumi/protocol'
 import { memoryAfter, memoryCount, memoryGroups, memoryNearlyFull, memoryProjectNames, memoryReplaced, memoryScopes, repeatedClick, saveAgentMemory, useAgentMemories, useAgentMemoriesProblem, withAccepted, writingNext } from '../agent-memories'
 import { askConfirm } from '../confirm-dialog'
@@ -68,7 +69,9 @@ function MemorySource({ conversationId }: { conversationId: string }) {
   return <button type="button" className="link-button" disabled={title === null} title={title ?? t('AgentMemories.sourceGone')} onClick={() => selectConversation(conversationId)}>{t('AgentMemories.source')}</button>
 }
 
-export function AgentMemories({ profile }: { profile: AgentProfile }) {
+// settings: what of its memory is saved with the agent's form (saving to memory), shown with the
+// switches though it waits for the save like any field.
+export function AgentMemories({ profile, settings }: { profile: AgentProfile; settings?: ReactNode }) {
   const headingId = useId()
   const pendingId = useId()
   const reviewId = useId()
@@ -166,7 +169,7 @@ export function AgentMemories({ profile }: { profile: AgentProfile }) {
   </li>
   return <section ref={section} className="agent-memories" aria-labelledby={headingId}>
     <div className="profile-editor-section-heading agent-memories-heading">
-      <div><h3 id={headingId}>{t('ProfileEditor.memory')}</h3><p>{t('AgentMemories.hint')}</p></div>
+      <div><h3 id={headingId}>{t('ProfileEditor.memory')}<InfoTip text={t('AgentMemories.hint')} /></h3></div>
       <Toggle labelId={headingId} checked={list?.enabled ?? false} disabled={!list || busy !== null} onChange={(enabled) => void configure({ enabled })} />
     </div>
     {!list ? (problem
@@ -175,9 +178,10 @@ export function AgentMemories({ profile }: { profile: AgentProfile }) {
       {!list.enabled && <p className="profile-editor-note">{t('AgentMemories.offNote')}</p>}
       {/* A core without the review says nothing of it. */}
       {list.enabled && list.review !== undefined && <div className="agent-memories-review">
-        <div><h4 id={reviewId}>{t('AgentMemories.review')}</h4><p>{t('AgentMemories.reviewHint')}</p></div>
+        <div><h4 id={reviewId}>{t('AgentMemories.review')}<InfoTip text={t('AgentMemories.reviewHint')} /></h4></div>
         <Toggle labelId={reviewId} checked={list.review} disabled={busy !== null} onChange={(review) => void configure({ review })} />
       </div>}
+      {list.enabled && settings}
       <div className="agent-memories-actions">
         <button type="button" className="button" data-memory-add="" disabled={writing === 'new'} onClick={() => write('new')}><PlusIcon />{t('AgentMemories.add')}</button>
         {memories.length > 0 && <button type="button" className="button ghost" disabled={busy !== null} onClick={() => void clear()}>{t('AgentMemories.clear')}</button>}
@@ -185,8 +189,7 @@ export function AgentMemories({ profile }: { profile: AgentProfile }) {
       {writing === 'new' && <MemoryForm profileId={profile.id} memory={null} scopes={memoryScopes(memories)} projectName={projectName} held={held} onDraft={(draft) => { unsaved.current = draft }} onClose={() => close('new')} />}
       {memories.length === 0 && writing !== 'new' && <p className="agent-memories-empty">{t('AgentMemories.empty')}</p>}
       {pending.length > 0 && <section className="agent-memory-group" data-pending="" aria-labelledby={pendingId}>
-        <header><h4 id={pendingId}>{t('AgentMemories.pending')}</h4><span className="agent-memory-group-meta">{memoryCount(pending.length)}</span></header>
-        <p className="agent-memory-group-hint">{t('AgentMemories.pendingHint')}</p>
+        <header><h4 id={pendingId}>{t('AgentMemories.pending')}<InfoTip text={t('AgentMemories.pendingHint')} /></h4><span className="agent-memory-group-meta">{memoryCount(pending.length)}</span></header>
         <ul>{pending.map(row)}</ul>
       </section>}
       {groups.map((group) => <section key={group.project ?? EVERYWHERE} className="agent-memory-group" aria-label={group.project === null ? t('AgentMemories.everywhere') : projectName(group.project)}>

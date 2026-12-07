@@ -1,15 +1,16 @@
 import { t, tr } from '../i18n'
 import { useCallback, useState } from 'react'
-import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type ChatPermissionMode, type Discussion } from '@antumi/protocol'
+import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type AgentProfile, type ChatPermissionMode, type Discussion } from '@antumi/protocol'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { addDiscussionMember, defaultMemberName } from '../discussions'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { providerFor } from '../model-provider-choice'
-import { useCore, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported } from '../core-store'
+import { useCore, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported, useDiscussionProfilesSupported } from '../core-store'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatModelPicker, ChatPicker } from './ChatPicker'
 import { DiscussionMemberModePicker } from './DiscussionMemberModePicker'
+import { DiscussionProfilePicker } from './DiscussionProfilePicker'
 import { AgentIcon } from './icons'
 import { Popover } from './Popover'
 import { ProviderPicker } from './ProviderPicker'
@@ -23,27 +24,35 @@ function freeName(base: string, taken: readonly string[]): string {
 
 function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: () => void }) {
   const installed = useInstalledAgents()
-  const [agent, setAgent] = useState<AgentKind>(installed[0] ?? 'claude')
-  const [modelProvider, setModelProvider] = useState<string | undefined>()
-  const [model, setModel] = useState<string | undefined>()
-  const [effort, setEffort] = useState<string | undefined>()
+  const [profile, setProfile] = useState<AgentProfile | null>(null)
+  const [own, setAgent] = useState<AgentKind>(installed[0] ?? 'claude')
+  const [ownProvider, setModelProvider] = useState<string | undefined>()
+  const [ownModel, setModel] = useState<string | undefined>()
+  const [ownEffort, setEffort] = useState<string | undefined>()
+  // A saved agent joins as it is: its agent, model and name, not the form's.
+  const agent = profile?.agent ?? own
+  const modelProvider = profile ? profile.modelProvider ?? undefined : ownProvider
+  const model = profile ? profile.model ?? undefined : ownModel
+  const effort = profile ? profile.effort ?? undefined : ownEffort
   const [permissionMode, setPermissionMode] = useState<ChatPermissionMode | undefined>()
   const [name, setName] = useState<string | null>(null)
   const [role, setRole] = useState('')
   const [busy, setBusy] = useState(false)
   const providersSupported = useDiscussionModelProvidersSupported()
   const modesSupported = useDiscussionMemberModesSupported()
+  const profilesSupported = useDiscussionProfilesSupported()
   const providers = useCore((state) => state.modelProviders)
   const provider = providersSupported ? providerFor(providers, modelProvider, agent) : null
   const catalog = useAgentCatalog(agent, true, provider, modelProvider)
   const resolved = resolveModel(catalog, { model, effort })
   const names = discussion.members.map((member) => member.name)
-  const shownName = name ?? freeName(defaultMemberName(agent, model ?? null), names)
+  const shownName = profile?.name ?? name ?? freeName(defaultMemberName(agent, model ?? null), names)
   const taken = names.some((each) => each.toLowerCase() === shownName.trim().toLowerCase())
   const add = async () => {
     if (busy || taken || !shownName.trim()) return
     setBusy(true)
     const added = await addDiscussionMember(discussion.id, {
+      ...(profile ? { profileId: profile.id } : {}),
       agent, name: shownName.trim(), role: role.trim(),
       ...(modelProvider ? { modelProvider } : {}),
       ...(model ? { model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}),
@@ -57,43 +66,52 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
       <p className="note-form-title">{t('DiscussionMemberForm.addAMember')}</p>
       <p className="menu-note">{t('DiscussionMemberForm.theySeeAllEarlierPostsAndJoinFrom')}</p>
       <div className="discussion-member-form-pickers">
-        <ChatPicker
-          label="Agent"
-          value={agent}
-          placeholder="Agent"
-          placement="below"
+        {profilesSupported && <DiscussionProfilePicker
+          value={profile?.id}
+          taken={discussion.members.flatMap((member) => (member.profileId ? [member.profileId] : []))}
           disabled={busy}
-          options={installed.map((each) => ({ value: each, label: agentLabel(each), icon: <AgentIcon agent={each} /> }))}
-          onChange={(value) => {
-            const next = installed.find((each) => each === value)
-            if (next) { setAgent(next); setModelProvider(undefined); setModel(undefined); setEffort(undefined) }
-          }}
-        />
-        {providersSupported && <ProviderPicker
-          agent={agent}
-          value={modelProvider ?? null}
-          placement="below"
-          disabled={busy}
-          onChange={(next) => { setModelProvider(next ?? undefined); setModel(undefined); setEffort(undefined) }}
+          onChange={(next) => { setProfile(next); setPermissionMode(undefined) }}
         />}
-        {catalog?.models.length ? (
-          <ChatModelPicker
-            align="start"
+        {profile ? <span className="discussion-draft-engine muted"><AgentIcon agent={agent} />{[agentLabel(agent), resolved.model?.label ?? model].filter(Boolean).join(' · ')}</span> : <>
+          <ChatPicker
+            label="Agent"
+            value={agent}
+            placeholder="Agent"
             placement="below"
-            models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
-            model={resolved.model?.id ?? null}
-            effort={resolved.effort ?? null}
             disabled={busy}
-            onModel={setModel}
-            onEffort={setEffort}
+            options={installed.map((each) => ({ value: each, label: agentLabel(each), icon: <AgentIcon agent={each} /> }))}
+            onChange={(value) => {
+              const next = installed.find((each) => each === value)
+              if (next) { setAgent(next); setModelProvider(undefined); setModel(undefined); setEffort(undefined) }
+            }}
           />
-        ) : null}
+          {providersSupported && <ProviderPicker
+            agent={agent}
+            value={modelProvider ?? null}
+            placement="below"
+            disabled={busy}
+            onChange={(next) => { setModelProvider(next ?? undefined); setModel(undefined); setEffort(undefined) }}
+          />}
+          {catalog?.models.length ? (
+            <ChatModelPicker
+              align="start"
+              placement="below"
+              models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+              model={resolved.model?.id ?? null}
+              effort={resolved.effort ?? null}
+              disabled={busy}
+              onModel={setModel}
+              onEffort={setEffort}
+            />
+          ) : null}
+        </>}
         {modesSupported && <DiscussionMemberModePicker
           agent={agent}
           model={resolved.model}
           onProvider={Boolean(provider)}
           loading={catalog === undefined}
           value={permissionMode}
+          profile={profile}
           placement="below"
           disabled={busy}
           onChange={setPermissionMode}
@@ -101,7 +119,7 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
       </div>
       <label className="discussion-member-form-field">
         <span>{t('DiscussionDraft.nameForMentions')}</span>
-        <input className="input" value={shownName} maxLength={60} disabled={busy} onChange={(event) => setName(event.target.value)} />
+        <input className="input" value={shownName} maxLength={60} disabled={busy} readOnly={Boolean(profile)} title={profile ? t('DiscussionDraft.nameFromAgent') : undefined} onChange={(event) => setName(event.target.value)} />
       </label>
       <label className="discussion-member-form-field">
         <span>{t('DiscussionDraft.positionOrPerspective')}</span>

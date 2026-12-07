@@ -153,18 +153,18 @@ it('shows nothing of it on a core that keeps no memory', () => {
   expect(render()).not.toContain('条目 a')
 })
 
-it('opens an agent\'s page on its memory for whatever leads there about it, and on the basics otherwise', () => {
+it('opens an agent\'s page on its memory for whatever leads there about it, and on its configuration otherwise', () => {
   useCore.setState({ rpc: { ...rpc, features: ['agent-profiles', 'agent-memory'] }, agentProfiles: { [profile.id]: profile } })
   show([memory('a')])
   const current = () => /<button type="button" aria-current="page">.*?<strong>([^<]+)<\/strong>/.exec(renderToStaticMarkup(createElement(AgentsView)))?.[1]
   openAgentProfile(profile.id, 'memory')
   expect(current()).toBe('记忆')
   openAgentProfile(profile.id)
-  expect(current()).toBe('基础配置')
+  expect(current()).toBe('配置')
   // An agent that only answers on chat platforms has no memory to open on.
   useCore.setState({ agentProfiles: { [profile.id]: { ...profile, audience: 'channels' } } })
   openAgentProfile(profile.id, 'memory')
-  expect(current()).toBe('基础配置')
+  expect(current()).toBe('配置')
 })
 
 it('offers the review\'s switch only where core runs one and the memory is on, and says what a proposal stood on', () => {
@@ -176,7 +176,7 @@ it('offers the review\'s switch only where core runs one and the memory is on, a
   useCore.setState({ agentMemories: { [profile.id]: { memories: [proposal], enabled: true, review: false } } })
   const shown = render()
   expect(shown).toContain('<h4 id="')
-  expect(shown).toMatch(/自动整理<\/h4>/)
+  expect(shown).toMatch(/自动整理<span class="agent-profile-info"[^>]*><svg[\s\S]*?<\/span><\/h4>/)
   expect(shown.match(/role="switch"/g)).toHaveLength(2)
   expect(shown).toContain('依据：「以后都要连真库跑」')
   // Who wrote it reads as the review.

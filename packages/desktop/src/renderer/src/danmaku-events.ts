@@ -1,5 +1,5 @@
 import {
-  isHelper, squadWorkActive,
+  isHelper, isLocked, squadWorkActive,
   type AgentKind, type Conversation, type DanmakuEventKind, type DanmakuMode,
   type DanmakuSnapshot, type Discussion, type SquadRun, type Task
 } from '@antumi/protocol'
@@ -288,7 +288,7 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
 
   // 3. Free conversations & delegations
   for (const conv of Object.values(slice.conversations)) {
-    if (conv.archivedAt != null || isHelper(conv) || conv.channel || claimedConversations.has(conv.id)) continue
+    if (conv.archivedAt != null || isHelper(conv) || isLocked(conv) || claimedConversations.has(conv.id)) continue
     const isDelegated = Boolean(conv.parentConversationId)
     const isCurrent = active.conversations.has(conv.id) || (conv.parentConversationId ? active.conversations.has(conv.parentConversationId) : false)
     if (scope === 'current' && !isCurrent) continue

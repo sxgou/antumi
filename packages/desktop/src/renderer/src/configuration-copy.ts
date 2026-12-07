@@ -19,7 +19,8 @@ function copyName(name: string, records: readonly { name: string }[], limit: num
   }
 }
 
-export function agentProfileCopySeed(profile: AgentProfile, profiles: readonly AgentProfile[]): AgentProfileFields {
+// A copy is another agent: it takes the face its own id gives rather than the one rerolled for the source.
+export function agentProfileCopySeed({ avatar: _face, ...profile }: AgentProfile, profiles: readonly AgentProfile[]): AgentProfileFields {
   return AgentProfileFields.parse({ ...profile, name: copyName(profile.name, profiles, 60) })
 }
 

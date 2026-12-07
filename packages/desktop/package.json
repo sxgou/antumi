@@ -1,7 +1,7 @@
 {
   "name": "@antumi/desktop",
   "productName": "Antumi",
-  "version": "0.22.5-beta.3",
+  "version": "0.23.0",
   "private": true,
   "description": "Antumi desktop client",
   "repository": {
@@ -34,8 +34,6 @@
     "@codemirror/search": "6.7.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.13",
-    "@dicebear/bottts": "9.4.2",
-    "@dicebear/core": "9.4.3",
     "@lezer/common": "1.5.2",
     "@lezer/highlight": "1.2.3",
     "@replit/codemirror-indentation-markers": "6.5.3",

@@ -16,8 +16,12 @@ import { linksFor } from './pull-request-readers'
 import type { WorkFailureNotice } from '@antumi/protocol'
 import { SquadCallService } from './squad-call-service'
 import { SquadCallStore } from './squad-call-store'
+import { TaskCallService } from './task-call-service'
+import { TaskCallStore } from './task-call-store'
+import { WorkNotes } from './work-notes'
 import { DelegationDeliveryService } from './delegation-delivery-service'
-import { investigationPermission, investigationRef, SourceInvestigationService } from './source-investigation-service'
+import { investigationRef, SourceInvestigationService } from './source-investigation-service'
+import { hubAgent, proposalExecutor, sourceExecutorStart, sourceHubLaunch } from './source-hub'
 import { SourceInvestigationStore, type InvestigationRun } from './source-investigation-store'
 import { Rejection } from './rejection'
 import { SourceUpdates, type SourceUpdateOwner } from './source-updates'
@@ -38,7 +42,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { channelPlatform, latestStartedAgent, coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, backendChoice, agentDescriptor, agentResultCallIds, providerEndpoint, PROTOCOL_VERSION, quotaVerdict, sameProjectColors, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type ChatSettings, type Task, type SourceTaskProposal } from '@antumi/protocol'
+import { agentCallOpen, handedOutItems, channelPlatform, isLocked, latestStartedAgent, coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, backendChoice, agentDescriptor, agentQuestionCallIds, agentResultCallIds, providerEndpoint, PROTOCOL_VERSION, sourceExecutors, quotaVerdict, sameProjectColors, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type ChatSettings, type Task, type SourceTaskProposal } from '@antumi/protocol'
 import packageJson from '../package.json' with { type: 'json' }
 import { removeCoreEndpoint, antumiPaths, writeCoreEndpoint } from '@antumi/protocol/node'
 import { adapterOf } from './agents'
@@ -93,6 +97,8 @@ import { BookmarkStore } from './bookmarks'
 import { BrowserHistoryStore } from './browser-history'
 import { BrowserSiteStore } from './browser-sites'
 import { ChatCommandStore } from './chat-commands'
+import { CodingRuleStore } from './coding-rule-store'
+import { CodingRuleService } from './coding-rule-service'
 import { ShellPrompt } from './shell-prompt'
 import { TerminalService } from './terminal-service'
 import { SessionStreamBatcher } from './session-stream-batcher'
@@ -166,6 +172,8 @@ const channelStore = new ChannelStore(paths.database)
 let channels: ChannelService | undefined
 let wechat: WechatRemoteService | undefined
 let squadCalls: SquadCallService | undefined
+let taskCalls: TaskCallService | undefined
+let workNotes: WorkNotes | undefined
 let delegationDelivery: DelegationDeliveryService | undefined
 let sourceFixes: SourceFixService | undefined
 let sourceInvestigations: SourceInvestigationService | undefined
@@ -236,10 +244,11 @@ const conversations = new ConversationService(
       } catch { console.error('[antumi-core] WeChat remote could not process a conversation event') }
     })
     const watchers = (id: string) => [...(server?.connections ?? [])].filter((c) => c.watching.has(id))
-    // One opened for a chat platform's asker is no client's to list: nobody is told of it but the
-    // channel service, and whoever watches its chat.
-    if (event.type === 'changed' && event.conversation.channel) {
-      if (event.conversation.sessionId === null) channels?.conversationEnded(event.conversation.id)
+    // Its agent gone, the question running in one opened for a chat platform's asker ends.
+    if (event.type === 'changed' && event.conversation.channel && event.conversation.sessionId === null) channels?.conversationEnded(event.conversation.id)
+    // One locked down for an asker is no client's to list: nobody is told of it but the channel
+    // service, and whoever watches its chat.
+    if (event.type === 'changed' && isLocked(event.conversation)) {
       refreshAwake()
       return
     }
@@ -259,6 +268,7 @@ const conversations = new ConversationService(
       squads.conversationChanged(event.conversation)
       profiles.tick()
       squadCalls?.tick()
+      taskCalls?.tick()
       delegationDelivery?.tick()
       refreshAwake()
     } else if (event.type === 'deleted') {
@@ -272,6 +282,7 @@ const conversations = new ConversationService(
       todos.drop(event.id)
       memoryNotes.forget(event.id)
       memories.forgetConversation(event.id)
+      workNotes?.forget(event.id)
       void browser.closeForConversation(event.id)
       void profiles.forgetCalls(event.id).catch((error: unknown) => console.error('[antumi-core] forgetting agent calls failed', error))
     }
@@ -301,10 +312,10 @@ const conversations = new ConversationService(
       discussions.observe(event.conversationId, event.items)
       squads.observe(event.conversationId, event.items)
       const ended = event.items.some((item) => item.kind === 'turn')
-      if (ended) { profiles.tick(); squadCalls?.tick() }
+      if (ended) { profiles.tick(); squadCalls?.tick(); taskCalls?.tick() }
       // A calling conversation switched to another mode takes its team along.
       else if (event.items.some((item) => item.kind === 'state')) squadCalls?.tick()
-      if (ended || event.items.some((item) => item.kind === 'user' && item.delivery === 'submitted' && agentResultCallIds(item).length > 0)) delegationDelivery?.tick()
+      if (ended || event.items.some((item) => item.kind === 'user' && item.delivery === 'submitted' && (agentResultCallIds(item).length > 0 || agentQuestionCallIds(item).length > 0))) delegationDelivery?.tick()
       notifyChatItems(event.conversationId, limits.decorate(smallModels.decorate(event.items)))
     } else if (event.type === 'importedItems') {
       // Historical turns update open views without counting as new work or triggering automation.
@@ -376,6 +387,7 @@ const service = new TaskService(
         mobile.pushTaskReview(event.reviewNotice)
       }
       squadCalls?.tick()
+      taskCalls?.tick()
       pullRequests.current?.taskChanged(event.task)
       sourceOwnersChanged()
       if (!event.sourceOnly) schedules.taskChanged(event.task)
@@ -385,6 +397,7 @@ const service = new TaskService(
       sourceFixes?.taskDeleted(event.id)
       server?.broadcast('tasks.deleted', { id: event.id })
       squadCalls?.tick()
+      taskCalls?.tick()
       schedules.taskDeleted(event.id)
       sources.tasksChanged()
     }
@@ -671,6 +684,8 @@ const schedules = new ScheduleService(paths.database, {
   conversations,
   usage: standingUsage,
   mode: () => chatSettings.current().unattendedMode,
+  // Made further down; a routine's run reads its agent only once it starts.
+  profiles: { saved: (id) => profiles.saved(id), heldMode: (profile) => profiles.heldMode(profile), openHome: (id) => profiles.openHome(id) },
   emit: (runs) => {
     server?.broadcast('schedules.changed', { runs })
     refreshAwake()
@@ -701,6 +716,12 @@ const routines = new RoutineService(paths.database, {
   schedules,
   conversations,
   usage: standingUsage,
+  profiles: { saved: (id) => profiles.saved(id), home: true },
+  // Work handed out as a board task or to a team: whose it is, and whether any of it waits on the user.
+  handedOut: {
+    by: (conversation) => taskCalls?.handedOutBy(conversation) ?? squadCalls?.handedOutBy(conversation) ?? null,
+    ownerWaits: (id) => (taskCalls?.ownerWaits(id) ?? false) || (squadCalls?.ownerWaits(id) ?? false)
+  },
   emit: (list) => {
     server?.broadcast('routines.changed', { routines: list })
     server?.broadcast('mobile.routinesChanged', { routines: list.map(routineSummary) })
@@ -736,7 +757,14 @@ const squads = new SquadService(new SquadStore(paths.database), service, convers
   workFailed: notifyWorkFailure
 }, (id) => terminals.stopForConversation(id))
 const profiles = new AgentProfileService(new AgentProfileStore(paths.database), conversations, {
-  profile: (profile) => server?.broadcast('agentProfiles.changed', { profile }),
+  profile: (profile) => {
+    server?.broadcast('agentProfiles.changed', { profile })
+    // An archived agent's routines would only fail at their next occurrence.
+    if (profile.archivedAt !== null) routines.pauseFor(profile.id)
+    service.profileChanged(profile)
+    try { wechat?.agentChanged(profile) } catch { console.error('[antumi-core] WeChat remote could not process an agent change') }
+  },
+  deleted: (id) => server?.broadcast('agentProfiles.deleted', { id }),
   groups: (groups) => server?.broadcast('agentGroups.changed', { groups }),
   call: (call) => {
     server?.broadcast('agentCalls.changed', { call })
@@ -768,16 +796,20 @@ browser.onPageServed((conversationId) => memories.readOutside(conversationId))
 const memoryNotes = new AgentMemoryNotes(memories)
 conversations.setAgentMemory(memoryNotes)
 service.setSquads(squads)
+service.setProfiles({ saved: (id) => profiles.saved(id), heldMode: (profile) => profiles.heldMode(profile) })
 conversations.setSquadGuard((conversation, byUser) => { squads.guardMember(conversation); return profiles.guard(conversation, byUser) })
 conversations.setSquadLeader((conversation) => squads.leads(conversation))
 squads.setProfiles((id) => profiles.get(id))
+discussions.setProfiles({ saved: (id) => profiles.saved(id), heldMode: (profile) => profiles.heldMode(profile) })
 conversations.setProfiles((id) => profiles.saved(id))
 conversations.setCallCleanup((id) => profiles.cancelForParent(id))
 service.setDelegationBusy((id) => profiles.busy(id) || Boolean(squadCalls?.summary(id).open))
 conversations.setDelegationStatus((id) => {
   const agents = profiles.summary(id)
   const teams = squadCalls?.summary(id)
-  return !agents && !teams?.open ? undefined : { open: (agents?.open ?? 0) + (teams?.open ?? 0), awaiting: (agents?.awaiting ?? 0) + (teams?.awaiting ?? 0), writing: agents?.writing ?? false }
+  const tasks = taskCalls?.summary(id)
+  return !agents && !teams?.open && !tasks?.open ? undefined
+    : { open: (agents?.open ?? 0) + (teams?.open ?? 0) + (tasks?.open ?? 0), awaiting: (agents?.awaiting ?? 0) + (teams?.awaiting ?? 0) + (tasks?.awaiting ?? 0), writing: agents?.writing ?? false }
 })
 conversations.setDelegationAvailable((id) => profiles.delegates(id) || Boolean(squadCalls?.targets(id).length))
 
@@ -837,6 +869,7 @@ channels = new ChannelService(channelStore, {
   reports: channelReports,
   cards: channelCards,
   profile: (id) => profiles.list().find((profile) => profile.id === id) ?? null,
+  heldMode: (profile) => profiles.heldMode(profile),
   credentials,
   recentProjects: () => projects.recent(),
   isRepo: async (dir) => (await gitTopLevel(dir)) !== null,
@@ -847,10 +880,12 @@ channels = new ChannelService(channelStore, {
     const info = await daemon.request('info', {})
     const cleanPipe = info.features?.includes('clean-pipe') || await daemon.supports('spawnPipeClean')
     return { cleanPipe, pid: info.pid }
-  }
+  },
+  handedOutBy: (conversation) => taskCalls?.handedOutBy(conversation) ?? squadCalls?.handedOutBy(conversation) ?? null
 })
-profiles.setChannelGuard((id) => channels?.hasChannels(id) ?? false)
+profiles.setChannelGuard((id) => channels?.openings(id) ?? [])
 conversations.setChannelTools({ mcp: (id) => antumiChannelMcpServer(paths.home, id), tools: (id) => channels?.toolNames(id) ?? CHANNEL_TOOL_NAMES, instructions: (id) => channels?.instructions(id) ?? null })
+conversations.setOwnerAsked((id, requests) => channels?.requestsLeft(id, requests))
 // The backend each agent with several runs new conversations on: told to its adapter at start and
 // on every change, which then reaches its catalog, accounts, check and usage anew.
 const backendChoices = new Map<AgentKind, string>()
@@ -884,7 +919,8 @@ const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
   conversations.setUserBrowser(settings.userBrowser ?? true)
   conversations.setUserTodos(settings.userTodos ?? true)
   conversations.setKnowledgeBase(settings.knowledgeBase ?? null)
-  conversations.setCapacity(settings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
+  codingRules?.setEnabled(settings.codingRulesEnabled ?? false)
+  conversations.setCapacity(settings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); taskCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
   wire.setEnabled(settings.wireLog ?? false)
   void autoArchive.sweep()
   void worktreeAutoClean.sweep()
@@ -919,21 +955,51 @@ squadCalls = new SquadCallService(new SquadCallStore(paths.database), service, s
   changed: (call) => { server?.broadcast('squadCalls.changed', { call }); conversations.refreshDelegation(call.parentId); delegationDelivery?.tick() },
   disabled: () => chatSettings.current().disabledAgents ?? [],
   quota: (member) => member.profile?.modelProvider ? { state: 'provider', window: null, stale: false } : quotaVerdict(standingUsage.list().find((usage) => usage.agent === member.agent), Date.now(), member.model),
-  trust: (projects) => worktreeSetup.requireTrusted(projects)
+  trust: (projects) => worktreeSetup.requireTrusted(projects),
+  openElsewhere: (id) => taskCalls?.openCount(id) ?? 0
 })
 const teamCalls = squadCalls
+const handedOutTasks = new TaskCallService(new TaskCallStore(paths.database), service, conversations, profiles, {
+  changed: (call) => {
+    server?.broadcast('taskCalls.changed', { call }); conversations.refreshDelegation(call.parentId); delegationDelivery?.tick()
+    // Whether the task reads as waiting on the user follows its call too (TaskService.chatChanged).
+    const conversationId = store.get(call.taskId)?.conversationId
+    if (conversationId) service.chatChanged(conversations.get(conversationId))
+  },
+  trust: (projects) => worktreeSetup.requireTrusted(projects),
+  openElsewhere: (id) => profiles.calls(id).filter(agentCallOpen).length + teamCalls.summary(id).open
+})
+taskCalls = handedOutTasks
+profiles.setOpenElsewhere((id) => handedOutTasks.openCount(id))
+service.setHandedOut({ note: (task) => handedOutTasks.note(task), withCaller: (id) => handedOutTasks.withCaller(id) })
+conversations.setPlanRun((conversation) => handedOutTasks.planRun(conversation))
+conversations.setHandedOutTask((conversation) => handedOutTasks.handedOutBy(conversation) !== null)
+conversations.setHandsOutTasks(true)
+const notes = new WorkNotes(paths.database, (id) => handedOutItems({ calls: profiles.calls(id), teams: teamCalls.list(id), tasks: handedOutTasks.list(id) }))
+workNotes = notes
+conversations.setWorkNotes(notes)
 service.setWorkspaceStarts((id) => teamCalls.starts(id))
 squads.registerRunPolicy({ snapshot: (id) => teamCalls.snapshot(id), brief: (id) => teamCalls.brief(id), beforeStart: (id) => teamCalls.beforeStart(id), beforeFinish: (run) => teamCalls.beforeFinish(run), memberAllowed: (member) => teamCalls.memberAllowed(member) })
 const delivery = new DelegationDeliveryService(paths.database, conversations, (id) => conversations.refreshDelegation(id))
 delivery.hold(sourceRunHalted)
 delivery.register(profiles.deliverySource())
+delivery.register(profiles.questionSource())
 delivery.register(teamCalls.deliverySource())
+delivery.register(handedOutTasks.deliverySource())
+delivery.register(handedOutTasks.questionSource())
 conversations.setDelegationDelivery(delivery)
 delegationDelivery = delivery
 
 const terminalCommands = new TerminalCommandStore(paths.database, (commands) => server?.broadcast('terminalCommands.changed', { commands }))
 const bookmarks = new BookmarkStore(paths.database, (list) => server?.broadcast('bookmarks.changed', { bookmarks: list }))
 const chatCommands = new ChatCommandStore(paths.database, (commands) => server?.broadcast('chatCommands.changed', { commands }))
+const codingRuleStore = new CodingRuleStore(paths.database)
+const codingRules = new CodingRuleService(codingRuleStore, {
+  changed: (rules) => server?.broadcast('codingRules.changed', { rules }),
+  snapshotsChanged: (conversationId) => server?.broadcast('codingRules.snapshotsChanged', { conversationId }),
+  profileFor: (id) => profiles.saved(id)
+})
+conversations.setCodingRules(codingRules)
 // Delegated members' conversations are listed too: their worktrees are theirs while the call is open.
 const worktrees = new WorktreeService(worktreeRoots, service, () => server?.broadcast('worktrees.changed', {}), {
   list: () => conversations.list(false, false, true),
@@ -994,7 +1060,8 @@ conversations.setTitleNaming(initialChatSettings.titleNaming)
 conversations.setUserBrowser(initialChatSettings.userBrowser)
 conversations.setUserTodos(initialChatSettings.userTodos)
 conversations.setKnowledgeBase(initialChatSettings.knowledgeBase)
-conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
+codingRules.setEnabled(initialChatSettings.codingRulesEnabled)
+conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); taskCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
 wire.setEnabled(initialChatSettings.wireLog)
 
 const hasAttachedClient = (sessionId: string): boolean => {
@@ -1051,6 +1118,7 @@ daemon.onConnect(() => {
       await squads.reconcile()
       await profiles.reconcile()
       await squadCalls?.reconcile()
+      await taskCalls?.reconcile()
       delegationDelivery?.tick()
       await conversations.tidyDelegates()
       await profiles.forgetCalls()
@@ -1110,23 +1178,32 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   questions: sourceQuestions,
   report: (id) => writeback.draft({ kind: 'conversation', id }),
   snapshot: (provider, instance) => sources.automaticSnapshot(provider, instance),
+  hubProfile: (id) => profiles.saved(id),
   validate: async (config) => {
     if (!config.agent) throw new Error('请选择 Agent')
+    const hub = await sourceHubLaunch(config, profiles)
     for (const project of config.projectPaths) {
       if (!(await stat(project).catch(() => null))?.isDirectory()) throw new Error(`项目不存在：${project}`)
     }
-    await conversations.validateStartOptions(config.agent, { permissionMode: investigationPermission(config.agent, config.permissionMode), model: config.model, effort: config.effort }, config.modelProvider)
+    await conversations.validateStartOptions(hub.agent, { permissionMode: hub.permissionMode, model: hub.model, effort: hub.effort }, hub.modelProvider)
   },
   available: (config) => {
-    if (!config.agent) return 'agent-unavailable'
-    const check = environment.current()?.checks.find((entry) => entry.tool === config.agent)
-    if (!check || check.status !== 'ok' || check.problem || chatSettings.current().disabledAgents?.includes(config.agent)) return 'agent-unavailable'
-    if (config.modelProvider && !modelProviders.resolve(config.modelProvider)) return 'model-provider-unavailable'
-    if (!config.modelProvider && agentReadiness(config.agent, environment.current(), chatSettings.current().disabledAgents, []).state !== 'ready') return 'agent-unavailable'
-    if (!config.modelProvider && quotaVerdict(standingUsage.list().find((entry) => entry.agent === config.agent), Date.now(), config.model).state === 'exhausted') return 'quota-exhausted'
+    // A saved agent gone or unfit is validate's to say, with why.
+    const agent = hubAgent(config, profiles)
+    if (!agent) return config.profileId ? null : 'agent-unavailable'
+    const saved = config.profileId ? profiles.saved(config.profileId) : null
+    const { model, modelProvider } = saved ? { model: saved.model ?? undefined, modelProvider: saved.modelProvider ?? undefined } : config
+    const check = environment.current()?.checks.find((entry) => entry.tool === agent)
+    if (!check || check.status !== 'ok' || check.problem || chatSettings.current().disabledAgents?.includes(agent)) return 'agent-unavailable'
+    if (modelProvider && !modelProviders.resolve(modelProvider)) return 'model-provider-unavailable'
+    if (!modelProvider && agentReadiness(agent, environment.current(), chatSettings.current().disabledAgents, []).state !== 'ready') return 'agent-unavailable'
+    if (!modelProvider && quotaVerdict(standingUsage.list().find((entry) => entry.agent === agent), Date.now(), model).state === 'exhausted') return 'quota-exhausted'
     return null
   },
-  capacity: (config) => !!config.agent && conversations.capacityAvailable(config.agent),
+  capacity: (config) => {
+    const agent = hubAgent(config, profiles)
+    return config.profileId && !agent ? true : !!agent && conversations.capacityAvailable(agent)
+  },
   getConversation: (id) => { try { return conversations.get(id) } catch { return null } },
   idle: (id) => conversations.agentIdle(id),
   receipt: (id, ref) => {
@@ -1136,21 +1213,21 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   launch: async (run) => {
     const config = run.config
     if (!config?.agent) throw new Error('请选择 Agent')
-    const permissionMode = investigationPermission(config.agent, config.permissionMode)
+    const hub = await sourceHubLaunch(config, profiles)
     await sources.investigate(run.provider, run.instance, run.key, {
-      agent: config.agent, projectPaths: config.projectPaths,
-      permissionMode, allowBypass: permissionMode === 'bypass',
-      model: config.model, effort: config.effort, modelProvider: config.modelProvider, note: config.note
-    }, run.id)
+      agent: hub.agent, projectPaths: config.projectPaths,
+      permissionMode: hub.permissionMode, allowBypass: hub.allowBypass,
+      model: hub.model, effort: hub.effort, modelProvider: hub.modelProvider, note: config.note
+    }, run.id, hub.profile)
   },
   retry: async (run) => {
     const config = run.config
     const conversation = conversations.get(run.id)
     if (!config?.agent || !conversation.source) throw new Error('分析配置或来源已丢失')
-    const permissionMode = investigationPermission(config.agent, config.permissionMode)
-    await conversations.openInvestigation(config.agent, config.projectPaths, permissionMode === 'bypass', {
-      permissionMode, readOnly: false,
-      model: config.model, effort: config.effort, modelProvider: config.modelProvider
+    const hub = await sourceHubLaunch(config, profiles)
+    await conversations.openInvestigation(hub.agent, config.projectPaths, hub.allowBypass, {
+      permissionMode: hub.permissionMode, readOnly: hub.readOnly,
+      model: hub.model, effort: hub.effort, modelProvider: hub.modelProvider, ...(hub.profile ? { profile: hub.profile } : {})
     }, { source: conversation.source, title: run.title, automaticId: run.id })
     if (!conversation.preparing) {
       if (run.submitted || conversations.sourceDeliveryReceipt(run.id, investigationRef(run.id), 'uncertain')) throw new Rejection('delivery-uncertain', '请在会话中检查首条指令是否已提交')
@@ -1163,6 +1240,7 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   reportOutcome: (id) => writeback.draft({ kind: 'conversation', id })?.outcome,
   finishTask: (id, status) => service.finishInvestigationTask(id, status),
   createTask: (proposal, run) => { if (!sourceFixes) throw new Rejection('invalid-configuration', '新建任务尚未就绪'); return sourceFixes.create(run, proposal) },
+  executor: (proposal, run) => proposalExecutor(proposal, run.config?.profileId, profiles),
   takeoverFix: (id) => sourceFixes?.takeover(id),
   fixHalted: (id) => {
     const taskId = conversationsStore.get(id)?.taskId
@@ -1178,6 +1256,7 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   }
 })
 sources.automatic = sourceInvestigations
+sources.setExecutors((hubProfileId) => sourceExecutors(profiles.saved(hubProfileId), (id) => profiles.saved(id)))
 conversations.setAutomaticInvestigation(sourceInvestigations)
 
 const sourceFixRevision = async (task: Task): Promise<string> => JSON.stringify(await Promise.all(task.repos.filter((repo) => !repo.reference).map(async (repo) => {
@@ -1191,12 +1270,15 @@ const sourceFixRevision = async (task: Task): Promise<string> => JSON.stringify(
 })))
 
 async function validateSourceTaskProposal(proposal: SourceTaskProposal, run: InvestigationRun): Promise<void> {
-  const check = environment.current()?.checks.find((entry) => entry.tool === proposal.agent)
-  if (!check || check.status !== 'ok' || check.problem || chatSettings.current().disabledAgents?.includes(proposal.agent)) throw new Rejection('agent-unavailable', '中枢选择的执行 Agent 当前不可用')
-  if (proposal.modelProvider) {
-    const resolved = modelProviders.resolve(proposal.modelProvider)
+  // Given to a saved agent, it is checked as the agent is saved now, on its agent and provider.
+  const start = await sourceExecutorStart(proposal, chatSettings.current().unattendedMode, profiles, (agent, mode, model, provider) => conversations.unattendedStartMode(agent, mode, model, provider))
+  const { agent, modelProvider } = start
+  const check = environment.current()?.checks.find((entry) => entry.tool === agent)
+  if (!check || check.status !== 'ok' || check.problem || chatSettings.current().disabledAgents?.includes(agent)) throw new Rejection('agent-unavailable', '中枢选择的执行 Agent 当前不可用')
+  if (modelProvider) {
+    const resolved = modelProviders.resolve(modelProvider)
     if (!resolved) throw new Rejection('model-provider-unavailable', '中枢选择的服务商不存在或没有 API Key')
-    if (!providerEndpoint(resolved.provider, proposal.agent)) throw new Rejection('model-provider-agent-unsupported', '中枢选择的服务商不支持这个执行 Agent')
+    if (!providerEndpoint(resolved.provider, agent)) throw new Rejection('model-provider-agent-unsupported', '中枢选择的服务商不支持这个执行 Agent')
   }
   const known = new Set(await Promise.all([...projects.recent(), ...(run.config?.projectPaths ?? [])].map((folder) => realpath(folder).catch(() => folder))))
   const picked = new Set<string>()
@@ -1213,8 +1295,7 @@ async function validateSourceTaskProposal(proposal: SourceTaskProposal, run: Inv
   const writable = proposal.repos.filter((repo) => !repo.reference).map((repo) => repo.path)
   const setups = await worktreeSetup.requireTrusted(writable)
   for (const folder of writable) if (!setups.find((setup) => setup.repoPath === folder)?.config.check) throw new Rejection('project-check-missing', '所选开发仓库尚未配置并信任交付检查')
-  const permissionMode = await conversations.unattendedStartMode(proposal.agent, chatSettings.current().unattendedMode, proposal.model, proposal.modelProvider ?? undefined)
-  await conversations.validateStartOptions(proposal.agent, { permissionMode, model: proposal.model, effort: proposal.effort }, proposal.modelProvider ?? undefined)
+  await conversations.validateStartOptions(agent, { permissionMode: start.permissionMode, model: start.model, effort: start.effort }, modelProvider)
 }
 
 sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
@@ -1223,7 +1304,7 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
   taskReport: (task) => writeback.view({ kind: 'task', id: task.id }).report,
   task: (id) => { try { return service.get(id) } catch { return null } },
   conversation: (task) => { try { return task.conversationId ? conversations.get(task.conversationId) : null } catch { return null } },
-  capacity: (proposal, conversationId) => conversations.capacityAvailable(proposal.agent, conversationId),
+  capacity: (proposal, conversationId) => conversations.capacityAvailable(proposal.profileId ? profiles.saved(proposal.profileId)?.agent ?? proposal.agent : proposal.agent, conversationId),
   canClaim: (run) => sourceInvestigations?.owns(run.id) === true,
   reservedTask: (id) => {
     const task = service.taskForInvestigation(id)
@@ -1256,10 +1337,11 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
   }),
   create: async (_run, context, proposal, link) => {
     return service.createLinkedTask({
-      title: proposal.title, agent: proposal.agent, squadId: null,
+      title: proposal.title, agent: proposal.agent, squadId: null, profileId: proposal.profileId ?? null,
       details: proposal.details,
       dependsOn: proposal.dependsOn,
-      launch: { model: proposal.model ?? null, effort: proposal.effort ?? null, modelProvider: proposal.modelProvider ?? null },
+      // Given to a saved agent, it takes the agent's own at each start.
+      launch: proposal.profileId ? {} : { model: proposal.model ?? null, effort: proposal.effort ?? null, modelProvider: proposal.modelProvider ?? null },
       repos: proposal.repos.map((repo) => ({ path: repo.path, worktreePath: null, branch: null, startRef: repo.startRef ?? null, start: null, reference: repo.reference ?? false })),
       source: context.source, sourceSnapshot: context.snapshot
     }, link)
@@ -1363,6 +1445,8 @@ wechat = new WechatRemoteService(wechatStore, {
   pendingRequest: (id, stage, request) => conversations.pendingRemoteRequest(id, stage, request),
   replyOf: (id, ref) => conversations.replyOf(id, ref),
   sentRef: (id, ref, since) => conversations.sentRef(id, ref, since),
+  profile: (id) => profiles.saved(id),
+  openHome: (id) => profiles.openHome(id),
   changed: (status) => server?.connections.forEach((connection) => {
     if (connection.watchingWechat) connection.notify('wechatRemote.changed', { status })
   })
@@ -1378,7 +1462,7 @@ server = await startRpcServer({
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
     // Each client gets the links on hosts it reads (pull-request-readers).
-    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, discussionPresets)
+    { store: pullRequestStore, changed: (taskId, links) => server?.connections.forEach((connection) => connection.notify('pullRequests.changed', { taskId, links: linksFor(connection, links) })), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus, workbuddy.plugins, discussionPresets, taskCalls, codingRules)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
@@ -1448,6 +1532,8 @@ async function shutdown(): Promise<void> {
   worktreeAutoClean.stop()
   await delegationDelivery?.close()
   await squadCalls?.close()
+  await taskCalls?.close()
+  workNotes?.close()
   await profiles.close()
   await squads.close()
   discussions.close()
@@ -1491,6 +1577,7 @@ async function shutdown(): Promise<void> {
   channelStore.close()
   wechatStore.close()
   discussionPresetStore.close()
+  codingRuleStore.close()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

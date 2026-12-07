@@ -19,7 +19,7 @@ export const kiro: AgentDescriptor = {
   readOnlyMode: 'ask',
   windowsPathDirs: ['Kiro-Cli'],
   quickModels: [/haiku/, /qwen/, /minimax/, /deepseek/],
-  capabilities: {
+  capabilities: { keepsOwnMemory: true,
     unattended: true,
     bypass: false,
     autoMode: false,

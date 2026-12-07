@@ -27,6 +27,10 @@ export const claude: AgentAdapter = {
   accounts: claudeAccounts,
   // Its plugins carry skills too, laid out by its own version: not read here.
   globalSkillDirs: (env) => [path.join(claudeDefaultHome(env), 'skills')],
+  nativeRuleFiles: (env) => [
+    { path: path.join(claudeDefaultHome(env), 'CLAUDE.md'), kind: 'CLAUDE.md' },
+    { path: path.join(claudeDefaultHome(env), 'rules'), kind: 'rules' }
+  ],
   transcripts: claudeTranscripts(),
   // Haiku, with no tools, no MCP servers, no skills, and no session left for --resume.
   quick: {

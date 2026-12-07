@@ -96,10 +96,10 @@ export function claudeCommand(launch: AgentLaunch): AgentCommand {
     ...(knowledgeBase && !knowledgeBase.write ? claudeReadRules([`${knowledgeBase.path}/**`]) : []),
     // Reference projects likewise: read without asking, never a working folder.
     ...claudeReadRules(references.map((dir) => `${dir}/**`)),
-    // Antumi's tools that only read ask nothing; opening and acting on a page go through Claude's
-    // own confirmation, and running a terminal command is the agent's to ask about, under the mode
-    // the user set. (Codex asks nothing for Antumi's MCP tools, so for it the site gate in core is
-    // the only check.)
+    // Antumi's tools that only read ask nothing. The rest Claude asks about, and core answers for
+    // the user (antumiToolAnswer) but for a terminal command, a pull request and a skill install,
+    // left to the mode the user set. (Codex asks nothing for Antumi's MCP tools, so for it the site
+    // gate in core is the only check.)
     ...(mcp ? antumiReadTools(todos, hasStepProgress).map((tool) => `mcp__${RESERVED_MCP_SERVER_NAME}__${tool}`) : [])
   ]
   const denials = claudeEditDenials([...(fenced?.dirs ?? []), ...references])

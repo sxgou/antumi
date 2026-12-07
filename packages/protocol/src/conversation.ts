@@ -3,7 +3,7 @@ import { AgentAccountId } from './agent-account'
 import { AgentProfile } from './agent-profile'
 import { ChatContextUse, ChatDecision, ChatTurnActivity, ChatTurnState } from './chat'
 import { ConversationRoute, ModelProviderId, ProviderRoute } from './model-provider'
-import { ConversationChannel } from './channel'
+import { ConversationChannel, isLocked } from './channel'
 import { TaskSource } from './source'
 import { AgentKind } from './task'
 
@@ -116,8 +116,9 @@ export const Conversation = z.object({
   delegation: z.object({ open: z.number().int().nonnegative(), awaiting: z.number().int().nonnegative(), writing: z.boolean() }).optional(),
   helperOf: z.string().uuid().nullable().optional(),
   workspaceReadOnly: z.boolean().optional(),
-  // Read-only by its instructions alone: a member of a caller that may write runs in the caller's
-  // mode with nothing fenced, so it asks no more than the caller would. Older cores leave it out.
+  // Read-only by its instructions alone, in whatever mode it runs, with nothing fenced: a member of a
+  // caller that may write, in the caller's mode, so it asks no more than the caller would; a
+  // conversation of an agent that only reads, in the mode the user picks. Older cores leave it out.
   readOnlyByInstruction: z.boolean().optional(),
   // The issue it was opened to look into, from the inbox. Older cores leave it out.
   source: TaskSource.nullable().optional(),
@@ -130,9 +131,14 @@ export const Conversation = z.object({
   // what its agent's next stage runs on. Older cores leave both out.
   modelProvider: ModelProviderId.nullable().optional(),
   route: ConversationRoute.nullable().optional(),
-  // Opened for someone asking from a chat platform: locked down, kept out of every list, and
-  // spoken in by core alone (docs/CHANNELS.md). Older cores leave it out.
-  channel: ConversationChannel.nullable().optional()
+  // Opened for someone asking from a chat platform (docs/CHANNELS.md). Unless open, locked down,
+  // kept out of every list and spoken in by core alone (isLocked). Older cores leave it out.
+  channel: ConversationChannel.nullable().optional(),
+  // User opted this conversation out of platform coding rules at creation time (feature coding-rules).
+  // Older cores leave it out.
+  codingRulesDisabled: z.boolean().optional(),
+  // Optional per-conversation rule subset selected at creation time; null/omitted uses default auto-matching.
+  codingRuleIds: z.array(z.string().uuid()).max(100).nullable().optional()
 })
 export type Conversation= z.infer<typeof Conversation>
 
@@ -140,8 +146,15 @@ export function hasReadOnlyFence(conversation: Pick<Conversation, 'workspaceRead
   return Boolean(conversation.workspaceReadOnly) && !conversation.readOnlyByInstruction
 }
 
+// Whether its read-only role keeps its mode from being switched in it: fenced, or a team's leader (a
+// task's conversation read-only by its brief), which follows its run. One of an agent that only
+// reads, told so, is the user's to switch like any other.
+export function readOnlyManaged(conversation: Pick<Conversation, 'workspaceReadOnly' | 'readOnlyByInstruction' | 'taskId'>): boolean {
+  return hasReadOnlyFence(conversation) || Boolean(conversation.workspaceReadOnly && conversation.taskId)
+}
+
 // A fresh conversation's settings, without any session, history or task ownership.
-export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true }).extend({
+export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true, codingRulesDisabled: true, codingRuleIds: true }).extend({
   profileId: z.string().uuid().nullable().optional(),
   account: AgentAccountId.nullable().optional(),
   permissionMode: z.string().nullable(),
@@ -302,6 +315,7 @@ export function helperAllowsMode(mode: string): boolean {
   return mode !== 'plan'
 }
 
+// An open platform conversation may have one: the helper is the owner's, in Antumi only.
 export function canHaveHelper(conversation: Conversation): boolean {
-  return !isHelper(conversation) && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !conversation.channel && conversation.archivedAt == null
+  return !isHelper(conversation) && !conversation.parentConversationId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !isLocked(conversation) && conversation.archivedAt == null
 }

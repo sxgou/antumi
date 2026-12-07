@@ -5,7 +5,9 @@ import { useHelperSupported } from '../helper-conversations'
 import { useEffect, useMemo, useState } from 'react'
 import { checkChatResume, shortTaskId, type AgentKind, type Squad, type Task } from '@antumi/protocol'
 import { usePlans, type PlanItem } from '../chat-state'
-import { loadConversation, perform, setTaskStarting, showBrowserPanel, showInspectorFile, showTaskChanges, showTaskPlan, useChatOptionsSupported, useCore, useWireLogShown } from '../core-store'
+import { loadConversation, perform, setTaskStarting, showBrowserPanel, showInspectorFile, showTaskChanges, showTaskPlan, showTaskRules, useChatOptionsSupported, useCodingRulesEnabled, useConversationRuleSnapshots, useCore, useWireLogShown } from '../core-store'
+import { summarizeConversationRules } from '../coding-rules-presentation'
+import { ChatRulesChip } from './ChatRulesChip'
 import { insideProjects, locateInspectorFile } from '../inspector-file'
 import { agentLabel, reasonText, STATUS_LABEL } from '../labels'
 import { waitingOn } from '../task-waiting'
@@ -120,6 +122,9 @@ export function TaskChat({ taskId }: { taskId: string }) {
   const plans = usePlans(conversationId ?? '')
   const wire = useWireLogShown() && conversationId !== null
   const todosShown = useTodosShown() && conversationId !== null
+  const codingRulesEnabled = useCodingRulesEnabled() && conversationId !== null
+  const ruleSnapshots = useConversationRuleSnapshots(codingRulesEnabled ? conversationId : null)
+  const rulesVisible = codingRulesEnabled && summarizeConversationRules(ruleSnapshots, Boolean(conversation?.codingRulesDisabled)).visible
   const handoff = useTaskHandoff(task)
   const sourceUpdates = useSourceUpdateSummary(task?.source ? { kind: 'task', id: taskId } : null)
   const { open: openHandoff } = handoff
@@ -149,7 +154,7 @@ export function TaskChat({ taskId }: { taskId: string }) {
     return null
   }
   const worktree = task.repos.some((repo) => repo.worktreePath !== null)
-  const showInspector = inspectorOpen && (delegationSupported || helperSupported || worktree || runs.length > 0 || plans.length > 0 || wire || todosShown || sourceUpdates)
+  const showInspector = inspectorOpen && (delegationSupported || helperSupported || worktree || runs.length > 0 || plans.length > 0 || wire || todosShown || sourceUpdates || rulesVisible)
 
   return (
     <section className="detail terminal-view" aria-label={t('TaskChat.chat', { value1: task.title })}>
@@ -166,6 +171,7 @@ export function TaskChat({ taskId }: { taskId: string }) {
             </span>
           )}
           <BranchStatus target={{ kind: 'task', id: task.id }} updatedAt={task.updatedAt} />
+          {conversation && <ChatRulesChip conversation={conversation} onOpen={showTaskRules} />}
           <span className="status-pill" data-status={task.status}>
             {STATUS_LABEL[task.status]}
           </span>

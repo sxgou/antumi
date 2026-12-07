@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { MAX_MEMORY_CHARS, MAX_PENDING_MEMORIES, MAX_REVIEW_PENDING, isHelper, memoryCapacity, memoryUse, type AgentMemory, type AgentMemorySource, type AgentProfile, type Conversation, type ConversationMemory, type MemoryScope, type MemoryWrite } from '@antumi/protocol'
+import { MAX_MEMORY_CHARS, savesMemoryDirectly, MAX_PENDING_MEMORIES, MAX_REVIEW_PENDING, isHelper, isLocked, memoryCapacity, memoryUse, type AgentMemory, type AgentMemorySource, type AgentProfile, type Conversation, type ConversationMemory, type MemoryScope, type MemoryWrite } from '@antumi/protocol'
 import type { AgentMemoryNote, AgentMemoryStore, MemoryFields } from './agent-memory-store'
 import { redact } from './channel-output'
 import { mainCheckout } from './git-workspaces'
@@ -91,21 +91,29 @@ export class AgentMemoryService {
 
   // The saved agent whose memory the conversation runs with, or null: only a profile still found
   // among the saved ones has one (what a direct call runs as has an id too, and an inline squad
-  // member has no profile), never where it answers a chat platform, sits in a group chat or helps
-  // another conversation, and not while the user has it off.
+  // member has no profile), never where it is locked down for a chat platform or helps another
+  // conversation, and not while the user has it off. One in a group chat reads it and writes
+  // nothing (readsOnly).
   profileOf(conversation: Conversation): string | null {
-    if (conversation.channel || conversation.discussionId || isHelper(conversation) || !conversation.profile) return null
+    if (isLocked(conversation) || isHelper(conversation) || !conversation.profile) return null
     const profile = this.deps.profiles.saved(conversation.profile.id)
     return profile && this.store.settings(profile.id).enabled ? profile.id : null
   }
 
+  // A group chat member reads its agent's memory and keeps nothing from there: members talk each
+  // other round, and what one is talked into is no word of the user's. Waiting for the user would
+  // only hand them that to sort out.
+  readsOnly(conversation: Pick<Conversation, 'discussionId'>): boolean {
+    return Boolean(conversation.discussionId)
+  }
+
   // Where git cannot say which repository its project is in, the conversation runs with what
   // applies everywhere alone: its project reads as none.
-  async of(conversationId: string): Promise<ConversationMemory | null> {
-    const conversation = this.deps.chats.get(conversationId)
+  async of(conversationId: string, conversation = this.deps.chats.get(conversationId)): Promise<ConversationMemory | null> {
     const profileId = this.profileOf(conversation)
     if (!profileId) return null
     const { project, defaultScope } = await this.place(conversation)
+    if (this.profileOf(conversation) !== profileId) return null
     return { profileId, project, defaultScope, epoch: this.store.settings(profileId).epoch }
   }
 
@@ -269,13 +277,14 @@ export class AgentMemoryService {
     const conversation = this.deps.chats.get(conversationId)
     const profileId = this.profileOf(conversation)
     if (!profileId) throw new Rejection('memory-unavailable', '这个会话没有可用的智能体记忆')
+    if (this.readsOnly(conversation)) throw new Rejection('memory-read-only', '群聊里不记记忆：要记下的，请用户在这个智能体的「记忆」页里添加')
     const text = this.clean(input.text)
     const named = input.replaces === undefined ? null : this.store.find(input.replaces)
     // Another agent's entry reads as one that is gone.
     const replacing = named?.profileId === profileId ? named : null
     const place = await this.place(conversation)
     const project = input.scope || !replacing ? this.scoped(place, input.scope ?? place.defaultScope) : replacing.project
-    const status = this.waits(conversation, this.store.settings(profileId).epoch) ? 'pending' : 'active'
+    const status = this.waits(conversation, profileId) ? 'pending' : 'active'
     const source = { conversationId, ...(conversation.agentCallId ? { callId: conversation.agentCallId } : {}) }
     // kept: the entry in use it names, which this write leaves as it reads.
     const kept = status === 'pending' && replacing?.status === 'active' ? replacing : null
@@ -291,9 +300,10 @@ export class AgentMemoryService {
     const conversation = this.deps.chats.get(conversationId)
     const profileId = this.profileOf(conversation)
     if (!profileId) throw new Rejection('memory-unavailable', '这个会话没有可用的智能体记忆')
+    if (this.readsOnly(conversation)) throw new Rejection('memory-read-only', '群聊里不删记忆：要删的，请用户在这个智能体的「记忆」页里删掉')
     const memory = this.store.find(id)
     if (!memory || memory.profileId !== profileId) throw new Rejection('memory-not-found', `没有 id 为 ${id} 的记忆，可能已经删掉了`)
-    if (memory.status === 'active' && this.waits(conversation, this.store.settings(profileId).epoch)) {
+    if (memory.status === 'active' && this.waits(conversation, profileId)) {
       throw new Rejection('memory-forget-held', '这次运行里不能删除已经生效的记忆（没有人看着、任务来自外部、这次运行、它的上级或它派出的委派读过外部内容（内置浏览器里的网页，或别的会话、任务里来自外部的记录），或记忆在这之后被清空过）；等用户确认的那些可以删。确实该删的，在回复里告诉用户：用户可以在这个智能体的「记忆」页里删掉它')
     }
     this.store.remove(id)
@@ -310,7 +320,7 @@ export class AgentMemoryService {
     const text = this.clean(input.text)
     const place = await this.place(conversation)
     const project = this.scoped(place, input.scope ?? place.defaultScope)
-    return this.write(profileId, { text, project, origin: 'caller', status: this.unconfirmed(conversation) ? 'pending' : 'active', source: { conversationId } }, null)
+    return this.write(profileId, { text, project, origin: 'caller', status: this.held(conversation, profileId) ? 'pending' : 'active', source: { conversationId } }, null)
   }
 
   // ---- what reached a conversation from outside
@@ -384,16 +394,25 @@ export class AgentMemoryService {
     return place.project
   }
 
-  // Whether what the conversation's agent writes now waits for the user: it read the memory before
-  // the user cleared it, or nothing vouches for what it has been told since (unconfirmed). epoch:
-  // the profile's, now, held against the one kept with the note the conversation was last given.
-  private waits(conversation: Conversation, epoch: number): boolean {
-    return (this.store.note(conversation.id)?.epoch ?? epoch) < epoch || this.unconfirmed(conversation)
+  // Whether what the conversation's agent writes to this agent's memory now waits for the user: it
+  // read the memory before the user cleared it (the profile's epoch now, against the one kept with
+  // the note the conversation was last given), or nothing vouches for what it has been told since.
+  private waits(conversation: Conversation, profileId: string): boolean {
+    const { epoch } = this.store.settings(profileId)
+    return (this.store.note(conversation.id)?.epoch ?? epoch) < epoch || this.held(conversation, profileId)
+  }
+
+  // Whether a write to this agent's memory waits because nothing vouches for what the conversation
+  // was told (unconfirmed): not where the user has its writes take effect at once
+  // (AgentPermissions.memory), who then answers for what gets in.
+  private held(conversation: Conversation, profileId: string): boolean {
+    const profile = this.deps.profiles.saved(profileId)
+    return this.unconfirmed(conversation) && !(profile && savesMemoryDirectly(profile))
   }
 
   // Whether what its agent writes waits for the user. It does when, of the conversation or of any
   // it answers to: nobody watches it; it was opened on text from outside (an issue, an automatic
-  // investigation, a task from a tracker or a chat platform); or outside content reached it: a page
+  // investigation, a chat platform's asker, a task from a tracker or a chat platform); or outside content reached it: a page
   // of the built-in browser served to it or to whoever reports back to it (readOutside), the
   // record of a conversation or task that holds such text (readHistory), or the chat of one it was
   // forked from (forked). And when one it answers to is gone, with whatever was known of it. Any
@@ -434,7 +453,7 @@ export class AgentMemoryService {
   }
 
   private fromOutside(conversation: Conversation): boolean {
-    if (conversation.source || conversation.autoInvestigationId) return true
+    if (conversation.source || conversation.autoInvestigationId || conversation.channel) return true
     const taskId = conversation.taskId ?? (conversation.squadRunId ? this.deps.squadRun(conversation.squadRunId)?.taskId : null)
     return Boolean(taskId && this.deps.taskFromOutside(taskId))
   }
@@ -464,6 +483,7 @@ export class AgentMemoryService {
   // into use here, rewritten by the user or written again where the write is vouched for, does so
   // without the name: nobody was shown what it would have removed.
   private write(profileId: string, entry: Entry, replacing: AgentMemory | null): MemoryWrite {
+    this.profile(profileId)
     const all = this.store.list(profileId)
     const held = replacing !== null && entry.status === 'pending' && replacing.status === 'active' ? replacing : null
     const target = held ? null : replacing

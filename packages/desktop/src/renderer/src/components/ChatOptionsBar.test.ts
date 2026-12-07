@@ -91,3 +91,12 @@ it('uses the composer permission picker for a pending source repair even when an
   expect(html).toMatch(/<button(?![^>]*\bdisabled\b)[^>]*aria-label="执行权限[^"]*全部放行"/)
   expect(html).not.toContain('aria-label="权限模式')
 })
+
+it('says beside the repair picker which mode the agent is set to', () => {
+  const html = renderToStaticMarkup(createElement(ChatOptionsBar, {
+    conversation: { ...conversation, workspaceReadOnly: true, chatOptions: undefined },
+    state,
+    repairPermission: { value: 'ask', note: '「执行员」设为：逐项确认', options: [{ value: 'ask', label: '逐项确认' }], disabled: false, onChange() {} }
+  }))
+  expect(html).toContain('「执行员」设为：逐项确认')
+})

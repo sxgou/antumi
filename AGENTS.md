@@ -10,7 +10,7 @@ Task-first multi-agent manager. See docs/ARCHITECTURE.md for the architecture di
 - Native modules (node-pty) load only in the daemon, which runs on plain Node. Never import a native module into Electron.
 - core must stay free of Electron imports so it can run headless on a server.
 - **Phones** reach core only through its gateway (`core/src/gateway-main.ts`), a child process core starts when phone access is on: it owns the port phones reach and the Noise link, and is a client of core like the MCP server. What a phone may do is decided in core (`MOBILE_METHODS` in protocol, checked in `rpc-server.ts` before any handler); a new RPC stays off phones until it is added there. See docs/MOBILE.md.
-- **Chat platforms** (Slack, Feishu or Lark, DingTalk) reach core only through the channel gateway (`core/src/channel-gateway-main.ts`), a second child core starts while an agent has a channel. It holds the platforms' connections and nothing of core's, no token and no RPC: it hands events in over IPC and posts what it is told. Every rule is in core (`channel-service.ts`), and the agent answering runs locked down, with only the project tools core serves it. See docs/CHANNELS.md.
+- **Chat platforms** (Slack, Feishu or Lark, DingTalk) reach core only through the channel gateway (`core/src/channel-gateway-main.ts`), a second child core starts while an agent has a channel. It holds the platforms' connections and nothing of core's, no token and no RPC: it hands events in over IPC and posts what it is told. Every rule is in core (`channel-service.ts`). The agent answering runs locked down, with only the project tools core serves it, except on a connection the user chose to open (`ChannelFields.open`): open conversations exist only there, and run as the agent's own conversations do. See docs/CHANNELS.md.
 
 ## Protocol
 
@@ -26,6 +26,17 @@ Task-first multi-agent manager. See docs/ARCHITECTURE.md for the architecture di
 - Agent commands are argv arrays with `--` before the prompt. Never go through a shell.
 - Only a refused connection proves a daemon socket is stale. A timeout or EPERM proves nothing.
 - Worktrees may hold the only copy of an agent's work. A worktree goes only when the user cleans it, or when it provably holds nothing: a planning checkout once its task runs, or one whose conversation was archived or whose task or conversation was deleted, once idle as long as the user allows, with no ignored file setup or a build would not make again. Either way it is removed without force, its branch kept, and never one with changes or a commit no ref contains.
+
+## Principles
+
+The full text is in [CONTRIBUTING.md](CONTRIBUTING.md), Design principles.
+
+- Never break what the user already has: don't write another program's data, database or config. Where writing is unavoidable it is opt-in, cleans up when turned off, and leaves nothing after uninstall.
+- A feature few people use is a plugin; core adds only a narrow, read-only extension point, else it is a setting off by default.
+- Nothing heavy and synchronous on core's main thread: `node:sqlite` is synchronous, so hashing or walking a large database goes to a child process or is deferred. Startup must not grow with history.
+- Cost scales with what changed, not with history. No polling; a feature that is off costs nothing.
+- Keep a change in proportion to the problem: one thing per PR. Thousands of lines of guards mean the approach is wrong.
+- Another program's private formats are read-only: never write or synthesize them, and fall back quietly when they change.
 
 ## Style
 

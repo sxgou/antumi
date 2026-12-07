@@ -1,6 +1,6 @@
 import { localized, t } from './i18n'
 import { create } from 'zustand'
-import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionPreset, type DiscussionPresetFields, type DiscussionState } from '@antumi/protocol'
+import { checkDiscussionProfile, researchRound, reviewRound, type AgentKind, type AgentProfile, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionPreset, type DiscussionPresetFields, type DiscussionState } from '@antumi/protocol'
 import { perform, useCore } from './core-store'
 import type { FormatChoice } from './discussion-formats'
 import { agentLabel } from './labels'
@@ -76,9 +76,11 @@ export async function deleteDiscussionPreset(id: string): Promise<{ ok: true } |
 }
 
 // A member as picked: name is null while it follows the agent and model; permissionMode is unset
-// until its picker settles on the agent's initial mode.
+// until its picker settles on the agent's initial mode. profileId: the saved agent it is, whose name
+// and agent, model and provider it goes with whatever the rest says (memberAsJoining).
 export type DiscussionMemberDraft = {
   key: string
+  profileId?: string
   agent: AgentKind
   modelProvider?: string
   model?: string
@@ -108,6 +110,7 @@ export function discussionPresetDraftSettings(
     choice: preset.format,
     members: preset.members.map((member) => ({
       key: createKey(),
+      ...(member.profileId ? { profileId: member.profileId } : {}),
       agent: member.agent,
       ...(member.modelProvider ? { modelProvider: member.modelProvider } : {}),
       ...(member.model ? { model: member.model } : {}),
@@ -121,6 +124,25 @@ export function discussionPresetDraftSettings(
     anonymous: preset.anonymous,
     requirements: preset.requirements
   }
+}
+
+// A member as it will join: one that is a saved agent goes by the agent as it is now, as core will
+// have it; one whose agent is gone shows as it was picked.
+export function memberAsJoining(member: DiscussionMemberDraft, profiles: Readonly<Record<string, AgentProfile>>): DiscussionMemberDraft {
+  const profile = member.profileId ? profiles[member.profileId] : undefined
+  if (!profile) return member
+  const { modelProvider: _provider, model: _model, effort: _effort, ...rest } = member
+  return {
+    ...rest, agent: profile.agent, name: profile.name,
+    ...(profile.modelProvider ? { modelProvider: profile.modelProvider } : {}),
+    ...(profile.model ? { model: profile.model } : {}),
+    ...(profile.effort ? { effort: profile.effort } : {})
+  }
+}
+
+// Whether a member is a saved agent that can no longer sit in a group chat: it holds the start back.
+export function memberProfileUnavailable(member: DiscussionMemberDraft, profiles: Readonly<Record<string, AgentProfile>>): boolean {
+  return Boolean(member.profileId) && checkDiscussionProfile(member.profileId ? profiles[member.profileId] : null) !== null
 }
 
 export function addDiscussionMember(id: string, member: DiscussionMemberFields): Promise<Discussion | null> {

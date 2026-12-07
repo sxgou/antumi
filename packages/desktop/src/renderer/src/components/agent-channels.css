@@ -50,8 +50,8 @@
 .agent-channel-detail pre { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface-muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-profile-channel { display: inline-flex; align-items: center; gap: 6px; }
 .agent-channel-limits { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
-.agent-channels .agent-card-head .button { flex-shrink: 0; }
-.agent-channels .agent-card-head .button svg { width: 14px; height: 14px; }
+.agent-channel-adds { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-channel-adds .button svg { width: 14px; height: 14px; }
 .agent-channel-row { gap: 12px 14px; }
 /* The platform's own logo in its own colours, on the neutral tile the agent page's cards use. */
 .agent-channel-logo { display: grid; place-items: center; flex-shrink: 0; width: 40px; height: 40px; border-radius: 11px; background: var(--fill-2); }
@@ -75,3 +75,25 @@
 .agent-channel-needs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .agent-channel-needs > p { margin: 0; }
 .agent-channel-warning { margin: 0; color: var(--warning); }
+/* Locked down or open, side by side: the user picks one before a new connection saves. */
+.agent-channel-run { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+.agent-channel-run-choice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+.agent-channel-run-choice > input { flex-shrink: 0; margin-top: 3px; }
+.agent-channel-run-choice > span { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.6; }
+.agent-channel-run-choice strong { font-size: 13px; font-weight: 500; }
+.agent-channel-run-choice[data-checked] { border-color: var(--accent); background: var(--accent-bg); }
+.agent-channel-run-choice[data-disabled] { cursor: default; opacity: 0.6; }
+/* An open connection stands out in its row: allowed people's words drive the agent there. */
+.agent-channel-chips span[data-open] { border-color: color-mix(in srgb, var(--warning) 40%, transparent); color: var(--warning); }
+.agent-channel-detail + .agent-channel-actions { padding-bottom: 12px; }
+
+/* A locked platform conversation read whole: the chat fills the dialog under its heading. */
+.modal.channel-conversation-dialog { width: min(960px, calc(100vw - 48px)); height: calc(100dvh - 48px); max-height: none; overflow: hidden; }
+.channel-conversation-dialog[open] { display: flex; flex-direction: column; }
+.channel-conversation-header { flex-shrink: 0; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.channel-conversation-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.channel-conversation-heading h2 { margin: 0; overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.channel-conversation-heading p { display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; }
+.channel-conversation-header .modal-close svg { width: 16px; height: 16px; }
+.channel-conversation-dialog > .chat-view { min-height: 0; }
+.channel-conversation-dialog > .modal-error, .channel-conversation-dialog > .squad-block-hint { margin: 20px; }

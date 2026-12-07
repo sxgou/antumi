@@ -1,4 +1,5 @@
 import { TeamCalls } from './TeamCalls'
+import { TaskCalls } from './TaskCalls'
 import { useEffect, useRef, useState } from 'react'
 import { agentCallOpen, type AgentCall, type Conversation } from '@antumi/protocol'
 import { openGit, perform, showError, useCore } from '../core-store'
@@ -9,6 +10,7 @@ import { chatDayAndTime } from '../labels'
 import { ProfileAvatar } from './AgentAvatar'
 import { openAgentCall, useAgentCalls } from '../agent-calls'
 import { AgentCallMemoryCount, AgentCallMemoryNote } from './AgentCallMemory'
+import { AgentCallQuestions } from './AgentCallQuestions'
 import './agent-calls.css'
 
 export function AgentCalls({ conversation }: { conversation: Conversation }) {
@@ -34,7 +36,7 @@ export function AgentCalls({ conversation }: { conversation: Conversation }) {
   }, [focus, calls?.length])
   const working = calls?.filter(agentCallOpen).length ?? 0
   const ordered = [...(calls ?? [])].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-  return <><TeamCalls conversationId={conversation.id} /><section aria-label={t('AgentProfiles.calls')}>
+  return <><TaskCalls conversationId={conversation.id} /><TeamCalls conversationId={conversation.id} /><section aria-label={t('AgentProfiles.calls')}>
     <header className="delegation-panel-header"><h3>{t('AgentProfiles.history')}</h3><span className="muted">{calls?.length ?? 0}{working > 0 && ` · ${t('AgentProfiles.running')} ${working}`}</span></header>
     {error && <p className="inspector-empty" role="alert">{error}</p>}
     {!error && calls === null && <p className="inspector-empty muted">{t('AgentProfiles.loadingCalls')}</p>}
@@ -48,6 +50,7 @@ export function AgentCalls({ conversation }: { conversation: Conversation }) {
       {(() => { const worktree = worktreeStatusText(call); return worktree && <p className="delegation-worktree" data-warn={worktree.warn || undefined}><span className="delegation-badge">{t('AgentProfiles.worktreeBadge')}</span>{call.worktree && <span className="mono" title={call.worktree.dir}>{call.worktree.branch}</span>}{worktree.text && <span>{worktree.text}</span>}</p> })()}
       {(() => { const scope = scopeDirs(call, conversation.projectPaths); return scope && <p className="delegation-worktree"><span className="delegation-badge">{t('AgentProfiles.scopeBadge')}</span><span className="mono" title={call.scope?.join('\n')}>{scope.join(' · ')}</span></p> })()}
       {call.result && <details key={`result:${call.id === focus}`} className="delegation-result" open={call.id === focus || undefined}><summary>{t('AgentProfiles.result')}</summary><p>{call.result}</p></details>}
+      <AgentCallQuestions call={call} name={call.profile.name} all />
       {call.error && <p className="modal-error" role="status">{call.error}</p>}
       <footer className="delegation-record-actions">
         {call.state !== 'queued' && call.state !== 'starting' && <button type="button" className="link-button" onClick={() => void openAgentCall(call)}>{t('AgentProfiles.openConversation')}</button>}

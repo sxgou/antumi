@@ -60,6 +60,10 @@ export const DEFAULT_DISCUSSION_REQUIREMENTS = [
 ].join('\n')
 
 export const DiscussionMemberFields = z.object({
+  // The saved agent it is (feature discussion-profiles): core then takes its agent, model, provider,
+  // effort and name from that agent as it is when the member joins, and its conversation runs as
+  // the agent. Absent, a member set up here alone.
+  profileId: z.string().uuid().optional(),
   agent: AgentKind,
   // Where this member's conversation runs; absent uses the agent's own account.
   modelProvider: ModelProviderId.optional(),
@@ -81,6 +85,8 @@ export type DiscussionMemberStatus = z.infer<typeof DiscussionMemberStatus>
 
 export const DiscussionMember = DiscussionMemberFields.extend({
   id: z.string().uuid(),
+  // Older cores leave it out; null for a member set up here alone. The agent may be gone since.
+  profileId: z.string().uuid().nullable().optional(),
   conversationId: z.string().uuid(),
   // Older cores omit it; they always run members on the agent's own account.
   modelProvider: ModelProviderId.nullable().optional(),

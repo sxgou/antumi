@@ -73,6 +73,26 @@ export const antigravity: AgentAdapter = {
   chooseBackend: (choice) => setAntigravityRuntimeMode(AntigravityRuntimeMode.catch('auto').parse(choice)),
   // The folders its docs name (antigravity.google/docs/skills); a plugin's skills are not read here.
   globalSkillDirs: () => [path.join('.gemini', 'config', 'skills'), path.join('.gemini', 'antigravity-cli', 'skills'), path.join('.gemini', 'skills')].map((dir) => path.join(os.homedir(), dir)),
+  nativeRuleFiles: (env) => {
+    const home = os.homedir()
+    const geminiHome = env.GEMINI_HOME || path.join(home, '.gemini')
+    return [
+      { path: path.join(geminiHome, 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(geminiHome, 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(home, '.gemini', 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(home, '.gemini', 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(home, '.gemini', 'config', 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(home, '.gemini', 'config', 'AGENTS.md'), kind: 'AGENTS.md' },
+      { path: path.join(home, '.gemini', 'config', 'rules'), kind: 'rules' },
+      { path: path.join(home, '.gemini', 'config', 'rules.json'), kind: 'rules.json' },
+      { path: path.join(home, '.gemini', 'antigravity', 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(home, '.gemini', 'antigravity', 'global_rules.md'), kind: 'global_rules.md' },
+      { path: path.join(home, '.gemini', 'antigravity', 'rules'), kind: 'rules' },
+      { path: path.join(home, '.gemini', 'antigravity-cli', 'GEMINI.md'), kind: 'GEMINI.md' },
+      { path: path.join(home, '.gemini', 'antigravity-cli', 'rules'), kind: 'rules' },
+      { path: path.join(home, '.agents', 'rules'), kind: 'rules' }
+    ]
+  },
   transcripts: antigravityTranscripts(),
   createDriver: (stageId, options) => new AcpDriver(options.providerModels ? antigravityProviderDialect : dialectForBackend(options.backend), stageId, options.providerModels ? antigravityProviderOptions(options) : options),
   // Antumi's MCP servers and the user's go in session/new; extra projects ride in the first

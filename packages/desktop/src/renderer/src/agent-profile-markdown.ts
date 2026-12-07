@@ -315,14 +315,14 @@ export function parseAgentProfileMarkdown(text: string, options: ParseAgentProfi
   const rawAgent = stringField(frontmatter, 'agent', 'engine')?.toLowerCase()
   const parsedAgent = rawAgent ? AgentKind.safeParse(rawAgent) : null
   const requestedAgent = parsedAgent?.success ? parsedAgent.data : null
-  const supportsRole = (kind: AgentKind) =>
-    (requestedAudience === 'user' || Boolean(agentDescriptor(kind).capabilities.lockdown))
-    && (requestedAudience === 'channels' || capability !== 'readOnly' || agentSupportsReadOnly(kind))
+  // Any kind can be one that only reads, told to; one with a read-only mode is picked first where
+  // none was asked for.
+  const supportsRole = (kind: AgentKind) => requestedAudience === 'user' || Boolean(agentDescriptor(kind).capabilities.lockdown)
 
   const agent: AgentKind = requestedAgent && (options.installed.length === 0 || options.installed.includes(requestedAgent)) && supportsRole(requestedAgent)
     ? requestedAgent
-    : options.installed.find(supportsRole)
-      ?? options.installed.find((kind) => capability !== 'readOnly' || agentSupportsReadOnly(kind))
+    : options.installed.find((kind) => supportsRole(kind) && (capability !== 'readOnly' || agentSupportsReadOnly(kind)))
+      ?? options.installed.find(supportsRole)
       ?? options.installed[0]
       ?? AGENT_KINDS[0]
 

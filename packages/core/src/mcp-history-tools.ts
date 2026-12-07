@@ -124,7 +124,7 @@ async function everything(rpc: RpcConnection, self: string | null): Promise<Entr
     rpc.call('discussions.list', {}).catch((): Discussion[] => [])
   ])
   const conversationLine = (each: Conversation) =>
-    `${agentName(each.agent)} · ${folder(each.projectPaths)}${each.routineId ? ' · 定时任务的一次运行' : ''}${each.archivedAt != null ? ' · 已归档' : ''}${each.id === self ? ' · 就是这条会话' : ''}`
+    `${agentName(each.agent)} · ${folder(each.projectPaths)}${each.routineId ? ' · 定时任务的一次运行' : ''}${each.chat?.turn === 'awaiting' ? ' · 在等用户回答或确认' : ''}${each.archivedAt != null ? ' · 已归档' : ''}${each.id === self ? ' · 就是这条会话' : ''}`
   return [
     ...conversations.map((each): Entry => ({ kind: '会话', id: each.id, title: each.title, createdAt: each.createdAt, updatedAt: each.updatedAt, line: conversationLine(each) })),
     ...tasks.map((each): Entry => ({

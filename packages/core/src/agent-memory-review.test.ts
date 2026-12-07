@@ -52,6 +52,7 @@ describe('the memory review', () => {
     const deps: ReviewDeps = {
       memories: {
         profileOf: (each) => owners.get(each.id) ?? null,
+        readsOnly: (each) => Boolean(each.discussionId),
         reviewBasis: async (profileId, place) => {
           if (!conversations.has(place)) throw new Rejection('conversation-not-found')
           bases.push({ profileId, place })

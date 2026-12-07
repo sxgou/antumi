@@ -5,12 +5,15 @@ import { RouteBadge } from './RouteBadge'
 import { useHelper, useHelperSupported } from '../helper-conversations'
 import { useCallback, useEffect, useState, type DragEvent } from 'react'
 import { usePlans } from '../chat-state'
-import { markRoutineRunSeen, openBeside, openOverview, selectConversation, selectDiscussion, setConversationInspectorOpen, setRoutinesOpen, useCore, useWireLogShown } from '../core-store'
+import { markRoutineRunSeen, openBeside, openOverview, selectConversation, selectDiscussion, setConversationInspectorOpen, setRoutinesOpen, showConversationRules, useCodingRulesEnabled, useConversationRuleSnapshots, useCore, useWireLogShown } from '../core-store'
+import { summarizeConversationRules } from '../coding-rules-presentation'
+import { ChatRulesChip } from './ChatRulesChip'
 import { conversationState } from '../conversation-state'
 import { agentLabel } from '../labels'
 import { primaryProjectName } from './ProjectPicker'
 import { BranchStatus } from './BranchStatus'
 import { SourceLink } from './SourceLink'
+import { ChannelOrigin } from './ChannelOrigin'
 import { SourceTaskDraftLink } from './SourceTaskDraftButton'
 import { ConversationChat } from './ConversationChat'
 import { ConversationInspector } from './ConversationInspector'
@@ -48,11 +51,14 @@ export function useConversationPanel(conversation: Conversation | undefined) {
   const wire = useWireLogShown()
   const todosShown = useTodosShown()
   const todoLeft = useOpenTodoCount(todosShown && conversation ? id : null)
+  const codingRulesEnabled = useCodingRulesEnabled()
+  const ruleSnapshots = useConversationRuleSnapshots(codingRulesEnabled && conversation ? id : null)
+  const rulesVisible = codingRulesEnabled && summarizeConversationRules(ruleSnapshots, Boolean(conversation?.codingRulesDisabled)).visible
   const sourceUpdates = useSourceUpdateSummary(conversation?.source ? { kind: 'conversation', id } : null)
   // A managed workspace is Antumi's own scratch folder: nothing of the user's to compare, but the
   // inspector still shows the agent's plans.
   const inspectable = (conversation?.projectPaths.length ?? 0) > 0
-  const hasPanel = Boolean(calls?.length || helper || inspectable || plans.length > 0 || wire || todosShown || sourceUpdates)
+  const hasPanel = Boolean(calls?.length || helper || inspectable || plans.length > 0 || wire || todosShown || sourceUpdates || rulesVisible)
   const hint = todoLeft > 0 ? t('ConversationView.inspectorToDos', { todoLeft: todoLeft }) : inspectable ? t('ConversationView.viewChanges') : plans.length > 0 ? t('ConversationView.viewPlan') : wire ? t('ConversationView.viewRawData') : t('chatTools.listToDos')
   return { hasPanel, wire, todoLeft, hint }
 }
@@ -144,9 +150,11 @@ export function ConversationView({ id, pane }: { id: string; pane?: Conversation
         <RouteBadge conversation={conversation} />
         <span className="muted" title={conversation.projectPaths.join('\n') || conversation.workspacePath}>{primaryProjectName(conversation.projectPaths)}</span>
         <BranchStatus target={{ kind: 'conversation', id }} updatedAt={conversation.updatedAt} />
+        <ChatRulesChip conversation={conversation} onOpen={showConversationRules} />
         <span className={state.failed ? 'conversation-exit-failed' : 'muted'} title={state.detail ?? undefined}>{state.label}</span>
         {archived && <span className="archived-tag">{t('ConversationList.archived')}</span>}
         {conversation.profile && <span className="muted">{conversation.profile.name}</span>}
+        {conversation.channel && <span className="muted conversation-origin"><ChannelOrigin conversation={conversation} full /></span>}
         {conversation.forkedFromId && <ForkOrigin id={conversation.forkedFromId} />}
         {conversation.source && <span className="muted conversation-origin">{tr('ConversationView.investigate', { value1: conversation.source.name, value2: <SourceLink source={conversation.source} /> })}</span>}
         {conversation.autoInvestigationId && conversation.source && !archived && <SourceTaskDraftLink key={id} id={id} source={conversation.source} />}

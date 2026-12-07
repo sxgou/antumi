@@ -47,4 +47,11 @@ describe('CodeBuddy Code CLI', () => {
     expect(codebuddy.command({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: ['/other'], references: ['/refs', '/other'], knowledgeBase: { path: '/vault', write: false } }))
       .toEqual({ command: 'codebuddy', args: ['--acp', '--add-dir', '/other', '--add-dir', '/refs', '--add-dir', '/vault'] })
   })
+
+  it('starts without its own memory when it runs as an agent, beside an account it signs in as', () => {
+    const base = { providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] }
+    expect(codebuddy.command({ ...base, nativeMemory: 'off' }).env).toEqual({ CODEBUDDY_DISABLE_AUTO_MEMORY: '1', CODEBUDDY_MEMORY_EXTRACTION_DISABLED: '1' })
+    expect(codebuddy.command({ ...base, nativeMemory: 'off', account: { id: 'a', env: { CODEBUDDY_CONFIG_DIR: '/acct' } } }).env)
+      .toEqual({ CODEBUDDY_CONFIG_DIR: '/acct', CODEBUDDY_DISABLE_AUTO_MEMORY: '1', CODEBUDDY_MEMORY_EXTRACTION_DISABLED: '1' })
+  })
 })

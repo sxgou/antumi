@@ -2,17 +2,18 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AutoInvestigationConfig, Conversation, NO_WRITEBACK_OPTIONS, type SourceDelivery, type SourceIssue, type SourceOutcome, type SourceReport, type SourceTaskProposal, type SourceTransitions, type SourceWrite, type WritebackOptions } from '@antumi/protocol'
+import { AgentProfile, AutoInvestigationConfig, Conversation, NO_WRITEBACK_OPTIONS, type SourceDelivery, type SourceIssue, type SourceOutcome, type SourceReport, type SourceTaskProposal, type SourceTransitions, type SourceWrite, type WritebackOptions } from '@antumi/protocol'
 import { TaskStore } from './task-store'
 import { ConversationStore } from './conversation-store'
 import { SourceInvestigationStore, type InvestigationRun } from './source-investigation-store'
-import { SourceInvestigationService, investigationPermission, repairReply, type InvestigationSnapshot } from './source-investigation-service'
+import { SourceInvestigationService, investigationAnswering, investigationPermission, repairReply, type InvestigationSnapshot } from './source-investigation-service'
 import { RECONCILE_INTERVAL_MS, SourceRunChecks } from './source-run-reconcile'
 import { SourceRunEvents } from './source-run-events'
 import { SourceQuestionLoop } from './source-question-loop'
 import { SourceQuestionStore } from './source-question-store'
 import { REPLY_WINDOW_MS } from './source-question'
 import type { StoredComment } from './source-update-store'
+import { proposalExecutor } from './source-hub'
 
 const issue = (key: string): SourceIssue => ({ key, title: `Bug ${key}`, url: `https://example.test/${key}`, status: 'Open', statusCategory: 'todo', type: 'Bug', priority: null, updatedAt: null })
 const enabled = AutoInvestigationConfig.parse({ enabled: true, agent: 'cursor', projectPaths: ['/project'], note: 'Check related tests', model: 'model', effort: 'high' })
@@ -61,12 +62,15 @@ describe('automatic source investigations', () => {
   let issueComments: StoredComment[]
   let delivered: string[]
   let sending: SourceDelivery['state'] | Error
+  // The saved agents a hub may run as.
+  let profiles: Map<string, AgentProfile>
   const createTask = vi.fn(async (proposal: SourceTaskProposal, _run: InvestigationRun) => tasks.create(proposal.title))
   const snapshot = () => snapshots.get('demo/default')!
   function makeService() {
     service = new SourceInvestigationService(store, {
       snapshot: (provider, instance) => { onSnapshot?.(); return snapshots.get(`${provider}/${instance}`) ?? null },
       validate: async () => { if (validation) await validation }, available: () => availability, capacity: () => capacity,
+      hubProfile: (id) => profiles.get(id) ?? null,
       getConversation: (id) => conversations.get(id) ?? null,
       idle: (id) => idle.has(id), receipt: (id) => receipts.get(id) ?? null,
       launch: async (run) => {
@@ -74,7 +78,7 @@ describe('automatic source investigations', () => {
         conversations.set(run.id, Conversation.parse({ id: run.id, title: run.title, titleLocked: true, agent: run.config?.agent,
           workspacePath: '/project', projectPaths: ['/project'], managedWorkspace: false, sessionId: null,
           createdAt: clock, updatedAt: clock, autoInvestigationId: run.id,
-          preparing: { step: 'issue', error: null } }))
+          preparing: { step: 'issue', error: null }, ...(run.config?.profileId ? { profile: profiles.get(run.config.profileId) } : {}) }))
       },
       retry: async (run) => { retried.push(run); edit(run.id, { preparing: { step: 'issue', error: null } }) },
       resumeImages: async (run) => { recoveredImages.push(run.id) },
@@ -82,6 +86,7 @@ describe('automatic source investigations', () => {
       reportOutcome: (id) => reports.get(id),
       finishTask: (id, status) => tasks.update(tasks.taskForInvestigation(id)!.id, { status }),
       createTask,
+      executor: (proposal, run) => proposalExecutor(proposal, run.config?.profileId, { saved: (id) => profiles.get(id) ?? null }),
       takeoverFix: (id) => { takenOverFixes.push(id) },
       fixHalted: (id) => haltedFixes.has(id),
       changed: () => {},
@@ -158,6 +163,7 @@ describe('automatic source investigations', () => {
     store = new SourceInvestigationStore(path.join(dir, 'core.db'))
     clock = new Date(2026, 10, 11, 12).getTime()
     snapshots = new Map([['demo/default', { provider: 'demo', instance: 'default', binding: 'demo-account', scope: 'mine', issues: [issue('D-1')], handled: new Set(), healthy: true, refreshedAt: clock }]])
+    profiles = new Map()
     conversations = new Map(); idle = new Set(); receipts = new Map(); capacity = true; availability = null; validation = null; launched = []; retried = []; recoveredImages = []
     reports = new Map()
     onSnapshot = null
@@ -478,6 +484,18 @@ describe('automatic source investigations', () => {
     expect(investigationPermission('claude', undefined)).toBe('plan')
   })
 
+  it.each([
+    ['answers everything for a run allowed everything', 'claude', 'bypass', 'bypass', { mode: 'bypass', permission: 'bypass' }],
+    ['waits for the user in a mode picked that asks', 'claude', 'ask', 'ask', { permission: 'ask' }],
+    ['waits for the user in the discussion mode when it was picked', 'claude', 'plan', 'plan', { permission: 'plan' }],
+    ['only reads, answered for the user, in the discussion mode of none picked', 'claude', undefined, 'plan', { mode: 'acceptEdits', permission: 'plan', reads: 'only' }],
+    ['only reads where the agent discusses in a mode that asks', 'kiro', undefined, 'ask', { mode: 'acceptEdits', permission: 'ask', reads: 'only' }],
+    ['only reads in the read-only mode', 'codex', undefined, 'readOnly', { mode: 'acceptEdits', permission: 'readOnly', reads: 'only' }],
+    ['waits for the user once moved to a mode that writes', 'claude', undefined, 'acceptEdits', { permission: 'acceptEdits' }]
+  ] as const)('%s', (_, agent, picked, permission, expected) => {
+    expect(investigationAnswering(agent, picked, permission)).toEqual(expected)
+  })
+
   it('does not baseline a failed sync and ignores imported, dismissed and manually investigated discoveries', async () => {
     snapshots.set('demo/default', { ...snapshot(), healthy: false })
     await service.save('demo', 'default', enabled)
@@ -573,12 +591,29 @@ describe('automatic source investigations', () => {
     expect(store.run(id)?.status).toBe('waiting-user')
   })
 
+  it('takes a mode picked for the source literally, and never leaves an analysis left to read waiting', async () => {
+    await service.save('demo', 'default', { ...enabled, agent: 'claude', permissionMode: 'ask' })
+    await discover('D-1', 'D-2')
+    expect(service.unattended(launched[0]!.id)).toEqual({ permission: 'ask' })
+    service.takeover(launched[0]!.id)
+    await service.save('demo', 'default', { ...enabled, agent: 'claude' })
+    await discover('D-1', 'D-2', 'D-3')
+    await service.tick()
+    const id = launched[1]!.id
+    expect(service.unattended(id)).toEqual({ mode: 'acceptEdits', permission: 'plan', reads: 'only' })
+    // The user moving the conversation to a mode that writes is no longer the analysis left to read.
+    edit(id, { chatOptions: { permissionMode: 'acceptEdits', model: null, effort: null } })
+    expect(service.unattended(id)).toEqual({ permission: 'acceptEdits' })
+  })
+
   it('uses the configured approval mode and preserves legacy read-only sessions', async () => {
     const autoFix = { enabled: true }
     await service.save('demo', 'default', { ...enabled, autoFix })
     await discover('D-1', 'D-2')
     const id = launched[0]!.id
-    expect(service.unattended(id)).toEqual({ permission: 'readOnly' })
+    // No mode picked: an analysis that only reads, answered for the user.
+    const reads = { mode: 'acceptEdits', permission: 'readOnly', reads: 'only' }
+    expect(service.unattended(id)).toEqual(reads)
     edit(id, { workspaceReadOnly: true })
     expect(service.unattended(id)).toMatchObject({ mode: 'acceptEdits', reads: 'only' })
     edit(id, { workspaceReadOnly: false })
@@ -586,13 +621,108 @@ describe('automatic source investigations', () => {
     edit(id, { chat: { turn: 'awaiting' } })
     await service.tick()
     expect(store.run(id)?.status).toBe('waiting-user')
-    expect(service.unattended(id)).toEqual({ permission: 'readOnly' })
+    expect(service.unattended(id)).toEqual(reads)
     service.takeover(id)
     expect(service.unattended(id)).toBeNull()
     await service.save('demo', 'default', { ...enabled, permissionMode: 'bypass', autoFix: { ...autoFix, enabled: false } })
     await discover('D-1', 'D-2', 'D-3')
     await service.tick()
     expect(service.unattended(launched[1]!.id)).toEqual({ mode: 'bypass', permission: 'bypass' })
+  })
+
+  describe('as a saved agent', () => {
+    const saveAgent = (fields: Partial<AgentProfile> = {}) => {
+      const profile = AgentProfile.parse({ id: crypto.randomUUID(), name: 'Triage', instructions: 'Triage issues', agent: 'claude', model: 'opus', capability: 'develop', archivedAt: null, createdAt: 1, updatedAt: 1, ...fields })
+      profiles.set(profile.id, profile)
+      return profile
+    }
+
+    it('runs the hub on the agent\'s own agent and model, keeping the note', async () => {
+      const hub = saveAgent()
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id })
+      const { config } = service.info('demo', 'default')
+      expect(config).toMatchObject({ agent: 'claude', profileId: hub.id, note: enabled.note })
+      expect(config.model).toBeUndefined()
+      expect(config.effort).toBeUndefined()
+      await discover('D-1', 'D-2')
+      expect(launched[0]?.config).toMatchObject({ profileId: hub.id, agent: 'claude' })
+    })
+
+    it('keeps the agent for a client from before, unless it picks another agent, and lets null take it off', async () => {
+      const hub = saveAgent()
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id })
+      const { profileId: _, ...older } = service.info('demo', 'default').config
+      await service.save('demo', 'default', { ...older, note: 'Changed by older client' })
+      expect(service.info('demo', 'default').config).toMatchObject({ profileId: hub.id, note: 'Changed by older client' })
+      await service.save('demo', 'default', { ...older, agent: 'codex' })
+      expect(service.info('demo', 'default').config).toMatchObject({ agent: 'codex' })
+      expect(service.info('demo', 'default').config.profileId).toBeUndefined()
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id })
+      await service.save('demo', 'default', { ...enabled, profileId: null })
+      expect(service.info('demo', 'default').config).toMatchObject({ agent: 'cursor' })
+      expect(service.info('demo', 'default').config.profileId).toBeUndefined()
+    })
+
+    it('refuses to turn the hub on as an agent that is gone or cannot run unattended, saying why, but lets it be turned off', async () => {
+      const archived = saveAgent({ archivedAt: 1 })
+      await expect(service.save('demo', 'default', { ...enabled, profileId: archived.id })).rejects.toMatchObject({ reason: 'profile-archived', message: expect.stringContaining('已归档') })
+      await expect(service.save('demo', 'default', { ...enabled, profileId: crypto.randomUUID() })).rejects.toMatchObject({ reason: 'profile-not-found' })
+      const cursor = saveAgent({ agent: 'cursor' })
+      await expect(service.save('demo', 'default', { ...enabled, profileId: cursor.id })).rejects.toMatchObject({ reason: 'agent-unattended-unsupported' })
+      await service.save('demo', 'default', { ...enabled, enabled: false, profileId: archived.id })
+      expect(service.info('demo', 'default').config).toMatchObject({ enabled: false, profileId: archived.id })
+    })
+
+    it('keeps no mode for an agent that only reads', async () => {
+      const reader = saveAgent({ capability: 'readOnly' })
+      await service.save('demo', 'default', { ...enabled, profileId: reader.id, permissionMode: 'bypass' })
+      expect(service.info('demo', 'default').config.permissionMode).toBeUndefined()
+    })
+
+    it('fails a run whose agent went since, rather than trying it again as a bare agent', async () => {
+      const hub = saveAgent()
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id })
+      await discover('D-1', 'D-2')
+      const id = launched[0]!.id
+      service.failure(id, 'profile-archived', '中枢智能体已归档')
+      expect(store.run(id)).toMatchObject({ status: 'failed', reason: 'profile-archived', retryAt: null })
+    })
+
+    it('gives the task to an agent the hub is offered, on its own agent, in a task or a draft, and refuses one it is not', async () => {
+      const executor = saveAgent({ name: 'Fixer', agent: 'codex' })
+      const stranger = saveAgent({ name: 'Stranger' })
+      const hub = saveAgent({ callableProfiles: [executor.id] })
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id, autoFix: { enabled: true } })
+      await discover('D-1', 'D-2')
+      const id = launched[0]!.id
+      await begin(id)
+      const proposal: SourceTaskProposal = { title: 'Fix API', details: 'Repair and test.', agent: 'claude', model: 'sonnet', repos: [{ path: '/api' }] }
+      await expect(service.createTask(id, { ...proposal, profileId: stranger.id })).rejects.toMatchObject({ reason: 'profile-not-offered' })
+      expect(createTask).not.toHaveBeenCalled()
+      await service.createTask(id, { ...proposal, profileId: executor.id })
+      expect(createTask).toHaveBeenLastCalledWith({ title: 'Fix API', details: 'Repair and test.', agent: 'codex', profileId: executor.id, repos: [{ path: '/api' }] }, expect.objectContaining({ id }))
+      // A draft, once the user took the analysis over, is given the same way.
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id })
+      const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-2', url: issue('D-2').url }
+      edit(id, { source })
+      service.takeover(id)
+      await expect(service.proposeTask(id, { ...proposal, profileId: stranger.id })).rejects.toMatchObject({ reason: 'profile-not-offered' })
+      await service.proposeTask(id, { ...proposal, profileId: executor.id })
+      expect(service.taskDraft(id)?.task).toMatchObject({ agent: 'codex', profileId: executor.id })
+      expect(service.taskDraft(id)?.task.model).toBeUndefined()
+    })
+
+    it.each([
+      ['answers for an agent allowed everything', { mode: 'bypass' }, undefined, { mode: 'bypass', permission: 'bypass' }],
+      ['waits for the user where the agent is held to a mode that asks', { mode: 'ask' }, undefined, { permission: 'ask', waits: true }],
+      ['goes by the mode picked for the source over the agent\'s', { mode: 'ask' }, 'bypass', { mode: 'bypass', permission: 'bypass' }],
+      ['only reads, answered for the user as a bare hub is, for an agent held to no mode', undefined, undefined, { mode: 'acceptEdits', permission: 'plan', reads: 'only' }]
+    ] as const)('%s', async (_, permissions, permissionMode, expected) => {
+      const hub = saveAgent({ permissions })
+      await service.save('demo', 'default', { ...enabled, profileId: hub.id, ...(permissionMode ? { permissionMode } : {}) })
+      await discover('D-1', 'D-2')
+      expect(service.unattended(launched[0]!.id)).toEqual(expected)
+    })
   })
 
   it('goes on after a retried usage limit, and hands over once the user stops the agent', async () => {

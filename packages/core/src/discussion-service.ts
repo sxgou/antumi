@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import type { z } from 'zod'
 import {
   agentDescriptor,
   checkAddDiscussionMember,
+  checkDiscussionProfile,
   checkArchiveDiscussion,
   checkDiscussionAction,
   checkDiscussionMention,
@@ -10,6 +12,7 @@ import {
   checkNewDiscussionTopic,
   checkRemoveDiscussionMember,
   currentTopic,
+  discussionMemberOf,
   DEFAULT_DISCUSSION_REQUIREMENTS,
   Discussion,
   DiscussionAttachmentInput,
@@ -19,10 +22,12 @@ import {
   hasDiscussionAttachments,
   MAX_CHAT_IMAGES,
   PLAN_TOOLS,
+  repeatedDiscussionProfile,
   researchRound,
   reviewRound,
   stepwise,
   type AgentKind,
+  type AgentProfile,
   type ChatImage,
   type ChatItem,
   type ChatPermissionMode,
@@ -49,12 +54,16 @@ const DISCUSSION_SELECT = `SELECT id, title, topic, format, requirements, projec
   anonymous, state, step, round, last_round AS lastRound, topic_start AS topicStart, pinned_at AS pinnedAt, archived_at AS archivedAt, created_at AS createdAt, updated_at AS updatedAt
   FROM discussions`
 const MEMBER_SELECT = `SELECT id, discussion_id AS discussionId, conversation_id AS conversationId, agent, model_provider AS modelProvider, model, effort,
-  permission_mode AS permissionMode, name, role, position, removed_at AS removedAt FROM discussion_members`
+  permission_mode AS permissionMode, profile_id AS profileId, name, role, position, removed_at AS removedAt FROM discussion_members`
 const POST_SELECT = `SELECT id, discussion_id AS discussionId, sequence, round, member_id AS memberId, kind, text, mentions,
   topic, initial, attachments, delivery, reply_to AS replyTo, delivered, state, error, stage, version, verdict,
   created_at AS createdAt, updated_at AS updatedAt FROM discussion_posts`
 
 type PostAttachments = Pick<DiscussionPost, 'images' | 'files'>
+type MemberFields = z.output<typeof DiscussionMemberFields>
+// The saved agents a member may be (feature discussion-profiles): one as saved now, and the mode
+// the user holds it to.
+export type DiscussionProfiles = { saved(id: string): AgentProfile | null; heldMode(profile: AgentProfile): Promise<ChatPermissionMode | null> }
 type Delivery = { text: string; sources: string[]; textOnly?: boolean }
 type PendingAsk = { post: DiscussionPost; member: DiscussionMember; delivery: Delivery }
 type StoredPost = DiscussionPost & { delivered: string[]; delivery: Delivery | null; replyTo: string | null; initial: boolean }
@@ -126,6 +135,27 @@ export class DiscussionService {
 
   close(): void { this.db.close() }
 
+  private profiles: DiscussionProfiles | null = null
+  setProfiles(profiles: DiscussionProfiles): void { this.profiles = profiles }
+
+  // A member that is a saved agent, as the agent is now (discussionMemberOf), in the mode the user
+  // holds it to where the member picked none; one set up here alone, as it is.
+  private async resolveMember(fields: MemberFields): Promise<{ member: MemberFields; profile: AgentProfile | null }> {
+    if (!fields.profileId) return { member: fields, profile: null }
+    const profile = this.profiles?.saved(fields.profileId) ?? null
+    const blocked = checkDiscussionProfile(profile)
+    if (blocked || !profile) throw new Rejection(`discussion-member-${blocked ?? 'profile-not-found'}`, blocked === 'profile-for-channels' ? `「${profile?.name}」只接聊天平台，不能当群聊成员` : blocked === 'profile-archived' ? `「${profile?.name}」已归档` : '这个智能体已不存在')
+    const member = discussionMemberOf(fields, profile)
+    const held = member.permissionMode ? null : await this.profiles?.heldMode(profile) ?? null
+    return { member: held ? { ...member, permissionMode: held } : member, profile }
+  }
+
+  // The agent a member's conversation runs as: the one resolved as it joined, else the saved one now
+  // (its conversation made again after it went), none where the agent has gone since.
+  private profileOf(member: Pick<DiscussionMember, 'profileId'>): AgentProfile | null {
+    return member.profileId ? this.profiles?.saved(member.profileId) ?? null : null
+  }
+
   list(): Discussion[] {
     return this.db.prepare(`${DISCUSSION_SELECT} ORDER BY pinned_at IS NULL, pinned_at DESC, updated_at DESC`).all().map((row) => this.describe(row))
   }
@@ -149,15 +179,18 @@ export class DiscussionService {
 
   async create(fields: DiscussionCreate): Promise<Discussion> {
     const parsed = DiscussionCreate.parse(fields)
+    const resolved: { member: MemberFields; profile: AgentProfile | null }[] = []
+    for (const member of parsed.members) resolved.push(await this.resolveMember(member))
+    if (repeatedDiscussionProfile(resolved.map(({ member }) => member))) throw new Rejection('discussion-member-profile-taken', '同一个智能体在群聊里只能出现一次')
     const modes: ChatPermissionMode[] = []
-    for (const member of parsed.members) modes.push(await this.memberMode(member))
-    for (const agent of new Set(parsed.members.map((member) => member.agent))) {
+    for (const { member } of resolved) modes.push(await this.memberMode(member))
+    for (const agent of new Set(resolved.map(({ member }) => member.agent))) {
       if (!this.deps.conversations.capacityAvailable(agent)) throw new Rejection('agent-capacity')
     }
     const id = randomUUID()
     const at = this.now()
     const title = parsed.title || titleOf(parsed.topic)
-    const members = parsed.members.map((member, index) => ({ ...member, permissionMode: modes[index]!, id: randomUUID(), conversationId: randomUUID() }))
+    const members = resolved.map(({ member }, index) => ({ ...member, permissionMode: modes[index]!, id: randomUUID(), conversationId: randomUUID() }))
     const chairId = members[parsed.chair]!.id
     const attachments = await this.resolveAttachments(parsed)
     // A review's maxRounds counts revisions; its rounds run to the review of the last one.
@@ -166,9 +199,9 @@ export class DiscussionService {
       this.db.prepare(`INSERT INTO discussions (id, title, topic, format, requirements, project_paths, chair_id, max_rounds, anonymous, state, step, round, last_round, pinned_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, NULL, ?, ?)`)
       .run(id, title, parsed.topic, parsed.format, parsed.requirements, JSON.stringify(parsed.projectPaths), chairId, parsed.maxRounds, Number(parsed.anonymous), lastRound, at, at)
-      const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, name, role)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.permissionMode, member.name, member.role))
+      const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, profile_id, name, role)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.permissionMode, member.profileId ?? null, member.name, member.role))
       if (attachments.images || attachments.files) {
         this.insertPost(id, { round: 0, memberId: null, kind: 'user', text: parsed.topic, mentions: [], state: 'done', initial: true, ...attachments })
       }
@@ -176,7 +209,7 @@ export class DiscussionService {
     return this.serially(id, async () => {
       const discussion = this.get(id)
       try {
-        for (const [index, member] of discussion.members.entries()) await this.createMemberConversation(discussion, member, modes[index])
+        for (const [index, member] of discussion.members.entries()) await this.createMemberConversation(discussion, member, modes[index], resolved[index]?.profile)
       } catch (error) {
         for (const member of discussion.members) {
           if (this.conversation(member.conversationId)) await this.deps.conversations.delete(member.conversationId).catch(() => {})
@@ -195,12 +228,12 @@ export class DiscussionService {
 
   // In the mode just settled, else the one stored with it, else (made before modes were stored, or
   // no longer offered) the least asking.
-  private async createMemberConversation(discussion: Discussion, member: DiscussionMember, settled?: ChatPermissionMode): Promise<Conversation> {
+  private async createMemberConversation(discussion: Discussion, member: DiscussionMember, settled?: ChatPermissionMode, profile = this.profileOf(member)): Promise<Conversation> {
     const { agent, name, conversationId } = member
     const permissionMode = settled ?? await this.memberMode(member).catch(() => this.memberMode({ ...member, permissionMode: null }))
     return this.deps.conversations.create(agent, discussion.projectPaths, permissionMode === 'bypass' ? true : undefined, {
       permissionMode, modelProvider: member.modelProvider ?? undefined,
-      model: member.model ?? undefined, effort: member.effort ?? undefined, deferStart: true
+      model: member.model ?? undefined, effort: member.effort ?? undefined, deferStart: true, ...(profile ? { profile } : {})
     }, null, conversationId, { id: discussion.id, title: `${discussion.title} · ${name}` })
   }
 
@@ -347,7 +380,10 @@ export class DiscussionService {
       const discussion = this.writable(id)
       const blocked = checkAddDiscussionMember(discussion)
       if (blocked) throw new Rejection(`discussion-member-${blocked}`)
-      const member = DiscussionMemberFields.parse(fields)
+      const { member, profile } = await this.resolveMember(DiscussionMemberFields.parse(fields))
+      if (member.profileId && discussion.members.some((each) => each.profileId === member.profileId)) {
+        throw new Rejection('discussion-member-profile-taken', '同一个智能体在群聊里只能出现一次')
+      }
       if (discussion.members.some((each) => each.name.toLowerCase() === member.name.toLowerCase())) {
         throw new Rejection('discussion-member-name-taken', `a member is already called ${member.name}`)
       }
@@ -356,12 +392,12 @@ export class DiscussionService {
       const memberId = randomUUID()
       const conversationId = randomUUID()
       const last = this.db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM discussion_members WHERE discussion_id = ?').get(id)
-      this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, name, role)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(memberId, id, Number(last?.next ?? 0), conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, permissionMode, member.name, member.role)
+      this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, profile_id, name, role)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(memberId, id, Number(last?.next ?? 0), conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, permissionMode, member.profileId ?? null, member.name, member.role)
       try {
         await this.deps.conversations.create(member.agent, discussion.projectPaths, permissionMode === 'bypass' ? true : undefined,
-          { permissionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true },
+          { permissionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true, ...(profile ? { profile } : {}) },
           null, conversationId, { id, title: `${discussion.title} · ${member.name}` })
       } catch (error) {
         this.db.prepare('DELETE FROM discussion_members WHERE id = ?').run(memberId)

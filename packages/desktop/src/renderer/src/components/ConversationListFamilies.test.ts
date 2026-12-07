@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { Conversation, createRpcClient, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, Conversation, createRpcClient, type RpcConnection } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { usePreferences } from '../preferences'
 import { ConversationList } from './ConversationList'
@@ -70,5 +70,35 @@ describe('families in the conversation list', () => {
     expect(html).toContain('等你的委派')
     expect(html).not.toContain('委派的会话')
     expect(html).not.toContain('conversation-family-toggle')
+  })
+
+  it('nests what runs as a pinned agent under that agent, by where it came from', () => {
+    const profile = AgentProfile.parse({ id: id(9), name: '代码审查', agent: 'claude', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    const client = createRpcClient(() => {})
+    const rpc: RpcConnection = { ...client, features: ['conversation-archive', 'agent-profiles'], close: () => {}, closed: new Promise(() => {}) }
+    useCore.setState({
+      rpc, agentProfiles: { [profile.id]: profile },
+      conversations: {
+        ...useCore.getState().conversations,
+        [id(5)]: chat(5, '审查会话', { profile }),
+        [id(6)]: chat(6, '审查的分叉', { profile, forkedFromId: id(5) }),
+        [id(7)]: chat(7, '审查的委派', { profile, parentConversationId: id(1) })
+      }
+    })
+    usePreferences.setState({ pinnedAgentIds: [profile.id] })
+    let html = renderToStaticMarkup(createElement(ConversationList))
+    const section = html.slice(html.indexOf('pinned-agent-section'), html.indexOf('</section>', html.indexOf('pinned-agent-section')))
+    expect(section).toContain('审查会话')
+    expect(section).toContain('aria-expanded="false" aria-label="「审查会话」的派生会话"')
+    expect(html).not.toContain('审查的分叉')
+    // A member running as the agent goes under it, shown only where it explains itself, as elsewhere.
+    expect(html).not.toContain('审查的委派')
+    // The project's family is left as it was.
+    expect(html).toContain('2 委派 · 1 分叉')
+
+    usePreferences.setState({ expandedConversationFamilies: [id(5)] })
+    html = renderToStaticMarkup(createElement(ConversationList))
+    expect(html).toContain('审查的分叉')
+    expect(html).toContain('分叉自此')
   })
 })

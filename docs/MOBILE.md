@@ -10,7 +10,16 @@
 
 ## 个人微信远程
 
-在桌面端「设置 → 手机 → 连接方式 → 微信远程」，用个人微信扫码，按提示填写验证码，选择一个普通对话并确认授权。每个 core 支持一个账号。配对后，可以在「微信可用对话」授权至多 12 个普通对话，微信一次操作其中一个。此入口独立于 Antumi Mobile 的设备配对，使用期间保持 core 在线。
+在桌面端「设置 → 手机 → 连接方式 → 微信远程」，用个人微信扫码，按提示填写验证码，选择一个智能体或普通对话并确认授权。每个 core 支持一个账号。配对后，可以在「微信可用对话」授权智能体和普通对话，合计至多 12 个，微信一次操作其中一个。此入口独立于 Antumi Mobile 的设备配对，使用期间保持 core 在线。
+
+### 连智能体
+
+授权的是智能体本身，微信消息进它当前的常驻会话。在智能体页「常驻会话」打开「微信可用」，或在设置页的选择框里选「智能体」一组。
+
+- 常驻会话被重开，或改了智能体的 Agent、能做的事而另开一条时，微信跟到新的那条，提示一次「常驻会话已换新」。换新期间发来的消息进新的那条。
+- 常驻会话没启动或已停下时，直接发消息就会启动它，权限按智能体自己的设置（含全部放行）。打开「微信可用」时的确认框写明这一点。普通对话仍按原规则：首次启动和需要全部放行的从桌面操作。
+- 定时任务、巡视发进常驻会话的运行，以及委派、看板任务交回的结果和成员的提问开始的轮次，会把最终回复发到微信，受「桌面轮次结束 / 失败」两个通知开关控制。你在桌面上发起的轮次仍只发一句状态。
+- 智能体被归档或改成只在聊天平台上回答时，授权随之撤销。
 
 ### 在微信里操作
 
@@ -20,8 +29,8 @@
 | --- | --- |
 | 一条普通文字消息 | 发给绑定的对话 |
 | `/status` | 查看当前动作和待确认请求，也可用来恢复收发 |
-| `/sessions` | 列出桌面授权的对话及切换命令 |
-| `/use <编号>` | 切换到指定的授权对话 |
+| `/sessions` | 先列授权的智能体（常驻会话），再列授权的对话，各带切换命令 |
+| `/use <编号>` | 切换到指定的智能体或授权对话 |
 | `/resume` | 恢复当前已停止的对话。首次启动或需要全部放行的会话从桌面操作 |
 | `/stop` | 打断正在运行的轮次 |
 | `/help` | 查看用法 |
@@ -216,6 +225,8 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 | 读会话 | `conversations.list` `get` `watchChat` `unwatchChat` `chatItems` `messages` `search` `chatCatalog` `configuration` | ✓ | ✓ |
 | 读其他 | `attachments.stat` `read`、`tasks.list`、`usage.list`、`projects.recent`、`system.environment`、`todos.list`（会话的待办，core 说 `mobile-todos` 时才有） | ✓ | ✓ |
 | 查看委派 | `agentCalls.list`（不传 `read`）、`agentCalls.changed`，需 `mobile-agent-calls`；查看不消费待交回主会话的结果 | ✓ | ✓ |
+| 查看智能体 | `agentProfiles.list` `work`、`agentProfiles.changed`；会话派出的任务 `taskCalls.list`（不传 `read`）、`taskCalls.changed`。需 `agent-mobile` | ✓ | ✓ |
+| 智能体的常驻会话和派出的活 | `agentProfiles.openHome`（只打开已有的，没有时拒绝 `agent-home-missing`）、`agentCalls.reply`（只以用户身份回答成员或派出的任务的提问）、`taskCalls.message`（只在验收卡片上带一句话打回：任务待验收、以用户身份）。需 `agent-mobile` | ✓ | |
 | 回答请求 | `conversations.respond`（全部参数，和电脑上一样） | ✓ | |
 | 发消息 | `conversations.send` `cancelQueued` `sendQueued` `retryTurn`、`attachments.begin` `append` `commit` | ✓ | |
 | @ 和 / | `conversations.searchFiles`（只搜这个会话自己的项目目录）、`agentCalls.targets` `squadCalls.targets`、`chatCommands.list`（需 `mobile-mentions`）；新会话通过 `mobile.draftCompletions` 查询手机可选项目里的候选（需 `mobile-draft-completions`） | ✓ | |
@@ -223,7 +234,7 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 | 会话管理 | `conversations.setArchived`、`delete`（任务会话仍由任务管理） | ✓ | |
 | 任务 | `tasks.create`（只能用最近项目）、`start`、`resumeChat`（core 声明 `mobile-task-chat-resume` 时）、`move`（只到完成）、`cancel` | ✓ | |
 | 推送 | `mobile.pushKey` `mobile.setPush`（只能由手机调用，登记它自己的推送地址） | ✓ | ✓ |
-| 通知 | `conversations.changed` `deleted` `chatItems` `chatDelta`、`tasks.changed` `deleted`、`usage.changed`、`todos.changed` | ✓ | ✓ |
+| 通知 | `conversations.changed` `deleted` `chatItems` `chatDelta`、`tasks.changed` `deleted`、`usage.changed`、`todos.changed`、`agentCalls.changed`、`agentProfiles.changed`、`taskCalls.changed` | ✓ | ✓ |
 
 说明：
 
@@ -231,7 +242,8 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 
 - 回答请求的选项照着请求里给出的画（`choices`，没有时按 `decisions`），执行计划时可以选它给出的权限模式（`runModes`）。问答卡按电脑上的方式回答（`allow` 加 `answers`）。
 - 在电脑的「设置 → 手机 → 手机可选项目目录」选择一个文件夹后，可操作的 Android 手机可以从「新建会话 → 项目 → 选择其他文件夹」浏览该目录，选中它或其子目录作为主项目。取消共享后，已用过的项目仍可从最近项目中选择。
-- 手机新建会话和查询分支时，core 检查每个项目是最近项目，或真实路径位于当前共享目录内；新建会话不能带 `helperOf` 和 `profileId`。手机调用 `projects.branches` 判断项目是不是 Git 仓库，不是就不提供 worktree（和桌面端一样）；电脑答不了时照旧提供。
+- 手机新建会话和查询分支时，core 检查每个项目是最近项目，或真实路径位于当前共享目录内；新建会话不能带 `helperOf` 和 `profileId`。
+- 智能体在手机上只能看和用，不能设：建、改、归档智能体，它的权限、工作方式、巡视和记忆，开或重开常驻会话，以智能体的身份新建会话，派委派、团队和任务，都只在电脑上。`openHome` 在电脑上没有常驻会话时会新建一条，手机连接调它只返回已有的那条（core 按连接判断），所以手机不会多出一条会话。手机回答提问时 core 不接受 `by: 'caller'`，打回任务时只接受 `by: 'user'`、任务待验收的那一种，手机不能冒充调用者的 Agent，也不能给在跑的任务追加要求。手机调用 `projects.branches` 判断项目是不是 Git 仓库，不是就不提供 worktree（和桌面端一样）；电脑答不了时照旧提供。
 - 新建会话、任务和移交的 Agent 列表共用加载与重试逻辑。环境清单里的未知 Agent 检查和安装建议会被跳过，已认识的 Agent 仍严格校验；加载失败不等同于没有可用 Agent，协议校验失败显示简短的兼容提示。
 - 新建会话页的模型和推理强度来自 `conversations.chatCatalog`，能选的权限模式和默认模式用 protocol 的 `startModes`、`defaultStartMode`，和电脑上的新会话一样；没选的模型和推理强度不传，由 Agent 用自己的默认。项目放在弹出的列表里选，最近项目再多也不会把发送按钮挤到下面；可以选多个，先选的是主项目（Agent 的工作目录），其他作为附加目录。开 worktree 时 core 给每个项目各建一个，所以选中的都是 Git 仓库才提供。新建任务同样可以选多个仓库，第一个是主仓库。
 - 「停下」按钮对应 `interrupt`，只结束本轮。
@@ -283,7 +295,9 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 - Android 会话列表隐藏团队成员、群聊成员和聊天平台的会话。团队或群聊成员等待审批时，可点收到的会话通知处理，也可以在桌面端处理。
 - Android 会话列表按定时任务归拢历次运行。点任务可查看按时间排列的状态、结果和对应会话，续跑模式可直接打开专用会话。支持该能力的电脑提供只读的定时任务摘要及分批运行记录，旧电脑的运行会话仍在会话列表中。
 - 委派进度：电脑声明 `mobile-agent-calls` 时，Android 主会话右上角可打开「委派」，列表显示成员名称、任务摘要及状态，点成员直接进入已启动的子会话查看实时输出和工具执行，「详情」面板可阅读完整任务和结果。名单先订阅更新再读快照，重连后重新读取。只读手机也能查看，确认和答复仍要求可操作权限。
-- 委派出去的子会话：会话列表连同它们一起拉（`includeDelegates`），但只在它等你确认或回答时列进「等你」，卡片上写由哪个会话委派；发起委派的会话的聊天页在输入框上方列出等你的子会话，点进去回答。子会话由发起方驱动，和电脑上一样不显示输入框和选项，只给一个回到发起方的链接。
+- 委派出去的子会话：会话列表连同它们一起拉（`includeDelegates`），但只在它等你确认或回答时列进「等你」，卡片上写由哪个会话委派。发起委派的会话的聊天页在输入框上方就地回答它们（`components/handed-out.tsx`）：等你的第一个成员或派出的任务（电脑声明 `agent-mobile` 时，按 `taskCalls.list` 找到任务的会话）直接显示它自己会话里的确认卡或问答卡，答案经 `conversations.respond` 发给那条会话；另外几个各一行，点一下换到它；「打开会话」才进子会话。子会话这时被临时 `watchChat`，离开就取消。子会话由发起方驱动，和电脑上一样不显示输入框和选项，只给一个回到发起方的链接。
+- 派出的活回到发起方（`agent-mobile`）：成员或任务问发起方的问题（`agent-question:` 消息）显示成一行「收到委派成员的提问」，展开是谁问了什么；还没人答的那个可以替发起方回答（选项或自己写，`agentCalls.reply`，core 只认用户身份）。交回的结果和电脑上一样是一行「收到委派结果」，任务的结果写「待验收」。任务到了待验收，输入框上方出现验收卡片：「接受」就是把任务移到完成（`tasks.move`，按任务自己的规则），「打回」写一句话发给任务的会话（`taskCalls.message`，`by: 'user'`）。规则和电脑共用 protocol 的 `taskCallsWaitingOnUser`、`taskCallsToReview`、`deliveredQuestions`，手机这一层在 `src/handed-out.ts`。
+- 智能体（`agent-mobile`）：会话列表右上角的机器人图标打开「智能体」，列出电脑上自己用的智能体（不含归档的和只接聊天平台的），点进去是它的常驻会话和「工作」。常驻会话在手机会话列表里就直接打开；没有就提示到电脑上的智能体页打开，手机不新建（core 对手机连接的 `openHome` 只返回已有的）。「工作」和电脑上智能体页的「工作」「定时任务」一样分组（任务、聊天平台上的对话、进行中的委派、定时任务最近的运行、已完成的任务），只读，点一行打开对应的任务或会话，任务有变化时重新读。权限、工作方式、巡视、记忆和新建智能体会话都只在电脑上。这样只和常驻会话说话就能把一件代码活从提出到验收办完：派出的任务要确认的、问的、交回待验收的，都在常驻会话里处理。
 - 额度：连上后读一次 `usage.list`（四种窗口都要），之后跟 `usage.changed` 更新；电脑没给手机这个权限时就不显示。会话列表在「已连接」下给每个 Agent 一个标签（最紧的窗口，判断用 protocol 的 `quotaVerdict`），点开是各窗口的明细；电脑列表下面是当前电脑的明细卡片；新会话页在选中的 Agent（按所选模型）用满时提示何时重置。没登录、还没读到的 Agent 不显示。文字在 `src/quota-text.ts`。
 - 聊天页照电脑上的样子显示消息流：工具调用用电脑上的名字（命令、编辑、MCP 服务 · 工具、Antumi 自己的工具），连续的几次调用合成一行（「读取 3 个文件，运行 2 个命令」），改了文件的调用显示 +/− 和 diff，子 Agent 显示类型、用量、指令和结果，命令显示非零退出码和后台状态；用户消息里的引用显示成卡片，移交和切换分支的附注去掉；上下文压缩显示成分隔线，可重试的通知带重试按钮，额度用完说明何时恢复，每个回合结束显示用时和 tokens。这些判断和电脑共用 protocol 里的 `tool-calls.ts`、`chat-quotes.ts`、`delegation-delivery.ts`，文字在手机端自己的 `tool-labels.ts`、`chat-text.ts`。
 - 最近打开的 5 个会话（各最近 100 条）缓存在 App 沙盒，离线时可以翻看；取消配对或被撤销时清掉。
@@ -315,6 +329,7 @@ core 也按序列化后的 UTF-8 字节数限制手机收到的聊天页，给 R
 - **分发**：鸿蒙手机的普通用户只能从华为应用市场装 App，从外面拿到的包要手机开着开发者模式、并且是给这部手机签过名的才装得上（华为文档 bm 工具的错误码 9568401）。所以 Releases 里放的是**未签名**的 HAP（`Antumi-X.Y.Z-harmony-unsigned.hap`），用户用自己的华为开发者账号（要实名认证）签名后装到自己的手机上。最省事的是「小白调试助手」这类第三方工具（likuai2010/auto-installer，免费，不开源，要登录华为账号）：选中 HAP，它申请调试证书和 profile、签名并安装。用 DevEco Studio 或 SDK 里的 `hap-sign-tool` 手动签也可以。调试签名的包只能装在 profile 里登记过的手机上（每个 profile 最多 100 台），手机要一直开着开发者模式。调试证书和 profile 都会过期：2026-11 用 DevEco 自动签名（勾「Support HarmonyOS」）拿到的证书和 profile 都是 14 天，账号还没实名认证；有文章说实名认证后是 180 天，没核实。过期后 App 打不开，用同一个账号重签再装，配对和设置都在。
 - **推送要自己登记**：推送令牌只发给在 AppGallery Connect 登记过、开了推送服务的 App，电脑也要用同一个项目的服务账号才发得出去（见「鸿蒙推送（Push Kit）」）。下载的包没有客户端 ID，装上后其余功能照常，App 关着时收不到提醒。要推送就自己构建：在自己的 AGC 里建 App、开推送服务，在 `packages/harmony/agc.local.json`（git 忽略）里写 `{ "bundleName": "…", "clientId": "…" }`（`clientId` 是该 App 的 OAuth 客户端 ID），`hvigorfile.ts` 构建时把它们写进 app.json 和 module.json，再用这个包名的 profile 签名。不写时包名是 `app.antumi.harmony`，不关联任何人的 AGC 应用：用不关联 AGC 应用的调试 profile 就能给它签名（`verify-app` 通过），谁都能用自己的账号签，但它也拿不到推送令牌。
 - **限制**：App 离开前台后很快被系统冻结，连接和本地通知都停，App 关着时只靠电脑经华为推送；华为不允许 App 为此保活。界面文字只有中文；没有检查更新，新版本要到 Releases 下载、重新签名安装。
+- **智能体和派出的活没有跟上 Android 版**：没有「委派」页（`agentCalls.list`），委派的子会话等你时要点进子会话回答；没有「智能体」列表、常驻会话入口和「工作」（`agent-mobile`）；发起方会话里不能就地回答成员或派出任务的确认和提问，没有验收卡片（接受、打回），成员问发起方的 `agent-question:` 消息和委派结果消息都显示成原文。它的会话和聊天逻辑是 ArkTS 下单独写的一份（`session/`、`model/`），和 Android 版不共用代码，要补就在那里照 `packages/mobile` 的做法另写。
 - **验证**：`packages/harmony/test` 的 70 个测试。HarmonyOS 7（API 26）真机上装调试证书签名的包：配对、会话列表、读聊天、翻译回复，经华为推送收到提醒、点开进入那个会话。没在真机上试过：在手机上新建会话或任务、移交、App 锁、第二台电脑、背景图片。
 
 ## 代码组织

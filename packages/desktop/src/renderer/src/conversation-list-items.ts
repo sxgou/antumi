@@ -147,6 +147,12 @@ function flatFamilies(items: readonly ListItem[]): LineageNode<ListItem>[] {
   return items.map((item) => ({ item, origin: itemOrigin(item), children: [] }))
 }
 
+// Rows each with what came from it (`nest`), or each standing alone. By title a family stays where
+// its root's name puts it; otherwise it rises with its liveliest row.
+export function itemFamilies(items: readonly ListItem[], { nest, sort }: { nest: boolean; sort: SortBy }): LineageNode<ListItem>[] {
+  return nest ? nestByOrigin(items, LINEAGE_KEYS, { familyAt: sort === 'title' ? 'root' : 'first' }) : flatFamilies(items)
+}
+
 // `project`: the primary project a project's group stands for, where its ＋ starts a conversation.
 // `agent`: the agent an agent's group stands for, whose mark its heading carries for its rows.
 // `families`: its top-level rows, each with what came from it; flat outside a project's group.
@@ -171,11 +177,7 @@ export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: Sort
     group.items.push(item)
     groups.set(key, group)
   }
-  // By title a family stays where its root's name puts it; otherwise it rises with its liveliest row.
-  const familyAt = sort === 'title' ? 'root' : 'first'
-  for (const group of groups.values()) {
-    group.families = by === 'project' && !flat ? nestByOrigin(group.items, LINEAGE_KEYS, { familyAt }) : flatFamilies(group.items)
-  }
+  for (const group of groups.values()) group.families = itemFamilies(group.items, { nest: by === 'project' && !flat, sort })
   return [...top, ...[...groups.values()].sort((a, b) => a.rank - b.rank || (a.label ?? '').localeCompare(b.label ?? '', getLocale()))]
 }
 

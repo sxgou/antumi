@@ -62,7 +62,7 @@ function conversationRow(conversation: Conversation): OverviewRow {
 function routineRow(routine: Routine): OverviewRow {
   return {
     key: `routine:${routine.id}`, kind: 'routine', title: routine.title,
-    agent: routine.target.agent === 'auto' ? null : routine.target.agent,
+    agent: routine.target.kind === 'new' && routine.target.agent !== 'auto' ? routine.target.agent : null,
     projectPaths: routine.target.projectPaths, reason: '', detail: '', at: routine.updatedAt,
     routineId: routine.id, waits: 0,
     ...(routine.lastRun?.conversationId ? { conversationId: routine.lastRun.conversationId } : {})

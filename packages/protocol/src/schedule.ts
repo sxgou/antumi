@@ -105,9 +105,9 @@ export const ScheduledRunList = z.array(z.unknown()).transform((runs) =>
 export type ScheduleTaskBlocker = StartBlocker | 'dependencies-unfinished' | 'squad-schedule-unsupported'
 
 // A task is scheduled to be carried out unattended: one that could only plan would wait on the user.
-export function checkScheduleTask(task: Task, dependencies: readonly Pick<Task, 'status'>[]): ScheduleTaskBlocker | null {
+export function checkScheduleTask(task: Task, dependencies: readonly Pick<Task, 'status'>[], profile?: Parameters<typeof checkStart>[2]): ScheduleTaskBlocker | null {
   if (task.squadId) return 'squad-schedule-unsupported'
-  const blocker = checkStart(task, dependencies)
+  const blocker = checkStart(task, dependencies, profile)
   if (blocker) return blocker
   return startKind(dependencies) === 'plan' ? 'dependencies-unfinished' : null
 }

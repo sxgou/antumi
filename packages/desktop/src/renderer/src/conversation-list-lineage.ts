@@ -1,10 +1,11 @@
 import { childrenShownWhenFolded, isHelper, originCounts, type Conversation, type ItemOrigin, type LineageNode, type OriginKind, type Task } from '@antumi/protocol'
 import { t } from './i18n'
-import { groupKey, itemArchived, itemPinned, itemSourceKey, itemWaiting, type ListItem } from './conversation-list-items'
+import { groupKey, itemArchived, itemFamilies, itemPinned, itemSourceKey, itemWaiting, type ListItem } from './conversation-list-items'
 import { isListedConversation } from './search-palette'
 import type { Preferences } from './preferences'
 
 type GroupBy = Preferences['conversationGroup']
+type SortBy = Preferences['conversationSort']
 
 // A delegated agent's conversation, which the list holds only where it explains itself (visibleItems).
 export function delegatedMember(conversation: Conversation): boolean {
@@ -24,26 +25,48 @@ const isMember = (item: ListItem) => item.kind === 'conversation' && Boolean(ite
 export function visibleItems(items: readonly ListItem[], { by, selected, match }: { by: GroupBy; selected: string | null; match: ((item: ListItem) => boolean) | null }): ListItem[] {
   if (match) return items.filter(match)
   const shown = new Set(items.filter((item) => !isMember(item) || itemWaiting(item) || item.id === selected || itemPinned(item)))
-  if (by === 'project') {
-    const callers = new Map<string, ListItem>()
+  if (by === 'project') joinCallers(items, shown, (caller, item) => groupKey(caller, 'project') === groupKey(item, 'project'))
+  return items.filter((item) => shown.has(item))
+}
+
+// Adds to `shown` each member whose caller is shown, not pinned or archived, and listed with it (`together`).
+function joinCallers(items: readonly ListItem[], shown: Set<ListItem>, together: (caller: ListItem, item: ListItem) => boolean): void {
+  const callers = new Map<string, ListItem>()
+  for (const item of items) {
+    const key = itemSourceKey(item)
+    if (key !== null && !callers.has(key)) callers.set(key, item)
+  }
+  // A member of a member nests once its caller does, so repeat until nothing more joins.
+  let joined = true
+  while (joined) {
+    joined = false
     for (const item of items) {
-      const key = itemSourceKey(item)
-      if (key !== null && !callers.has(key)) callers.set(key, item)
-    }
-    // A member of a member nests once its caller does, so repeat until nothing more joins.
-    let joined = true
-    while (joined) {
-      joined = false
-      for (const item of items) {
-        if (shown.has(item) || item.kind !== 'conversation' || !item.conversation.parentConversationId) continue
-        const caller = callers.get(item.conversation.parentConversationId)
-        if (!caller || !shown.has(caller) || itemPinned(caller) || itemArchived(caller) || groupKey(caller, 'project') !== groupKey(item, 'project')) continue
-        shown.add(item)
-        joined = true
-      }
+      if (shown.has(item) || item.kind !== 'conversation' || !item.conversation.parentConversationId) continue
+      const caller = callers.get(item.conversation.parentConversationId)
+      if (!caller || !shown.has(caller) || itemPinned(caller) || itemArchived(caller) || !together(caller, item)) continue
+      shown.add(item)
+      joined = true
     }
   }
+}
+
+// A pinned agent's rows (pinned-agent-items), as visibleItems lists a project's: a delegated member
+// only where it explains itself, here under its caller among the same agent's rows.
+export function pinnedAgentRows(items: readonly ListItem[], selected: string | null): ListItem[] {
+  const shown = new Set(visibleItems(items, { by: 'none', selected, match: null }))
+  joinCallers(items, shown, () => true)
   return items.filter((item) => shown.has(item))
+}
+
+// A pinned agent's rows as families: its pinned rows first and its archived ones last stand alone,
+// the rest nest under their source as a project's group does, and not while searching.
+export function pinnedAgentFamilies(items: readonly ListItem[], { sort, searching }: { sort: SortBy; searching: boolean }): LineageNode<ListItem>[] {
+  const active = items.filter((item) => !itemArchived(item))
+  return [
+    ...itemFamilies(active.filter(itemPinned), { nest: false, sort }),
+    ...itemFamilies(active.filter((item) => !itemPinned(item)), { nest: !searching, sort }),
+    ...itemFamilies(items.filter(itemArchived), { nest: false, sort })
+  ]
 }
 
 // A folded family still shows what waits on the user and the row that is open.

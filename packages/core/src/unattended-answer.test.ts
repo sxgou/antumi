@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatItem } from '@antumi/protocol'
-import { READ_ONLY_DENIAL, READ_ONLY_PLAN_DENIAL, UNATTENDED_DENIAL, UNATTENDED_QUESTION, unattendedAnswer } from './unattended-answer'
+import { OPEN_CHANNEL_QUESTION, READ_ONLY_DENIAL, READ_ONLY_PLAN_DENIAL, UNATTENDED_DENIAL, UNATTENDED_QUESTION, openChannelAnswer, unattendedAnswer } from './unattended-answer'
 
 const base = { stageId: 'stage', at: 1, revision: 1 }
 const approval = (patch: Partial<Extract<ChatItem, { kind: 'approval' }>> = {}): ChatItem => ({
@@ -60,5 +60,17 @@ describe('unattendedAnswer', () => {
 
   it('answers nothing already answered', () => {
     expect(unattendedAnswer(approval({ resolution: 'denied' }), 'bypass')).toBeNull()
+  })
+})
+
+describe('openChannelAnswer', () => {
+  const question: Extract<ChatItem, { kind: 'question' }> = { ...base, id: 'q', kind: 'question', requestId: 'q', questions: [], answers: null, resolution: null }
+  it.each<[string, ChatItem, unknown]>([
+    ['a question that holds the agent up', question, { decision: 'deny', message: OPEN_CHANNEL_QUESTION }],
+    ['a question asked in passing', { ...question, async: true }, null],
+    ['a question already answered', { ...question, resolution: 'answered' }, null],
+    ['an approval', approval(), null]
+  ])('answers %s', (_, item, answer) => {
+    expect(openChannelAnswer(item)).toEqual(answer)
   })
 })

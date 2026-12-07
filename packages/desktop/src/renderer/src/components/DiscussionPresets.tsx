@@ -17,6 +17,7 @@ import {
   useCore,
   useDiscussionFormatsSupported,
   useDiscussionModelProvidersSupported,
+  useDiscussionProfilesSupported,
   useDiscussionRequirementsSupported
 } from '../core-store'
 import { timeAgo } from '../conversation-state'
@@ -26,6 +27,7 @@ import {
   defaultMemberName,
   deleteDiscussionPreset,
   discussionPresetDraftSettings,
+  memberAsJoining,
   saveDiscussionPreset,
   type DiscussionMemberDraft
 } from '../discussions'
@@ -42,13 +44,13 @@ import { DiscussionMemberRow } from './DiscussionMemberRow'
 import { DiscussionRequirements } from './DiscussionRequirements'
 import { DiscussionRoundsPicker } from './DiscussionRoundsPicker'
 import {
-  AgentIcon,
   CopyIcon,
   GroupChatIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon
 } from './icons'
+import { DiscussionMemberMark } from './DiscussionMemberMark'
 import { ListSearch } from './ListSearch'
 
 function presetMetaText(preset: DiscussionPreset): string {
@@ -112,6 +114,8 @@ export function PresetEditor({
   const formatsSupported = useDiscussionFormatsSupported()
   const providersSupported = useDiscussionModelProvidersSupported()
   const requirementsSupported = useDiscussionRequirementsSupported()
+  const profilesSupported = useDiscussionProfilesSupported()
+  const profiles = useCore((state) => state.agentProfiles)
   const available: readonly DiscussionFormat[] = formatsSupported ? ['roundtable', 'review', 'research'] : ['roundtable']
 
   const baseline = preset ?? seed
@@ -157,7 +161,9 @@ export function PresetEditor({
   useEffect(() => () => onBusyChange?.(false), [onBusyChange])
 
   const reviewing = format === 'review'
-  const names = members.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
+  // A saved agent's member goes by the agent as it is now.
+  const joining = members.map((member) => (profilesSupported ? memberAsJoining(member, profiles) : member))
+  const names = joining.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
 
   const updateMember = (index: number, next: DiscussionMemberDraft) => {
     setMembers((current) => current.map((each, at) => (at === index ? next : each)))
@@ -232,7 +238,8 @@ export function PresetEditor({
     const parsed = DiscussionPresetFields.safeParse({
       name: parsedName.data,
       description: description.trim(),
-      members: members.map((member, index) => ({
+      members: joining.map((member, index) => ({
+        ...(profilesSupported && member.profileId ? { profileId: member.profileId } : {}),
         agent: member.agent,
         ...(providersSupported && member.modelProvider ? { modelProvider: member.modelProvider } : {}),
         ...(member.model ? { model: member.model } : {}),
@@ -330,6 +337,7 @@ export function PresetEditor({
               member={member}
               index={index}
               agents={installed}
+              takenProfiles={members.flatMap((each, at) => (at !== index && each.profileId ? [each.profileId] : []))}
               chair={chair === index}
               chairGroup="discussion-preset-chair"
               author={reviewing}
@@ -562,7 +570,7 @@ export function DiscussionPresetsView({ editorBusy, onBusyChange }: { editorBusy
                                 member.role
                               ].filter(Boolean).join(' · ')}
                             >
-                              <AgentIcon agent={member.agent} />
+                              <DiscussionMemberMark member={member} />
                               {member.name}
                             </span>
                           ))}

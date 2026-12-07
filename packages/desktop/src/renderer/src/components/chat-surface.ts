@@ -80,3 +80,19 @@ export function conversationSurface(conversation: Conversation, handoff: ((agent
     edit
   }
 }
+
+// A conversation locked down for a chat platform's asker, read from the agent's page: it opens no
+// side panel and offers nothing that would speak in it or change it.
+export function readOnlySurface(conversation: Conversation): ChatSurface {
+  return {
+    ...conversationSurface(conversation),
+    showPlan: () => {},
+    showChanges: () => {},
+    showFileChange: () => {},
+    inProject: () => false,
+    showBrowser: () => {},
+    changes: null,
+    prepareSend: async () => false,
+    sendBlocker: t('ChannelConversation.readOnly')
+  }
+}

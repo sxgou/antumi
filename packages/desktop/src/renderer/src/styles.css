@@ -774,7 +774,8 @@ body.stacked-panel-resizing * {
 .conversation-group[data-tree] .count { font-size: 12px; color: var(--text-3); }
 .conversation-group[data-tree] .conversation-group-fold > svg { opacity: 0; transition: opacity 0.12s, transform 0.15s; }
 .conversation-group[data-tree] .conversation-group-title:hover .conversation-group-fold > svg { opacity: 1; }
-.conversation-group-mark { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; }
+.conversation-group-mark { position: relative; width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; }
+.conversation-group-mark > .project-icon { position: absolute; }
 .conversation-group-title .conversation-group-mark svg { width: 16px; height: 16px; transition: none; }
 .conversation-group-mark .agent-mark { width: 14px; height: 14px; }
 .conversation-group-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -806,15 +807,32 @@ body.stacked-panel-resizing * {
 /* A family: a row with what was delegated, forked or drafted from it. Its fold sits in the gutter
    left of the row's mark, so the root lines up with every other row; children step in one mark's
    width, the project's guide running past them unbroken and a short tick from it to each mark. */
-.conversation-family, .conversation-family-child { position: relative; --row-pad: 8px; }
-.conversation-list[data-density='compact'] :is(.conversation-family, .conversation-family-child) { --row-pad: 5px; }
+.conversation-family, .conversation-family-child, .pinned-agent-items > li { position: relative; --row-pad: 8px; }
+/* A child row is compact in either density: one line, its 16px mark at the top. */
+.conversation-family-child, .pinned-agent-items > li { --row-pad: 5px; }
+.conversation-list[data-density='compact'] :is(.conversation-family, .conversation-family-child, .pinned-agent-items > li) { --row-pad: 5px; }
 /* The keyboard's way to the fold; the mouse clicks the arrow after the age, which shows its focus. */
 .conversation-family-toggle { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
 .conversation-family:has(> .conversation-family-toggle:focus-visible) .conversation-family-fold { outline: 2px solid var(--focus); outline-offset: 0; }
-.conversation-group[data-tree] .conversation-family-child > .conversation-row { padding-left: 27px; }
-.conversation-group[data-tree] .conversation-family-child > .conversation-row::before { background: linear-gradient(var(--border-2), var(--border-2)) bottom / 1px calc(100% - var(--row-pad) - 4px) no-repeat; }
+.conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row { padding-left: 27px; }
+.conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row::before { background: linear-gradient(var(--border-2), var(--border-2)) bottom / 1px calc(100% - var(--row-pad) - 4px) no-repeat; }
 /* A rounded elbow from the guide to the child's mark, a shade stronger than the guide so the family reads as one. */
-.conversation-group[data-tree] .conversation-family-child > .conversation-row::after { content: ''; position: absolute; top: -1px; left: 19px; width: 7px; height: calc(var(--row-pad) + 11px); border-left: 1px solid var(--border-2); border-bottom: 1px solid var(--border-2); border-bottom-left-radius: 6px; pointer-events: none; }
+.conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row::after { content: ''; position: absolute; top: -1px; left: 19px; width: 7px; height: calc(var(--row-pad) + 11px); border-left: 1px solid var(--border-2); border-bottom: 1px solid var(--border-2); border-bottom-left-radius: 6px; pointer-events: none; }
+/* Standard density: the 28px mark spans both lines, centred, so the guide runs through its centre and
+   breaks half a row from either edge. The heading's mark moves over to sit on the guide, its name
+   kept in line with the titles; children, compact in either density, step in one 28px mark, the elbow
+   from the guide meeting their 16px mark on the title line. */
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-group-fold { padding-left: 18px; }
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-group-mark { margin-right: 6px; }
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-row::before {
+  left: 25px;
+  background:
+    linear-gradient(var(--border), var(--border)) top / 1px max(0px, calc(50% - 14px - var(--mark-clearance, 0px))) no-repeat,
+    linear-gradient(var(--border), var(--border)) bottom / 1px max(0px, calc(50% - 14px - var(--mark-clearance, 0px))) no-repeat;
+}
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row { padding-left: 39px; }
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row::before { background: linear-gradient(var(--border-2), var(--border-2)) bottom / 1px calc(100% - var(--row-pad) - 4px) no-repeat; }
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row::after { left: 25px; width: 13px; }
 .conversation-relation, .conversation-family-chip { flex-shrink: 0; font-size: 12px; color: var(--text-3); white-space: nowrap; }
 .conversation-family-chip { flex: 1 1 0; min-width: 2.5em; max-width: max-content; overflow: hidden; text-overflow: ellipsis; padding: 0 5px; border-radius: var(--radius-xs); background: var(--fill); line-height: 18px; }
 /* The age and, on a family's root, its fold right after it. */
@@ -836,6 +854,8 @@ body.stacked-panel-resizing * {
 .conversation-group-more-row { display: flex; }
 /* Show less beside show more: only as wide as its word. */
 .conversation-group-more[data-beside] { width: auto; flex-shrink: 0; padding-left: 12px; }
+.conversation-list[data-density='comfortable'] .conversation-group-more:not([data-beside]) { padding-left: 51px; }
+.conversation-list[data-density='comfortable'] .conversation-group[data-tree] .conversation-group-more:not([data-beside]) { padding-left: 50px; }
 /* Centered in the row's 16px icon column, on the title's first line, like a task's status icon. */
 /* The mark before a conversation's name: a ring when nothing is going on, a spinner while its agent
    works, a dot for what wants the user: amber and pulsing when it waits on them, red when it failed,
@@ -1244,10 +1264,14 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 /* The agent's mark at the head of a conversation's line, the size of the text beside it. */
 .conversation-agent { display: inline-flex; vertical-align: -2px; margin-right: 6px; }
 .conversation-agent .agent-mark { width: 12px; height: 12px; }
+.conversation-agent .agent-avatar { width: 14px; height: 14px; }
 .conversation-source-icon { display: grid; place-items: center; width: 14px; height: 14px; color: var(--text-muted); }
 .conversation-source-icon svg { width: 14px; height: 14px; }
 .task-row-meta[data-source] { display: flex; align-items: center; gap: 4px; }
 .conversation-source-info { flex-shrink: 0; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A chat platform's asker: the platform's own logo, as the agent's connections show it, then who. */
+.channel-origin { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: -2px; }
+.channel-origin .channel-mark { width: 12px; height: 12px; flex-shrink: 0; }
 /* A row's source, when it stands apart from it; long titles give way to how the row stands. */
 .conversation-row-origin { display: inline-block; min-width: 0; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .task-row-meta[data-source] .conversation-agent { flex-shrink: 0; margin: 0; }
@@ -1256,10 +1280,10 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 /* Compact: a row is its status, title and age on one line, with the context only once it nears full
    (the composer's warning level), where it is worth a glance; the rest waits in the details on
    hover. */
-.conversation-list[data-density='compact'] .conversation-row { padding-block: 5px; }
-.conversation-list[data-density='compact'] .conversation-row .task-row-meta { display: none; }
-.conversation-list[data-density='compact'] .conversation-trailing { grid-row: 1; flex-direction: row-reverse; align-items: center; justify-content: flex-start; gap: 8px; }
-.conversation-list[data-density='compact'] .conversation-trailing .chat-context[data-level='normal'] { display: none; }
+:is(.conversation-list[data-density='compact'] .conversation-row, :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) { padding-block: 5px; }
+:is(.conversation-list[data-density='compact'] .conversation-row, :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .task-row-meta { display: none; }
+:is(.conversation-list[data-density='compact'], :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .conversation-trailing { grid-row: 1; flex-direction: row-reverse; align-items: center; justify-content: flex-start; gap: 8px; }
+:is(.conversation-list[data-density='compact'], :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .conversation-trailing .chat-context[data-level='normal'] { display: none; }
 
 /* A conversation's details beside its row (ConversationPeek): read, never reached for. */
 .conversation-peek {
@@ -1283,6 +1307,7 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 .conversation-peek dd { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
 .conversation-peek .conversation-peek-agent { flex-direction: row; align-items: center; gap: 6px; }
 .conversation-peek-agent .agent-mark { width: 14px; height: 14px; flex-shrink: 0; }
+.conversation-peek-agent .agent-avatar { width: 16px; height: 16px; }
 .conversation-peek-path { font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
 /* A group chat's members, one to a line, with what the busy ones are doing at the end. */
 .conversation-peek dd > .conversation-peek-agent { display: flex; }
@@ -3692,12 +3717,16 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .file-diff-header {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px 8px;
   position: sticky;
   top: 0;
   z-index: 2;
   margin: -4px 0 8px -4px;
   background: var(--surface);
+}
+
+.file-diff-header:has(.file-diff-nav) {
+  flex-wrap: wrap;
 }
 
 /* The sticky origin sits under the body's padding, so the bar reaches back over it.
@@ -3714,9 +3743,51 @@ div.inspector-empty > p { margin: 0 0 8px; }
 }
 
 .file-diff-path {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-diff-header:has(.file-diff-nav) > .file-diff-path {
+  flex-basis: 160px;
+}
+
+.file-diff-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  margin-left: auto;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.file-diff-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.file-diff-nav .tool-button {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+}
+
+.file-diff-nav .tool-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.file-diff-count {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -3844,7 +3915,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .diff-split-cell[data-commented]:not([data-picked]) { box-shadow: inset 2px 0 var(--accent); }
 
 /* Unified, split, or left to the inspector's width, at the end of the file's header. */
-.segmented.diff-layout-toggle { flex-shrink: 0; margin-left: auto; }
+.segmented.diff-layout-toggle { flex-shrink: 0; }
 .segmented.diff-layout-toggle button { height: 22px; padding: 0 8px; font-size: 12px; }
 
 .terminal-frame {
@@ -5478,22 +5549,22 @@ div.inspector-empty > p { margin: 0 0 8px; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
   font-family: var(--font);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   user-select: none;
 }
-.project-icon[data-wide] { font-size: 9px; letter-spacing: -0.02em; }
+.project-icon[data-wide] { font-size: 10px; letter-spacing: -0.02em; }
 .project-icon[data-style='folder'] { background: none; }
-.project-icon[data-style='folder'] svg { width: 16px; height: 16px; }
+.project-icon[data-style='folder'] svg { width: 100%; height: 100%; }
 .project-icon[data-image] { background: none; overflow: hidden; box-shadow: 0 0 0 0.5px var(--border); }
 .project-icon img { width: 100%; height: 100%; object-fit: contain; border-radius: var(--radius-xs); }
-.conversation-projects .project-icon { width: 13px; height: 13px; font-size: 8px; margin-right: 4px; vertical-align: 1px; }
-.conversation-projects .project-icon[data-wide] { font-size: 7px; }
+.conversation-projects .project-icon { width: 14px; height: 14px; font-size: 9px; margin-right: 4px; vertical-align: 1px; }
+.conversation-projects .project-icon[data-wide] { font-size: 8px; }
 .project-color-swatch {
   display: inline-block;
   width: 12px;
@@ -5794,6 +5865,13 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .support-share-status:not(:empty) { margin-top: 8px; }
 .support-share-status[data-error] { color: var(--danger); }
 .support-wechat-qr { display: block; height: auto; border-radius: var(--radius-sm); }
+.sponsor-dialog { width: min(480px, calc(100vw - 32px)); }
+.sponsor-dialog .modal-body { gap: 12px; padding: 22px; }
+.sponsor-description { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.sponsor-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.sponsor-codes figure { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; }
+.sponsor-codes img { display: block; width: 100%; max-width: 200px; aspect-ratio: 1; object-fit: contain; border-radius: var(--radius-sm); }
+.sponsor-codes figcaption { color: var(--text-muted); font-size: 12px; }
 
 .task-launch-dialog { width: min(420px, calc(100vw - 32px)); border-radius: var(--radius-lg); }
 .task-launch-dialog .modal-body { padding: 24px; gap: 16px; }
@@ -8297,6 +8375,9 @@ div.inspector-empty > p { margin: 0 0 8px; }
   padding: 8px max(16px, calc((100% - var(--chat-width)) / 2)) 4px;
 }
 
+/* Instead of the composer, where the chat is not the user's to speak in. */
+.chat-dock-note { margin: 0; padding: 4px 0 8px; font-size: var(--chat-font-small); text-align: center; }
+
 .chat-dock-header {
   display: flex;
   align-items: center;
@@ -8586,6 +8667,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-options > .chat-steer-button { margin-right: 8px; }
 /* Beside the send button, which then keeps to it rather than to the far edge. */
 .chat-suggestion-hint { margin-left: auto; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.chat-repair-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .chat-suggestion-hint kbd { padding: 0 4px; border: 1px solid var(--border-2); border-radius: var(--radius-xs); font-family: var(--mono); font-size: 11px; }
 .chat-suggestion-hint ~ .chat-input-button { margin-left: 8px; }
 /* Scheduling sits with sending at the far end, a step apart from it. */
@@ -9059,11 +9141,11 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-picker-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* An option's mark: an agent's logo before its name, in full colour while the label is tinted. */
 .chat-picker-icon { display: inline-grid; place-items: center; flex-shrink: 0; vertical-align: -2px; margin-right: 5px; }
-.chat-picker-icon .agent-mark { width: 13px; height: 13px; }
+.chat-picker-icon .agent-mark, .chat-picker-icon .agent-avatar { width: 13px; height: 13px; }
 /* An item is laid from the top, for a description under its name: the mark keeps a line's height,
    to sit on the name's centre rather than its top. */
 .chat-picker-item .chat-picker-icon { height: 1lh; margin: 0; }
-.chat-picker-item .chat-picker-icon .agent-mark { width: 16px; height: 16px; }
+.chat-picker-item .chat-picker-icon .agent-mark, .chat-picker-item .chat-picker-icon .agent-avatar { width: 16px; height: 16px; }
 .chat-picker svg { flex-shrink: 0; width: 14px; height: 14px; opacity: 0.7; }
 /* Beside the task's buttons: a button's height, edge and type. */
 .chat-picker:is([data-size='large'], [data-size='field']) { max-width: 280px; height: 32px; padding: 0 8px 0 12px; gap: 6px; border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 13px; }
@@ -9331,7 +9413,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-queue .link-button { margin-left: 0; }
 /* Beside the send button while the agent works: the message goes in now rather than waiting. */
 .chat-steer-button { height: 24px; padding: 0 8px; font-size: 12px; }
-/* A message the user put into a running turn, as against one that started it. */
+/* A label on a message: put into a running turn rather than starting it, or sent by a routine. */
 .chat-user-steer {
   display: block;
   width: fit-content;
@@ -10669,6 +10751,7 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .routine-editor-options { flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
 .routine-editor-options .project-picker { font-size: 12px; }
 .routine-editor-quota { font-size: 11px; }
+.routine-editor-reads { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 /* Templates to start a routine from: rows of the same list the routines are, with what each does
    and when. The tabs above choose between the two lists. */
 .routine-template-when { display: inline-flex; align-items: center; gap: 4px; }
@@ -10983,6 +11066,7 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .task-card-meta { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--text-muted); }
 .task-card-agent { display: grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; }
 .task-card-agent svg { width: 14px; height: 14px; }
+.task-card-agent > .agent-avatar { width: 16px; height: 16px; }
 .task-card-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-card-time { margin-left: auto; flex-shrink: 0; color: var(--text-3); }
 .task-card-action { display: flex; }
@@ -11184,12 +11268,33 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .agent-status-mark > .agent-avatar { width: 16px; height: 16px; }
 /* A saved agent's face (AgentAvatar); each place it stands in sets its size. */
 .agent-avatar { display: block; flex-shrink: 0; }
+/* A large face moves with how its agent stands (avatar-motion.ts), set only on the agent cards and
+   delegation cards. The hop plays once, when the attribute turns to done; a failed face keeps still. */
+[data-avatar-motion] > .agent-avatar { transform-origin: 50% 90%; }
+[data-avatar-motion='running'] > .agent-avatar { animation: avatar-sway 2.4s ease-in-out infinite; }
+[data-avatar-motion='awaiting'] > .agent-avatar { animation: avatar-tilt 2.8s ease-in-out infinite; }
+[data-avatar-motion='done'] > .agent-avatar { animation: avatar-hop 720ms linear; }
+[data-avatar-motion='failed'] > .agent-avatar { transform: translateY(4%) scale(1.03, 0.94); filter: saturate(0.25) brightness(0.95); }
+@keyframes avatar-sway { 0%, 100% { transform: none; } 25% { transform: rotate(6deg); } 75% { transform: rotate(-6deg); } }
+@keyframes avatar-tilt { 0%, 60%, 100% { transform: none; } 70%, 90% { transform: rotate(-12deg); } }
+@keyframes avatar-hop { 0%, 100% { transform: none; } 27% { transform: translateY(-14%) scale(0.96, 1.05); } 53% { transform: scale(1.06, 0.93); } 73% { transform: translateY(-6%); } }
+@media (prefers-reduced-motion: reduce) { [data-avatar-motion] > .agent-avatar { animation: none; } }
 .agent-status-ring { position: absolute; inset: -4px; border: 2px solid; border-radius: 50%; pointer-events: none; }
 .agent-status-mark[data-glyph='running'] .agent-status-ring { border-color: color-mix(in srgb, var(--status-running) 30%, transparent); border-top-color: var(--status-running); border-right-color: var(--status-running); animation: spin 1s linear infinite; }
 .agent-status-mark[data-glyph='unseen'] .agent-status-ring { border-color: var(--accent); border-style: dotted; }
 .agent-status-mark[data-glyph='failed'] .agent-status-ring { border-color: var(--danger); }
 .agent-status-mark[data-glyph='awaiting'] .agent-status-ring { border-color: var(--warning); }
 .conversation-row:has(> .agent-status-mark:not([data-glyph='idle'])) { --mark-clearance: 4px; }
+/* Standard density: a 28px face spanning the row's lines (and a search snippet's), centred on them;
+   logos and icons 18px in its middle, the ring just outside it. Every row has the column, so titles
+   line up. Faces keep still here, the ring telling how they stand. */
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) { grid-template-columns: 28px minmax(0, 1fr) auto; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) > :is(.agent-status-mark, .discussion-mark) { grid-row: 1 / span 3; align-self: center; width: 28px; height: 28px; margin-top: 0; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-mark > .agent-avatar { width: 28px; height: 28px; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-mark > :is(.agent-mark, .conversation-source-icon, svg),
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) :is(.conversation-source-icon, .discussion-mark) svg { width: 18px; height: 18px; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *) .agent-status-ring { inset: -3px; }
+.conversation-list[data-density='comfortable'] .conversation-row:not(:is(.conversation-family-child, .pinned-agent-items > li) > *):has(> .agent-status-mark:not([data-glyph='idle'])) { --mark-clearance: 3px; }
 .conversation-row:has(> .agent-status-mark[data-glyph='awaiting']) { position: relative; isolation: isolate; }
 /* Behind the row's content and above its hover/selection fill, without moving either. */
 .conversation-row:has(> .agent-status-mark[data-glyph='awaiting'])::after {
@@ -11245,6 +11350,7 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .discussion-member-open:hover { background: var(--fill); }
 .discussion-member-mark { display: inline-grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; }
 .discussion-member-mark .agent-mark { width: 14px; height: 14px; }
+.discussion-member-mark .agent-avatar { width: 16px; height: 16px; }
 .discussion-member-name { font-weight: 600; }
 .discussion-member-chair { padding: 0 8px; border-radius: 999px; background: var(--fill-2); color: var(--text-muted); }
 .discussion-member-status { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); }
@@ -11287,6 +11393,8 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .discussion-msg[data-mine] { flex-direction: row-reverse; }
 .discussion-face { position: relative; flex-shrink: 0; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--surface); }
 .discussion-face .agent-mark { width: 20px; height: 20px; }
+.discussion-face:has(> .agent-avatar) { border-color: transparent; background: none; }
+.discussion-face .agent-avatar { width: 100%; height: 100%; }
 .discussion-face-letter { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px; background: var(--text); color: var(--palette-surface); font-size: 10px; font-weight: 700; }
 .discussion-face-me { border-color: var(--accent); background: var(--accent); color: var(--accent-text); font-size: 13px; font-weight: 600; }
 /* A member's answer may take the column, as an agent's reply does in a chat; the user's own stays a
@@ -11318,6 +11426,7 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .agent-requests-tab { height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
 .agent-requests-tab[aria-selected='true'] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .agent-request-loading { margin: 0; font-size: var(--chat-font-small); }
+.agent-request-note { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--chat-font-small); color: var(--text-muted); }
 .discussion-format { padding: 0 8px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 12px; }
 .discussion-member-chair[data-seat='lead'] { background: var(--accent-bg); color: var(--accent); }
 .discussion-verdict { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; padding: 0 8px; border-radius: 999px; font-size: var(--chat-font-small); font-weight: 500; }
@@ -11426,6 +11535,10 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .discussion-draft-config { grid-area: config; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .discussion-draft-config > .chat-picker, .discussion-draft-provider > .chat-picker { max-width: 100%; }
 .discussion-draft-provider { min-width: 0; }
+/* A saved agent's member: where it runs is the agent's, said as text rather than offered as pickers. */
+.discussion-draft-engine { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.discussion-draft-engine .agent-mark { width: 14px; height: 14px; flex-shrink: 0; }
+.discussion-draft-member-issue { grid-column: 2 / -1; margin: 0; }
 /* The fields start where the pickers' text does, which keep 8px inside. */
 .discussion-draft-voice { grid-area: voice; display: flex; gap: 8px; min-width: 0; padding-left: 4px; }
 .discussion-draft-index { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--fill-2); color: var(--text-muted); font-size: 12px; font-weight: 600; }
@@ -11470,6 +11583,7 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .squad-card-members { display: flex; flex-wrap: wrap; gap: 4px; }
 .squad-card-member { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 6px; border-radius: 999px; background: var(--fill-2); font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 .squad-card-member svg { width: 14px; height: 14px; }
+.squad-card-member .agent-avatar { width: 16px; height: 16px; }
 .squad-card-member[data-lead] { background: var(--accent-bg); color: var(--accent); }
 .squad-card-foot { margin-top: auto; display: flex; gap: 8px; font-size: 12px; color: var(--text-3); }
 .squad-card-time { margin-left: auto; white-space: nowrap; }
@@ -11779,6 +11893,8 @@ button.squad-member-main { cursor: pointer; }
   .discussion-dot[data-tone='awaiting'],
   .discussion-mark[data-tone='awaiting'],
   .agent-status-mark[data-glyph='running'] .agent-status-ring,
+  [data-avatar-motion='running'] > .agent-avatar,
+  [data-avatar-motion='awaiting'] > .agent-avatar,
   .discussion-typing i
 ) { animation-play-state: paused; }
 /* A pseudo-element cannot stand inside :is(): the list is forgiving and drops what it cannot

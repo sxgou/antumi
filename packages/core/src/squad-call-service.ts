@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { canDelegate, callerReadOnly, ChatPermissionMode, squadCallOpen, squadModes, squadReadOnlyIssues, type AgentKind, type Conversation, type DelegationQuota, type Squad, type SquadCall, type SquadCallTarget, type SquadRun } from '@antumi/protocol'
+import { canDelegate, callerReadOnly, handedOutMode, type DelegationMode, MAX_OPEN_HANDED_OUT, ChatPermissionMode, squadCallOpen, squadModes, type AgentKind, type Conversation, type DelegationQuota, type Squad, type SquadCall, type SquadCallTarget, type SquadRun } from '@antumi/protocol'
 import type { AgentProfileService } from './agent-profile-service'
-import { delegatedMode } from './agent-profile-service'
+import { requirePickedMode } from './agent-profile-service'
 import type { ConversationService } from './conversation-service'
 import type { DelegationResultSource } from './delegation-delivery-service'
 import { committedHead, describeWorktreeOutcome, readWorktreeOutcome } from './delegation-worktree'
 import { Rejection } from './rejection'
 import type { SquadCallStore } from './squad-call-store'
-import { squadReadOnlyReason, type SquadService } from './squad-service'
+import type { SquadService } from './squad-service'
 import type { TaskService } from './task-service'
 import { gitTopLevel } from './workspace'
 
@@ -17,6 +17,8 @@ type Options = {
   quota(member: Member): DelegationQuota
   disabled(): readonly AgentKind[]
   trust(paths: string[]): Promise<unknown>
+  // What else the conversation handed out and has open (its tasks), counted against the same limit.
+  openElsewhere?(id: string): number
 }
 
 // A chat's request becomes an ordinary task; SquadService remains the sole team scheduler.
@@ -25,11 +27,45 @@ export class SquadCallService {
   private readonly starting = new Set<string>()
   private scheduled = false
   private closed = false
+  // Who of each open call's team was last said to wait on the user, so a change that leaves the
+  // call's state as it was is still told. None known reads as nobody: a restart re-tells nothing.
+  private readonly told = new Map<string, string>()
   constructor(private readonly store: SquadCallStore, private readonly tasks: TaskService, private readonly squads: SquadService,
     private readonly chats: ConversationService, private readonly profiles: AgentProfileService, private readonly options: Options) {}
   snapshot(taskId: string): Squad | null { return this.store.forTask(taskId)?.squad ?? null }
   // The conversation that handed the task to its team; null for a task no conversation did.
   callerOf(taskId: string): string | null { return this.store.forTask(taskId)?.parentId ?? null }
+  // The conversation whose team this one works in, its leader's or a member's; null for any other.
+  handedOutBy(conversation: Pick<Conversation, 'taskId' | 'squadRunId'>): string | null {
+    const taskId = conversation.squadRunId ? this.squads.runOf(conversation.squadRunId)?.taskId : conversation.taskId
+    return taskId ? this.callerOf(taskId) : null
+  }
+  // Whether a team the conversation called waits on the user: an approval or a question in its
+  // leader's or a member's conversation, as a delegated member's or a handed-out task's counts.
+  ownerWaits(callerId: string): boolean {
+    return this.store.list(callerId).some((call) => this.waitingIn(call).length > 0)
+  }
+  // The team's conversations that wait on the user now, by the member each is: its leader's, then
+  // its members' in the order their work began. None once the call is over.
+  private waitingIn(call: SquadCall): NonNullable<SquadCall['waiting']> {
+    if (!squadCallOpen(call)) return []
+    let run: SquadRun | undefined
+    try { run = this.squads.runs(call.taskId)[0] } catch { return [] }
+    if (!run || run.state === 'review' || run.state === 'cancelled') return []
+    const seats = [
+      ...(run.leaderConversationId ? [{ conversationId: run.leaderConversationId, memberId: call.squad.leaderId }] : []),
+      ...run.works.flatMap((work) => work.conversationId ? [{ conversationId: work.conversationId, memberId: work.memberId }] : [])
+    ]
+    const asking = (id: string) => { try { return this.chats.get(id).chat?.turn === 'awaiting' } catch { return false } }
+    return seats.filter((seat, index) => seats.findIndex((each) => each.conversationId === seat.conversationId) === index && asking(seat.conversationId))
+  }
+  // A call as clients read it, with who of its team waits on the user.
+  private described(call: SquadCall): SquadCall {
+    const waiting = this.waitingIn(call)
+    if (squadCallOpen(call)) this.told.set(call.id, JSON.stringify(waiting))
+    else this.told.delete(call.id)
+    return { ...call, waiting }
+  }
   starts(taskId: string): ReadonlyMap<string, string> {
     return new Map(this.store.forTask(taskId)?.sources.flatMap((source) => source.base ? [[source.path, source.base] as const] : []) ?? [])
   }
@@ -43,7 +79,7 @@ export class SquadCallService {
     if (this.options.quota(member).state === 'exhausted') throw new Rejection('agent-quota-exhausted', `${member.name} 的额度已用完，请改派其他成员或等待额度恢复`)
   }
   private eligible(parent: Conversation): boolean {
-    return canDelegate(parent, Boolean(parent.taskId && this.tasks.get(parent.taskId).squadId))
+    return canDelegate(parent, Boolean(parent.taskId && this.tasks.get(parent.taskId).squadId), parent.profile ? this.profiles.saved(parent.profile.id) : null)
   }
   targets(id: string): SquadCallTarget[] {
     const parent = this.chats.get(id)
@@ -62,25 +98,29 @@ export class SquadCallService {
       if (callerReadOnly(parent)) reason = '当前会话只能规划或读取，不能启动开发团队'
       if (squad.members.some((member) => this.options.disabled().includes(member.agent))) reason = '团队成员使用的外部智能体已停用'
       const modes = squadModes(squad, allowBypass)
-      const mode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, allowBypass, modes))
+      const mode = ChatPermissionMode.parse(handedOutMode({ caller: parent.chatOptions?.permissionMode, allowsBypass: allowBypass, offered: modes }))
       if (!modes.includes(mode)) reason = '团队成员不支持当前授权范围内的权限模式'
       const quotas = squad.members.map((member) => ({ memberId: member.id, quota: this.options.quota(member) }))
       if (quotas.find((entry) => entry.memberId === squad.leaderId)?.quota.state === 'exhausted') reason = '队长的额度已用完'
-      const readOnlyIssue = !reason ? squadReadOnlyIssues(squad)[0] : undefined
-      if (readOnlyIssue) reason = squadReadOnlyReason(readOnlyIssue)
       return { squad, reason, permissionMode: reason ? null : mode, quotas }
     })
   }
+  openCallsUsingProfile(profileId: string, parents: ReadonlySet<string>): SquadCall[] {
+    return this.store.list().filter((call) => squadCallOpen(call) &&
+      (parents.has(call.parentId) || call.squad.members.some((member) => member.profileId === profileId)))
+  }
+
   list(id: string, read = false): SquadCall[] {
     this.chats.get(id)
     if (read) for (const call of this.store.list(id)) if (call.deliveredVersion < call.version) this.patch(call.id, { deliveredVersion: call.version })
-    return this.store.list(id)
+    return this.store.list(id).map((call) => this.described(call))
   }
   summary(id: string): { open: number; awaiting: number } {
     const calls = this.store.list(id).filter(squadCallOpen)
     return { open: calls.length, awaiting: calls.filter((call) => call.state === 'awaiting' || call.state === 'paused').length }
   }
-  async dispatch(id: string, squadId: string, instruction: string, ref: string, images: string[] = []): Promise<SquadCall> {
+  // picked: the mode the caller names for the team, never wider than its own (handedOutMode).
+  async dispatch(id: string, squadId: string, instruction: string, ref: string, images: string[] = [], picked?: DelegationMode): Promise<SquadCall> {
     return this.serially(async () => {
       if (this.closed) throw new Rejection('core-stopping')
       const existing = this.store.list(id).find((call) => call.ref === ref)
@@ -89,10 +129,15 @@ export class SquadCallService {
         return existing
       }
       const parent = this.chats.get(id)
+      const parentAllowsBypass = this.chats.allowsBypass(id)
+      requirePickedMode(picked, parent, parentAllowsBypass)
       const target = this.targets(id).find((entry) => entry.squad.id === squadId)
       if (!target || target.reason || !target.permissionMode) throw new Rejection('squad-call-forbidden', target?.reason ?? '当前会话不能调用这个团队')
-      if (this.store.list(id).filter(squadCallOpen).length + this.profiles.calls(id).filter((call) => ['queued', 'starting', 'running', 'awaiting'].includes(call.state)).length >= 10) throw new Rejection('agent-call-limit', '请先等待已有委派完成')
-      const writable = parent.projectPaths.filter((source) => !parent.referencePaths?.includes(source))
+      const permissionMode = picked ? ChatPermissionMode.parse(handedOutMode({ picked, caller: parent.chatOptions?.permissionMode, allowsBypass: parentAllowsBypass, offered: squadModes(target.squad, parentAllowsBypass) })) : target.permissionMode
+      if (!squadModes(target.squad, parentAllowsBypass).includes(permissionMode)) throw new Rejection('squad-call-forbidden', '团队成员不支持指定的权限模式')
+      if (this.store.list(id).filter(squadCallOpen).length + this.profiles.calls(id).filter((call) => ['queued', 'starting', 'running', 'awaiting'].includes(call.state)).length + (this.options.openElsewhere?.(id) ?? 0) >= MAX_OPEN_HANDED_OUT) throw new Rejection('agent-call-limit', '请先等待已有委派完成')
+      const reference = parent.referencePaths ?? []
+      const writable = parent.projectPaths.filter((source) => !reference.includes(source))
       if (!writable.length) throw new Rejection('missing-repo', '请先为会话选择可写的 Git 项目')
       const roots = new Set<string>()
       const sources: SquadCall['sources'] = []
@@ -103,11 +148,11 @@ export class SquadCallService {
         roots.add(root)
         sources.push({ path: source, base: await committedHead(source), reference: false })
       }
-      for (const source of parent.referencePaths ?? []) sources.push({ path: source, base: null, reference: true })
+      for (const source of reference) sources.push({ path: source, base: null, reference: true })
       await this.options.trust(writable)
       const at = Date.now()
       const call: SquadCall = { id: randomUUID(), parentId: id, taskId: randomUUID(), ref, squad: target.squad,
-        instruction: instruction.trim(), images, sources, permissionMode: target.permissionMode, allowBypass: target.permissionMode === 'bypass' && this.chats.allowsBypass(id),
+        instruction: instruction.trim(), images, sources, permissionMode, allowBypass: permissionMode === 'bypass' && parentAllowsBypass, ...(picked ? { pickedMode: picked } : {}),
         runId: null, state: 'queued', result: null, error: null, version: 0, deliveredVersion: 0, outcomes: [], createdAt: at, updatedAt: at }
       await this.tasks.createLinkedTask({
         title: call.instruction.split('\n')[0]!.slice(0, 100), details: call.instruction, agent: call.squad.members.find((member) => member.id === call.squad.leaderId)!.agent,
@@ -197,6 +242,8 @@ export class SquadCallService {
         } else if (run.state === 'running') {
           const state = this.squads.awaiting(task.id) ? 'awaiting' : 'running'
           if (call.state !== state || call.runId !== run.id) this.patch(call.id, { state, runId: run.id, error: null })
+          // Another of its team came to wait, or one went on, the call's state as it was.
+          else if ((this.told.get(call.id) ?? '[]') !== JSON.stringify(this.waitingIn(call))) this.options.changed(this.described(call))
         } else if (run.state === 'paused' && call.state !== 'paused') this.patch(call.id, { state: 'paused', runId: run.id })
         continue
       }
@@ -221,22 +268,23 @@ export class SquadCallService {
       if (callerReadOnly(parent)) throw new Rejection('squad-call-forbidden', '主会话现在只允许读取，不能启动开发团队')
       allowBypass = this.chats.allowsBypass(parent.id)
       const modes = squadModes(call.squad, allowBypass)
-      permissionMode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, allowBypass, modes))
+      permissionMode = ChatPermissionMode.parse(handedOutMode({ picked: call.pickedMode, caller: parent.chatOptions?.permissionMode, allowsBypass: allowBypass, offered: modes }))
       if (!modes.includes(permissionMode)) throw new Rejection('chat-option-invalid')
     }
     allowBypass = permissionMode === 'bypass' && allowBypass
     this.patch(call.id, { permissionMode, allowBypass })
     await this.squads.start(call.taskId, allowBypass, { permissionMode }, call.squad.id)
   }
-  // The team works on in the mode its conversation is switched to, picked as when it was called.
-  // A mode set on the run itself stands until the conversation's changes again.
+  // The team works on in the mode its conversation is switched to, picked as when it was called:
+  // the one its caller named while the conversation's is no narrower. A mode set on the run itself
+  // stands until the conversation's changes again.
   private followParent(call: SquadCall, run: SquadRun): void {
     let parent: Conversation
     try { parent = this.chats.get(call.parentId) } catch { return }
     if (parent.archivedAt != null) return
     const parentAllowsBypass = this.chats.allowsBypass(parent.id)
     const modes = squadModes(run.squad, parentAllowsBypass)
-    const mode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, parentAllowsBypass, modes))
+    const mode = ChatPermissionMode.parse(handedOutMode({ picked: call.pickedMode, caller: parent.chatOptions?.permissionMode, allowsBypass: parentAllowsBypass, offered: modes }))
     const allowBypass = mode === 'bypass' && parentAllowsBypass
     if ((mode === call.permissionMode && allowBypass === call.allowBypass) || !modes.includes(mode)) return
     this.patch(call.id, { permissionMode: mode, allowBypass })
@@ -244,7 +292,7 @@ export class SquadCallService {
     void this.squads.setPermissionMode(run.id, mode, allowBypass).catch((error: unknown) => console.error('[antumi-core] following the calling conversation\'s mode failed', error))
   }
   private patch(id: string, fields: Partial<SquadCall>): SquadCall {
-    const call = this.store.patch(id, fields); this.options.changed(call); return call
+    const call = this.described(this.store.patch(id, fields)); this.options.changed(call); return call
   }
   private serially<T>(action: () => Promise<T>): Promise<T> {
     const next = this.chain.catch(() => {}).then(action); this.chain = next; return next
