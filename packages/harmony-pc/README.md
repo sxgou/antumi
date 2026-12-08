@@ -1,0 +1,97 @@
+# Antumi for HarmonyOS PC
+
+鸿蒙 PC 上的 Antumi 是一个纯客户端：HAP 只负责显示界面，宿主、core、daemon 与 Agent 都在应用沙箱之外、以当前用户身份运行。应用通过 `127.0.0.1` 连接宿主，关闭应用不会中断正在运行的 Agent。
+
+宿主为什么必须在沙箱外，见 [EXEC-POLICY.md](EXEC-POLICY.md)；M0 的实验记录见 [M0.md](M0.md)。开机自启在本机达不到「打开应用即可用」的硬限制与证据，见 [AUTOSTART-LIMITS.md](AUTOSTART-LIMITS.md)。
+
+## 前置条件
+
+- HarmonyOS PC 2in1 设备。
+- 首次打开应用时授予全盘文件访问权限（宿主读写 `~/.antumi` 依赖它）。
+- [harmonybrew](https://harmonybrew.dev/) 中已安装 `node` 与 `git`。
+
+## 构建
+
+在仓库根目录：
+
+```sh
+pnpm typecheck && pnpm test
+node packages/harmony-pc/scripts/package.mjs
+```
+
+`package.mjs` 会构建桌面端渲染层、为 OHOS 打包后端，并把它们与启动脚本一起放进 HAP 的 `rawfile`。
+
+签名由 DevEco Studio 的 Project Structure → Signing Configs 写入本机 `build-profile.json5`；它会带入本机证书与口令，不要提交。未签名的 HAP 不能安装。
+
+再编译 HAP（路径按本机 DevEco/HMOS 安装调整）：
+
+```sh
+cd packages/harmony-pc
+NODE_HOME=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/node/bin \
+DEVECO_SDK_HOME=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk \
+/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/hvigor/bin/hvigorw assembleHap \
+  --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+```
+
+侧载安装：
+
+```sh
+hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
+hdc shell aa start -a EntryAbility -b app.antumi.pc
+```
+
+## 第一次运行
+
+1. 打开应用，授予全盘文件访问权限。
+2. 应用把运行时导出到 `~/.antumi/runtime/versions/<版本>`，并写好启动脚本 `~/.antumi/bin/antumi-host`。
+3. 没有宿主在运行时，应用会显示设置引导，点“启用并启动”。应用会把一段设置写入 `~/.zshrc`，然后经系统调试通道（hdcd，首次会弹一次授权窗，允许即可）自动打开登录终端（HiShell）；登录 shell 读到这段设置后，如果没有宿主在运行，就在后台静默启动一个。终端会先打印一句提示，说明它承载后台服务、何时可以关闭；弹出的终端窗口随即自动收起；宿主开始应答后，应用自动回到前台并载入看板。
+
+   此后打开应用即可，不需要再运行任何命令；登录终端也会顺带补上没在运行的服务。
+
+4. 如果当时选了“暂不启用”，等待页会显示手动命令 `sh ~/.antumi/bin/antumi-host`，也可以在等待页点“启用自动启动”补上。
+
+## 保持运行
+
+登录自启就是 `~/.zshrc` 里的标记块 `# >>> antumi host autostart >>>` … `# <<< antumi host autostart <<<`：它只在服务没在运行时启动，已经在运行就什么也不做。应用不会删除或改写这段之外的任何内容；再次点“启用”也不会重复写入。
+
+宿主是普通前台进程。自动启动的宿主虽然脱离了终端会话（`setsid`），但仍与 HiShell 同属一个应用 cgroup：关闭 HiShell 会连宿主、core、daemon 一起停掉。本机无法让它脱离该 cgroup，见 [AUTOSTART-LIMITS.md](AUTOSTART-LIMITS.md)。作为弥补，应用检测到宿主断开后会在十几秒内自动重开终端并重连（最多重试 3 次）。
+
+等待界面是一条简洁的缓冲画面：正在启动时只显示进度，不显示任何按钮；只有终端没能拉起或自动重连放弃后，才显示手动命令和「重新启动服务」。冷启动（没有后台服务在运行）同样如此——打开应用即进入缓冲画面，终端拉起并收起后显示「正在进入 Antumi…」，连上后台后自动进入主界面。重连期间界面显示「正在重新连接后台服务…」，界面内容在薄纱后保持原位。
+
+应用拉起的终端会在里面打印一句提示：它承载后台服务，请保持开启（可以最小化）；关闭它 Antumi 将无法正常使用，但下次打开应用时会自动重启。手动打开的备用终端不会打印这句提示（宿主已在运行时，标记块不启动、也不打印）。
+
+## 停止
+
+在宿主所在的终端按 `Ctrl+C`。应用会显示“宿主已断开”，Agent 随宿主一起停止；点“重新启动服务”（或再次打开应用）即可恢复，应用无需重开。
+
+## 升级
+
+1. 覆盖安装新的 HAP，然后打开应用。
+2. 应用导出新版本的运行时并切换 `current`；如果宿主还在跑旧版本，界面会提示版本不一致。
+3. 点“重新启动服务”（或到终端运行 `sh ~/.antumi/bin/antumi-host`），新版本生效。
+4. 旧版本目录会在之后的启动中清理，只保留新版本与上一版本。
+
+正在运行的旧宿主不会被升级打断，它继续使用自己目录下的文件。
+
+## 日志
+
+- `~/.antumi/logs/core.log`
+- `~/.antumi/logs/daemon.log`
+
+宿主自身的输出直接打印在它所在的终端。
+
+## 故障排查
+
+| 现象 | 处理 |
+| --- | --- |
+| `Antumi runtime is not exported yet` | 先打开应用，等运行时导出完成；确认已授予全盘权限。 |
+| `Antumi runtime <版本> is incomplete` | 重新打开应用，它会重新导出缺失的运行时。 |
+| `Node.js is required. Install it with: brew install node` | 用 harmonybrew 安装 node，或设置 `ANTUMI_NODE` 指向可用的 node。 |
+| 应用提示“宿主版本 … 与界面 … 不一致” | 点“重新启动服务”，或在终端运行 `sh ~/.antumi/bin/antumi-host`。 |
+| 应用显示“宿主已断开” | 宿主没在运行。应用一般会在十几秒内自动重开终端并重连；若自动重连失败，点页面上的“重新启动服务”，或在终端运行启动命令。残留的 `host.json` 不影响，应用以连接是否成功为准。 |
+| 锁屏状态下打开应用 | 锁屏时系统不允许自动拉起终端（`aa start` 被拒）。解锁屏幕后点“重新启动服务”，或等应用的自动重连兜底。 |
+| 打开应用后一直停在等待页 | 点“启用自动启动”装上 `~/.zshrc` 设置。若首次连接时没理会 hdcd 的授权弹窗，点“重新启动服务”再走一次。仍没起来时，手动打开一次任意终端，并检查 `~/.zshrc` 里是否还有标记块，查看 `~/.antumi/logs/`。 |
+
+## 安全说明
+
+`~/.antumi/host.json` 以 `0644` 写入：应用与宿主是不同 uid，`0600` 大概率读不到。文件里的 token 能控制本机 core。在单人使用的 PC 上，这与桌面端“同一用户可读”等价；在多用户机器上则是一处小暴露面。应用从不显示 token；宿主启动时终端会打印带 token 的页面地址，请不要把这段输出分享出去。

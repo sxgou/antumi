@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { createLineDecoder, DaemonRequest, daemonSchemas } from '@antumi/protocol/node'
+import { DAEMON_PROTOCOL_VERSION, createLineDecoder, DaemonRequest, daemonSchemas, writeDaemonEndpoint } from '@antumi/protocol/node'
 import { DaemonClient } from './daemon-client'
 
 describe('daemon method discovery', () => {
@@ -17,7 +17,8 @@ describe('daemon method discovery', () => {
 
   async function connect(cleanPipe: boolean) {
     const root = mkdtempSync(path.join(os.tmpdir(), 'antumi-probe-'))
-    const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\antumi-probe-${randomUUID()}` : path.join(root, 'd.sock')
+    const endpointFile = path.join(root, 'daemon-v4.json')
+    const token = randomBytes(32).toString('hex')
     const startProcess = vi.fn(() => ({ sessionId: 'never-started' }))
     const requests: unknown[] = []
     const sockets = new Set<net.Socket>()
@@ -26,6 +27,11 @@ describe('daemon method discovery', () => {
       socket.on('close', () => sockets.delete(socket))
       socket.on('data', createLineDecoder((line) => {
         const request = DaemonRequest.parse(JSON.parse(line))
+        // Only core, which read the endpoint file, holds the token.
+        if (request.token !== token) {
+          socket.destroy()
+          return
+        }
         requests.push(request)
         const reply = (body: object) => socket.write(`${JSON.stringify({ id: request.id, ...body })}\n`)
         if (request.method === 'info') {
@@ -52,23 +58,26 @@ describe('daemon method discovery', () => {
     })
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
-      server.listen(socketPath, resolve)
+      server.listen(0, '127.0.0.1', resolve)
     })
-    const client = new DaemonClient(socketPath)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    await writeDaemonEndpoint({ protocolVersion: DAEMON_PROTOCOL_VERSION, port: address.port, token, pid: process.pid }, endpointFile)
+    const client = new DaemonClient(endpointFile)
     close.push(async () => client.stop())
     const connected = new Promise<void>((resolve) => client.onConnect(resolve))
     const accepted = new Promise<void>((resolve) => server.once('connection', () => resolve()))
     client.start()
     await Promise.all([connected, accepted])
-    return { client, startProcess, requests, sockets }
+    return { client, startProcess, requests, sockets, token }
   }
 
   it('recognizes an implemented method without a feature flag, without starting a process', async () => {
-    const { client, startProcess, requests } = await connect(true)
+    const { client, startProcess, requests, token } = await connect(true)
     expect((await client.request('info', {})).features).not.toContain('clean-pipe')
     await expect(client.supports('spawnPipeClean')).resolves.toBe(true)
     expect(startProcess).not.toHaveBeenCalled()
-    expect(requests).toContainEqual({ id: 2, method: 'spawnPipeClean', params: null })
+    expect(requests).toContainEqual({ id: 2, method: 'spawnPipeClean', params: null, token })
   })
 
   it('recognizes a daemon that truly predates the method', async () => {

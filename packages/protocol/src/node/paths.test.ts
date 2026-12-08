@@ -1,18 +1,11 @@
-import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { antumiHome, antumiPaths } from './paths'
 
-describe.skipIf(process.platform === 'win32')('daemon socket path', () => {
-  it('lives in the home when short enough', () => {
-    expect(antumiPaths('/home/me/.antumi').daemonSocket).toBe('/home/me/.antumi/daemon-v3.sock')
-  })
-
-  it('falls back to a hashed temp path when the home is too deep for sun_path', () => {
-    const deep = `/${'nested/'.repeat(20)}antumi`
-    const socket = antumiPaths(deep).daemonSocket
-    expect(path.dirname(socket)).toBe(os.tmpdir())
-    expect(socket).not.toBe(antumiPaths(`${deep}-other`).daemonSocket)
+describe('daemon transport paths', () => {
+  it('names the endpoint and its lock by protocol version, in the home', () => {
+    expect(antumiPaths('/home/me/.antumi').daemonEndpoint).toBe('/home/me/.antumi/daemon-v4.json')
+    expect(antumiPaths('/home/me/.antumi').daemonLock).toBe('/home/me/.antumi/daemon-v4.lock')
   })
 })
 

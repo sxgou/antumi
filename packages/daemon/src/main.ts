@@ -1,16 +1,21 @@
-import { chmod, mkdir } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, unlink } from 'node:fs/promises'
 import net from 'node:net'
 import {
+  DAEMON_PROTOCOL_VERSION,
   DaemonRequest,
   createLineDecoder,
   daemonSchemas,
   isDaemonMethod,
   antumiPaths,
+  removeDaemonEndpoint,
+  writeDaemonEndpoint,
   type DaemonMethod,
   type DaemonResult
 } from '@antumi/protocol/node'
 import packageJson from '../package.json' with { type: 'json' }
-import { claimEndpoint } from './endpoint-claim'
+import { authorized } from './auth'
+import { claimDaemon } from './daemon-claim'
 import { createSessionHost } from './session-host'
 import { AwakeService } from './awake-service'
 
@@ -21,17 +26,15 @@ delete process.env.ELECTRON_RUN_AS_NODE
 
 const paths = antumiPaths()
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
-// The app starts a daemon whenever it starts core, trusting one already there to keep the socket:
-// the one started beside it says so in a line and leaves.
-await claimEndpoint(paths.daemonSocket).catch((error: unknown) => {
-  console.error(`[antumi-daemon] ${error instanceof Error ? error.message : String(error)}`)
-  process.exit(1)
-})
+await claimDaemon(paths.daemonEndpoint, paths.daemonLock)
+
+// Core proves it is the app's by presenting this in every request; nothing else may reach the
+// agents it runs. It lives only in the endpoint file, never in a log.
+const token = randomBytes(32).toString('hex')
 
 const clients = new Set<net.Socket>()
 const awake = new AwakeService()
 const host = createSessionHost((event) => {
-  if (clients.size === 0) return
   const line = `${JSON.stringify(event)}\n`
   clients.forEach((client) => client.write(line))
 }, awake, { version: packageJson.version, leave: () => shutdown() })
@@ -48,6 +51,14 @@ async function handleLine(socket: net.Socket, line: string): Promise<void> {
   } catch {
     return
   }
+  // No reply on a wrong token: a caller that does not hold it learns nothing, not even which
+  // methods this daemon has.
+  if (!authorized(token, request.token)) {
+    socket.destroy()
+    return
+  }
+  // Only a peer that proved it holds the token hears what the sessions say.
+  clients.add(socket)
   const { id, method, params } = request
   const reply = (body: object) => socket.write(`${JSON.stringify({ id, ...body })}\n`)
   if (!isDaemonMethod(method)) {
@@ -61,26 +72,29 @@ async function handleLine(socket: net.Socket, line: string): Promise<void> {
   }
 }
 
+const MAX_REQUEST_LINE = 1024 * 1024
+
 const server = net.createServer((socket) => {
-  clients.add(socket)
-  socket.on('data', createLineDecoder((line) => { void handleLine(socket, line) }))
+  socket.on('data', createLineDecoder((line) => { void handleLine(socket, line) }, {
+    maxBytes: MAX_REQUEST_LINE,
+    onOverflow: () => socket.destroy()
+  }))
   socket.on('close', () => clients.delete(socket))
   socket.on('error', () => clients.delete(socket))
 })
 
-// claimEndpoint skips Windows, where a pipe leaves no stale file, so a daemon already serving it
-// shows up only here: leave as the claim does elsewhere.
-server.on('error', (error: NodeJS.ErrnoException) => {
-  if (error.code !== 'EADDRINUSE') throw error
-  console.error(`[antumi-daemon] another Antumi daemon is already serving ${paths.daemonSocket}`)
-  process.exit(1)
-})
-
-server.listen(paths.daemonSocket, async () => {
-  if (process.platform !== 'win32') {
-    await chmod(paths.daemonSocket, 0o600)
-  }
-  console.log(`[antumi-daemon] listening on ${paths.daemonSocket}`)
+// Loopback TCP rather than a Unix socket or named pipe: HarmonyOS PC mounts home over a file
+// system that refuses socket creation.
+server.listen(0, '127.0.0.1', async () => {
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('daemon listened without a TCP port')
+  await writeDaemonEndpoint({
+    protocolVersion: DAEMON_PROTOCOL_VERSION,
+    port: address.port,
+    token,
+    pid: process.pid
+  }, paths.daemonEndpoint)
+  console.log(`[antumi-daemon] listening on 127.0.0.1:${address.port}`)
 })
 
 function shutdown(): void {
@@ -88,7 +102,11 @@ function shutdown(): void {
   host.killAll()
   // Clients still connected (core) would keep close waiting; they reconnect to the next daemon.
   clients.forEach((client) => client.destroy())
-  server.close(() => process.exit(0))
+  server.close(async () => {
+    await removeDaemonEndpoint(paths.daemonEndpoint, process.pid)
+    await unlink(paths.daemonLock).catch(() => {})
+    process.exit(0)
+  })
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)

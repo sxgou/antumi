@@ -1,0 +1,221 @@
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs } from '@kit.CoreFileKit';
+// @ohos.file.fs has no chmod API; deprecated @ohos.fileio is the only ArkTS way to set modes.
+import fileIO from '@ohos.fileio';
+import { LAUNCHER_NAME, antumiDir, launcherPath, runtimeDir, versionsDir } from './Paths';
+import { HOST_SCRIPT, VERSION_FILE, runtimeComplete, versionsToKeep } from './RuntimeLayout';
+
+// Exports the renderer and backend carried in rawfile into ~/.antumi/runtime, where the user's own
+// node runs them. The app cannot execute them itself, and its sandbox is invisible to the host.
+
+const VERSION_RAWFILE = 'runtime-version';
+const LAUNCHER_RAWFILE = LAUNCHER_NAME;
+// resourceManager is not Sendable, so the export cannot move to a task pool; instead the walk
+// yields to the event loop this often, keeping the UI painting through the ~52 MiB copy.
+const YIELD_EVERY_FILES = 4;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function exists(path: string): boolean {
+  try {
+    return fs.accessSync(path);
+  } catch (error) {
+    return false;
+  }
+}
+
+function writeFile(path: string, content: Uint8Array): void {
+  const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+  try {
+    fs.writeSync(file.fd, content.buffer);
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+function writeText(path: string, text: string): void {
+  const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+  try {
+    fs.writeSync(file.fd, text);
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+// getRawFileListSync names the entries of one directory: a file yields content, a folder does not,
+// so a failed read means recurse. getRawFileContentSync is the only way to tell them apart.
+async function extract(context: common.Context, rel: string, dest: string): Promise<void> {
+  // A file entry may be listed before its sibling directories, so the destination of this level
+  // must exist before the first openSync(CREATE).
+  if (!exists(dest)) fs.mkdirSync(dest, true);
+  let entries: string[] = [];
+  try {
+    entries = context.resourceManager.getRawFileListSync(rel);
+  } catch (error) {
+    // Throwing keeps ensure() from writing the version marker over an empty runtime tree.
+    throw new Error(`list rawfile ${rel} failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let sinceYield = 0;
+  for (const entry of entries) {
+    const childRel = rel === '' ? entry : `${rel}/${entry}`;
+    const childDest = `${dest}/${entry}`;
+    let content: Uint8Array | null = null;
+    try {
+      content = context.resourceManager.getRawFileContentSync(childRel);
+    } catch (error) {
+      content = null;
+    }
+    if (content !== null) {
+      writeFile(childDest, content);
+    } else {
+      if (!exists(childDest)) fs.mkdirSync(childDest, true);
+      await extract(context, childRel, childDest);
+    }
+    // The copy is file-at-a-time synchronous; handing the loop back between files is what keeps
+    // the waiting page animating while it runs.
+    sinceYield += 1;
+    if (sinceYield >= YIELD_EVERY_FILES) {
+      sinceYield = 0;
+      await sleep(0);
+    }
+  }
+}
+
+// The HAP's versionName is display-only; this is the version of the renderer and backend inside it.
+export function runtimeVersion(context: common.Context): string {
+  const bytes = context.resourceManager.getRawFileContentSync(VERSION_RAWFILE);
+  const version = util.TextDecoder.create('utf-8').decodeToString(bytes).trim();
+  if (version === '') throw new Error(`rawfile ${VERSION_RAWFILE} is empty`);
+  return version;
+}
+
+// chmod can be a no-op on some OpenHarmony paths (T3); V0 checks whether the host can read what this
+// wrote. The modes are still set so a filesystem that honors them gets the cross-user access.
+async function fixModes(path: string): Promise<void> {
+  let isDirectory = false;
+  try {
+    isDirectory = fs.statSync(path).isDirectory();
+  } catch (error) {
+    return;
+  }
+  try {
+    fileIO.chmodSync(path, isDirectory ? 0o755 : 0o644);
+  } catch (error) {
+    console.error(`[antumi] chmod ${path} failed: ${JSON.stringify(error)}`);
+  }
+  if (!isDirectory) return;
+  try {
+    let sinceYield = 0;
+    for (const name of fs.listFileSync(path)) {
+      await fixModes(`${path}/${name}`);
+      sinceYield += 1;
+      if (sinceYield >= YIELD_EVERY_FILES) {
+        sinceYield = 0;
+        await sleep(0);
+      }
+    }
+  } catch (error) {
+    console.error(`[antumi] list ${path} failed: ${JSON.stringify(error)}`);
+  }
+}
+
+function markerOf(dir: string): string | null {
+  try {
+    return fs.readTextSync(`${dir}/${VERSION_FILE}`);
+  } catch (error) {
+    return null;
+  }
+}
+
+// A matching marker alone is not enough: an interrupted export can leave both directories while the
+// host entry the launcher runs is missing.
+function installed(dir: string, version: string): boolean {
+  return runtimeComplete(
+    version,
+    markerOf(dir),
+    exists(`${dir}/web`),
+    exists(`${dir}/backend`),
+    exists(`${dir}/backend/${HOST_SCRIPT}`)
+  );
+}
+
+// Named versions a launch must not remove: the one it exports, the one `current` named before, and
+// the one a live host reports, whose detached core and daemon still run from that directory.
+function keepVersion(name: string, keep: string[]): boolean {
+  return name.startsWith('.staging-') || keep.includes(name);
+}
+
+// Returns the version directory holding web/ and backend/, exporting it first when needed. The
+// previous version is kept until the next launch, so a host started from either still finds its files.
+export async function ensure(
+  context: common.Context,
+  home: string,
+  version: string,
+  runningVersion: string
+): Promise<string> {
+  if (home === '') throw new Error('HOME is not set');
+  const antumi = antumiDir(home);
+  const runtimeDirPath = runtimeDir(home);
+  const versionsDirPath = versionsDir(home);
+  const versionDir = `${versionsDirPath}/${version}`;
+  const staging = `${versionsDirPath}/.staging-${version}`;
+
+  const binDir = `${antumi}/bin`;
+  if (!exists(binDir)) fs.mkdirSync(binDir, true);
+  const launcher = launcherPath(home);
+  writeFile(launcher, context.resourceManager.getRawFileContentSync(LAUNCHER_RAWFILE));
+  try {
+    fileIO.chmodSync(launcher, 0o755);
+  } catch (error) {
+    console.error(`[antumi] chmod ${launcher} failed: ${JSON.stringify(error)}`);
+  }
+
+  if (!installed(versionDir, version)) {
+    await sleep(0);
+    if (exists(staging)) fs.rmdirSync(staging);
+    fs.mkdirSync(staging, true);
+    await extract(context, 'web', `${staging}/web`);
+    await extract(context, 'backend', `${staging}/backend`);
+    // Written only after both trees extracted: a throw above leaves no marker, so the next launch retries.
+    writeText(`${staging}/${VERSION_FILE}`, version);
+
+    // The version rename is the commit; until it happens, the old directory stays usable.
+    if (exists(versionDir)) fs.rmdirSync(versionDir);
+    fs.renameSync(staging, versionDir);
+    await fixModes(versionDir);
+  }
+
+  // Rewritten on every launch, installed or not: the launcher reads runtime/current to pick the
+  // version it runs, and a launch that exported a version but stopped before writing current would
+  // otherwise leave the next launch believing itself complete with nothing to run.
+  let previous = '';
+  try {
+    previous = fs.readTextSync(`${runtimeDirPath}/current`).trim();
+  } catch (error) {
+    previous = '';
+  }
+  writeText(`${runtimeDirPath}/current.tmp`, version);
+  fs.renameSync(`${runtimeDirPath}/current.tmp`, `${runtimeDirPath}/current`);
+
+  const keep = versionsToKeep(version, previous, runningVersion);
+  try {
+    for (const name of fs.listFileSync(versionsDirPath)) {
+      if (keepVersion(name, keep)) continue;
+      // A host running from an older version may still hold its files; the next launch retries.
+      try {
+        fs.rmdirSync(`${versionsDirPath}/${name}`);
+      } catch (error) {
+        console.error(`[antumi] prune ${name} failed: ${JSON.stringify(error)}`);
+      }
+    }
+  } catch (error) {
+    console.error(`[antumi] list ${versionsDirPath} failed: ${JSON.stringify(error)}`);
+  }
+
+  return versionDir;
+}

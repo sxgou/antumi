@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AgentKind } from '../agent'
 import type { CoreEndpoint } from '../rpc'
 import { readCoreEndpoint } from './core-endpoint'
+import { probeDaemonEndpoint, readDaemonEndpoint, type DaemonEndpoint } from './daemon-endpoint'
 import { createLineDecoder, daemonSchemas, type DaemonParams, type DaemonResult } from './daemon-protocol'
 import { antumiPaths } from './paths'
 import { compareVersions } from '../version-order'
@@ -73,11 +74,14 @@ function parsedLine(line: string): unknown {
   }
 }
 
-// One request to the daemon over its socket, as core speaks to it: a JSON line out, the line
-// with the same id back. Null when no daemon answers, or this one does not know the method.
-function daemonCall<M extends 'info' | 'retire' | 'requestSessionExit' | 'kill'>(method: M, home: string | undefined, params: DaemonParams<M>): Promise<Record<string, unknown> | null> {
+// One request to the daemon over its loopback port, as core speaks to it: a JSON line out with the
+// endpoint's token, the line with the same id back. Null when no daemon answers, or this one does
+// not know the method.
+async function daemonCall<M extends 'info' | 'retire' | 'requestSessionExit' | 'kill'>(method: M, home: string | undefined, params: DaemonParams<M>): Promise<Record<string, unknown> | null> {
+  const endpoint = await readDaemonEndpoint(antumiPaths(home).daemonEndpoint)
+  if (!endpoint) return null
   return new Promise((resolve) => {
-    const socket = net.connect(antumiPaths(home).daemonSocket)
+    const socket = net.connect({ host: '127.0.0.1', port: endpoint.port })
     const settle = (value: Record<string, unknown> | null) => {
       socket.destroy()
       resolve(value)
@@ -86,18 +90,20 @@ function daemonCall<M extends 'info' | 'retire' | 'requestSessionExit' | 'kill'>
     const timeout = setTimeout(() => settle(null), 2000)
     socket.once('error', () => settle(null))
     socket.once('close', () => { clearTimeout(timeout); resolve(null) })
-    socket.once('connect', () => socket.write(`${JSON.stringify({ id: 1, method, params })}\n`))
+    socket.once('connect', () => socket.write(`${JSON.stringify({ id: 1, method, params, token: endpoint.token })}\n`))
     socket.on('data', createLineDecoder((line) => {
-      // Daemon events share the socket; only the reply to this request settles it.
+      // Daemon events share the connection; only the reply to this request settles it.
       const reply = DaemonReply.safeParse(parsedLine(line))
       if (reply.success && reply.data.id === 1) settle(reply.data.result ?? null)
     }))
   })
 }
 
-function daemonReachable(home?: string): Promise<boolean> {
+async function daemonReachable(home?: string): Promise<boolean> {
+  const endpoint = await readDaemonEndpoint(antumiPaths(home).daemonEndpoint)
+  if (!endpoint) return false
   return new Promise((resolve) => {
-    const socket = net.connect(antumiPaths(home).daemonSocket)
+    const socket = net.connect({ host: '127.0.0.1', port: endpoint.port })
     socket.setTimeout(800, () => { socket.destroy(); resolve(false) })
     socket.once('connect', () => { socket.destroy(); resolve(true) })
     socket.once('error', () => resolve(false))
@@ -171,19 +177,27 @@ export async function backendToStart(version: string, home?: string, rule: Repla
   return ['daemon', 'core']
 }
 
-// Whether a daemon serves the socket. Only a refused connection or no socket at all proves none
-// does; a timeout or any other error proves nothing.
-export function daemonPresence(home?: string): Promise<'there' | 'gone' | 'unknown'> {
+// Whether a daemon serves the port its endpoint file names. Only a refused connection, or no
+// endpoint file at all, proves none does; an unreadable file, a timeout or any other error proves
+// nothing.
+export function daemonPresenceAt(endpointFile: string): Promise<'there' | 'gone' | 'unknown'> {
   return new Promise((resolve) => {
-    const socket = net.connect(antumiPaths(home).daemonSocket)
-    const settle = (presence: 'there' | 'gone' | 'unknown') => {
-      socket.destroy()
-      resolve(presence)
-    }
-    socket.setTimeout(2000, () => settle('unknown'))
-    socket.once('connect', () => settle('there'))
-    socket.once('error', (error) => settle('code' in error && (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') ? 'gone' : 'unknown'))
+    void probeDaemonEndpoint(endpointFile).then((probe) => {
+      if (probe.state !== 'present') return resolve(probe.state === 'absent' ? 'gone' : 'unknown')
+      const socket = net.connect({ host: '127.0.0.1', port: probe.endpoint.port })
+      const settle = (presence: 'there' | 'gone' | 'unknown') => {
+        socket.destroy()
+        resolve(presence)
+      }
+      socket.setTimeout(2000, () => settle('unknown'))
+      socket.once('connect', () => settle('there'))
+      socket.once('error', (error) => settle('code' in error && error.code === 'ECONNREFUSED' ? 'gone' : 'unknown'))
+    })
   })
+}
+
+export function daemonPresence(home?: string): Promise<'there' | 'gone' | 'unknown'> {
+  return daemonPresenceAt(antumiPaths(home).daemonEndpoint)
 }
 
 export type InstallBlocker = { sessionId: string; agent?: AgentKind }

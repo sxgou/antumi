@@ -62,8 +62,8 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
 // the ones that do are of another build: an app updated in place would otherwise keep talking to
 // what it found, and lack whatever the update put there. The daemon only goes when it runs nothing. Both are detached with their own
 // logs: closing the window or quitting the app never touches them, exactly as when they run from
-// source. A daemon already serving the socket makes the spawned one exit by itself
-// (endpoint-claim), so starting one is safe to over-ask.
+// source. A daemon already serving this home makes the spawned one exit by itself
+// (daemon-claim), so starting one is safe to over-ask.
 export function ensureBackend(): Promise<void> {
   if (!app.isPackaged) return Promise.resolve()
   return serialized(async () => {

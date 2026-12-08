@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { DAEMON_PROTOCOL_VERSION } from './daemon-protocol'
@@ -7,9 +6,6 @@ export function antumiHome(env: NodeJS.ProcessEnv = process.env, homedir: string
   return env.ANTUMI_HOME ? path.resolve(env.ANTUMI_HOME) : path.join(homedir, '.antumi')
 }
 
-// sun_path is 104 bytes on macOS and 108 on Linux; leave headroom.
-const MAX_SOCKET_PATH_BYTES = 100
-
 export type AntumiPaths = {
   home: string
   database: string
@@ -17,7 +13,10 @@ export type AntumiPaths = {
   worktrees: string
   // Every folder worktrees were laid out under, the user's picks among them, so none is lost track of.
   worktreeRoots: string
-  daemonSocket: string
+  // Where the daemon says it listens and with which token; owner-only.
+  daemonEndpoint: string
+  // Taken by a starting daemon so two cannot serve the same home.
+  daemonLock: string
   // Task source instances and their settings; no secrets.
   sourcesConfig: string
   // Credential records for task sources; owner-only.
@@ -57,7 +56,8 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     coreEndpoint: path.join(home, 'core.json'),
     worktrees: path.join(home, 'worktrees'),
     worktreeRoots: path.join(home, 'worktree-roots.json'),
-    daemonSocket: daemonSocketPath(home),
+    daemonEndpoint: path.join(home, `daemon-v${DAEMON_PROTOCOL_VERSION}.json`),
+    daemonLock: path.join(home, `daemon-v${DAEMON_PROTOCOL_VERSION}.lock`),
     sourcesConfig: path.join(home, 'sources.json'),
     credentials: path.join(home, 'credentials.json'),
     awakeConfig: path.join(home, 'awake.json'),
@@ -75,17 +75,4 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     projectTrust: path.join(home, 'project-trust.json'),
     workbuddyPlugins: path.join(home, 'workbuddy-plugins')
   }
-}
-
-// Versioned name lets an old daemon keep serving its PTYs while a new one starts.
-function daemonSocketPath(home: string): string {
-  const name = `daemon-v${DAEMON_PROTOCOL_VERSION}`
-  const suffix = createHash('sha256').update(home).digest('hex').slice(0, 12)
-  if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\antumi-${name}-${suffix}`
-  }
-  const inHome = path.join(home, `${name}.sock`)
-  return Buffer.byteLength(inHome) <= MAX_SOCKET_PATH_BYTES
-    ? inHome
-    : path.join(os.tmpdir(), `antumi-${name}-${suffix}.sock`)
 }

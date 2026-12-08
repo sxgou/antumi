@@ -1,0 +1,14 @@
+{
+  "name": "@antumi/pty-ohos",
+  "private": true,
+  "type": "module",
+  "description": "A Node PTY binding for HarmonyOS: a node-pty-shaped shim over a C++ N-API addon.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

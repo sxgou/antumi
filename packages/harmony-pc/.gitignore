@@ -1,0 +1,14 @@
+local.properties
+.hvigor/
+build/
+entry/build/
+signing/
+*.hap
+entry/src/main/resources/rawfile/web/
+entry/src/main/resources/rawfile/backend/
+entry/.cxx/
+entry/oh_modules/
+oh_modules/
+entry/libs/
+entry/src/main/resources/rawfile/antumi-host
+entry/src/main/resources/rawfile/runtime-version

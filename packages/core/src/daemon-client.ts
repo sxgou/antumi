@@ -3,6 +3,7 @@ import {
   DaemonInbound,
   createLineDecoder,
   daemonSchemas,
+  readDaemonEndpoint,
   type DaemonEvent,
   type DaemonMethod,
   type DaemonParams,
@@ -34,6 +35,7 @@ const RECONNECT_DELAY_MS = 1000
 // Keeps reconnecting forever: the daemon outlives core, so core may start first.
 export class DaemonClient implements SessionHost {
   private socket: net.Socket | null = null
+  private token: string | null = null
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
   private readonly eventListeners = new Set<(event: DaemonEvent) => void>()
@@ -41,11 +43,13 @@ export class DaemonClient implements SessionHost {
   private stopped = false
   private everConnected = false
   private warned = false
+  private connecting = false
 
-  constructor(private readonly socketPath: string) {}
+  // The endpoint file names the daemon's port and token; both change if it restarts.
+  constructor(private readonly endpointFile: string) {}
 
   start(): void {
-    this.connect()
+    void this.connect()
   }
 
   stop(): void {
@@ -95,42 +99,67 @@ export class DaemonClient implements SessionHost {
 
   private async requestRaw(method: DaemonMethod, params: unknown): Promise<unknown> {
     const socket = this.socket
-    if (!socket) {
+    const token = this.token
+    if (!socket || token === null) {
       throw new Rejection('daemon-unavailable', 'PTY daemon is not running (pnpm dev:daemon)')
     }
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
-      socket.write(`${JSON.stringify({ id, method, params })}\n`)
+      socket.write(`${JSON.stringify({ id, method, params, token })}\n`)
     })
   }
 
-  private connect(): void {
-    const socket = net.connect(this.socketPath)
+  private async connect(): Promise<void> {
+    // Held until this attempt's socket connects or closes: a timer firing meanwhile opens nothing.
+    if (this.connecting || this.stopped) return
+    this.connecting = true
+    let endpoint = null
+    try {
+      endpoint = await readDaemonEndpoint(this.endpointFile)
+    } catch {
+      endpoint = null
+    }
+    if (this.stopped) return
+    if (!endpoint) {
+      this.connecting = false
+      this.waiting()
+      this.wake()
+      return
+    }
+    const socket = net.connect({ host: '127.0.0.1', port: endpoint.port })
     socket.on('connect', () => {
+      this.connecting = false
       this.socket = socket
+      this.token = endpoint.token
       this.warned = false
       console.log(`[antumi-core] ${this.everConnected ? 're' : ''}connected to daemon`)
       this.everConnected = true
       this.connectListeners.forEach((listener) => listener())
     })
     socket.on('data', createLineDecoder((line) => this.receive(line)))
-    socket.on('error', () => {
-      if (!this.warned) {
-        console.log(`[antumi-core] waiting for daemon at ${this.socketPath}`)
-        this.warned = true
-      }
-    })
+    socket.on('error', () => this.waiting())
     socket.on('close', () => {
+      this.connecting = false
       if (this.socket === socket) {
         this.socket = null
+        this.token = null
       }
       this.pending.forEach((p) => p.reject(new Rejection('daemon-unavailable', 'daemon disconnected')))
       this.pending.clear()
-      if (!this.stopped) {
-        setTimeout(() => this.connect(), RECONNECT_DELAY_MS).unref()
-      }
+      this.wake()
     })
+  }
+
+  private waiting(): void {
+    if (this.warned) return
+    console.log(`[antumi-core] waiting for daemon at ${this.endpointFile}`)
+    this.warned = true
+  }
+
+  private wake(): void {
+    if (this.stopped) return
+    setTimeout(() => { void this.connect() }, RECONNECT_DELAY_MS).unref()
   }
 
   private receive(line: string): void {

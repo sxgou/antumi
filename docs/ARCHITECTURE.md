@@ -29,7 +29,7 @@
 │   ├─ ChatHost  聊天界面的 agent 协议与记录    │
 │   └─ RpcServer     推送 changed 等          │
 └────────────────┬───────────────────────────┘
-                 │ NDJSON over Unix socket / named pipe
+                 │ NDJSON over TCP 127.0.0.1 + token
 ┌────────────────▼───────────────────────────┐
 │  daemon  持有所有 agent 进程（stdio 管道）   │
 │          和终端面板的 shell（node-pty）      │
@@ -48,7 +48,7 @@
 | `packages/mobile` | Android 手机端（React Native + Expo）：配对后查看会话、回答确认、发消息；只经过 core 的手机网关连接，见 [MOBILE.md](MOBILE.md) |
 | `packages/harmony` | 鸿蒙原生版手机端（ArkTS）：功能同 Android 版；只经过 core 的手机网关连接，见 [MOBILE.md](MOBILE.md) 的「鸿蒙原生版」 |
 
-运行时数据在 `~/.antumi/`（可用 `ANTUMI_HOME` 覆盖）：`antumi.db`、`core.json`（端口与 token，权限 0600）、`worktrees/`（新建的 worktree 可在设置里改放到别处，见「存放位置」）、`sessions/`、`browser/`（`host.json`，桌面端写的浏览器宿主地址）、`skills/`（技能库：`skills.json` 锁文件、`repos/` 里的 git 克隆、`bundles/` 里交给 Agent 的目录）、`mcp-servers.json`（用户的 MCP 服务器，不含密钥）、`credentials.json`（任务来源和 MCP 服务器的密钥，权限 0600）。
+运行时数据在 `~/.antumi/`（可用 `ANTUMI_HOME` 覆盖）：`antumi.db`、`core.json`（端口与 token，权限 0600）、`daemon-v4.json`（daemon 的端口与 token，权限 0600）和 `daemon-v4.lock`（保证一个 home 只跑一个 daemon）、`worktrees/`（新建的 worktree 可在设置里改放到别处，见「存放位置」）、`sessions/`、`browser/`（`host.json`，桌面端写的浏览器宿主地址）、`skills/`（技能库：`skills.json` 锁文件、`repos/` 里的 git 克隆、`bundles/` 里交给 Agent 的目录）、`mcp-servers.json`（用户的 MCP 服务器，不含密钥）、`credentials.json`（任务来源和 MCP 服务器的密钥，权限 0600）。
 
 ### 进程边界
 
@@ -60,8 +60,8 @@
 ### 通信与版本
 
 - 客户端 ↔ core：JSON-RPC 2.0 over WebSocket，只绑定 `127.0.0.1`，并要求 `core.json` 里的 token，因为任何网页都能连本机的 WebSocket。
-- core ↔ daemon：NDJSON over Unix socket（Windows 上是 named pipe）。只有连接被拒绝才说明 daemon 的 socket 已失效，超时或 EPERM 不能证明什么。
-- `packages/protocol` 是唯一的类型来源：RPC 方法和通知都先在这里定义 zod schema，再在 `core/src/rpc-handlers.ts` 实现。客户端和 core 可以是不同版本；增加可选字段是安全的，破坏性改动要提升 `PROTOCOL_VERSION`（daemon 线路是 `DAEMON_PROTOCOL_VERSION`）。当前 core RPC 协议版本为 20，daemon 协议版本为 3，浏览器宿主协议版本为 3。桌面端和 core 跨越 RPC 版本时应一起升级。
+- core ↔ daemon：NDJSON over 回环 TCP。daemon 监听 `127.0.0.1` 的随机端口，把端口和 token 写进 `daemon-v4.json`（0600），core 每一行请求都带上这个 token；token 能控制 daemon 跑的每个 Agent，所以只放在这个文件里，不写日志。用锁文件 `daemon-v4.lock` 防止同一个 home 起两个 daemon，锁里的进程不在了才接管。不用 Unix socket 或 named pipe，因为鸿蒙 PC 的 home 挂载点拒绝创建 socket。只有连接被拒绝或端点文件不存在才说明 daemon 不在；文件读不了、超时或其他错误都不能证明什么。
+- `packages/protocol` 是唯一的类型来源：RPC 方法和通知都先在这里定义 zod schema，再在 `core/src/rpc-handlers.ts` 实现。客户端和 core 可以是不同版本；增加可选字段是安全的，破坏性改动要提升 `PROTOCOL_VERSION`（daemon 线路是 `DAEMON_PROTOCOL_VERSION`）。当前 core RPC 协议版本为 20，daemon 协议版本为 4，浏览器宿主协议版本为 3。桌面端和 core 跨越 RPC 版本时应一起升级。
 - 给会话发消息分两步。`conversations.send` 只投给正在运行的 agent：会话停着时（用户停止，或空闲 30 分钟后被结束，`sessionId` 和 `chat` 为空）返回 `chat-not-running`。先调 `conversations.continue` 让 agent 就绪再发：agent 已在运行（回合进行中也算）时它原样返回，不重启也不打断；重新启动后 `sessionId` 换新，agent 自己的会话（stage 的 `providerSessionId`）接着用，上下文不丢。回合进行中发送要带 `queue: true`，否则返回 `chat-busy`，所以不知道会话状态的调用方固定用「`continue`，再 `send {queue: true}`」。任务的会话不能 `continue`（返回 `task-conversation`），用 `tasks.resumeChat`，已结束的任务会像在界面上继续它一样被重新打开。桌面端和手机端发送前都是这样做的。
 - 启动 Agent 用 argv 数组，prompt 前加 `--`，从不经过 shell。
 
@@ -1026,7 +1026,7 @@ pnpm dev:core
 pnpm dev:desktop
 ```
 
-测试或截图时不要碰 `~/.antumi` 里的真实数据：用 `ANTUMI_HOME` 指到另一个目录，daemon、core 和桌面端就是一套独立的实例（各自的数据库、socket、worktree 和 core.json）。`~/.antumi-demo` 是这样一个现成的测试目录，里面有一个 `todo-web` 小项目可以拿来建任务：
+测试或截图时不要碰 `~/.antumi` 里的真实数据：用 `ANTUMI_HOME` 指到另一个目录，daemon、core 和桌面端就是一套独立的实例（各自的数据库、daemon 端口、worktree 和 core.json）。`~/.antumi-demo` 是这样一个现成的测试目录，里面有一个 `todo-web` 小项目可以拿来建任务：
 
 ```bash
 ANTUMI_HOME=~/.antumi-demo pnpm dev
@@ -1076,7 +1076,7 @@ pnpm dist:win     # 产物在 packages/desktop/dist/Antumi-<版本>-windows-x64.
   - Antumi 只在窗口不在前台时发通知，窗口在前台时没有通知是正常的。
   - 想看系统怎么判，用 `/usr/bin/log stream --predicate 'process == "usernoted" AND eventMessage BEGINSWITH "Presenting" AND eventMessage CONTAINS "dev.antumi.desktop"'`，再触发一条通知。行尾是 `as banner` 或 `as alert` 说明弹出来了；`as none` 说明通知已经进了通知中心，但授权或提醒样式没开，问题在上面那一条；一行都没有，说明请求根本没到系统，回去查签名。要写完整路径：zsh 里的 `log` 是 shell 内置命令。
 - **正式分发**要 Apple Developer ID 签名和公证，有了它用户才不必处理隔离属性。Windows 上 SmartScreen 会拦一次，点「更多信息 → 仍要运行」；正式分发需要代码签名证书。
-- **和源码版共用数据**：两者都用 `~/.antumi`（任务库、worktrees、会话记录）和同一个 daemon socket，可以混用；谁先启动，core 就是谁的。
+- **和源码版共用数据**：两者都用 `~/.antumi`（任务库、worktrees、会话记录）和同一个 daemon，可以混用；谁先启动，core 就是谁的。
 - **卸载**：删除 App 即可（Windows 在「设置 → 应用」里卸载）；`~/.antumi` 里是任务数据和 worktrees（可能有未合并的工作成果），确认不要了再删。
 
 ### 应用更新

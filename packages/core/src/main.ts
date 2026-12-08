@@ -154,7 +154,7 @@ const store = new TaskStore(paths.database)
 const projects = new ProjectRegistry(paths.database)
 const gitFavorites = new GitFavoriteStore(paths.database)
 const pullRequestStore = new PullRequestStore(paths.database)
-const daemon = new DaemonClient(paths.daemonSocket)
+const daemon = new DaemonClient(paths.daemonEndpoint)
 const conversationsStore = new ConversationStore(paths.database)
 const runs = new AgentRunStore(paths.database)
 // Reads its turns from the conversations, which are built below; nothing is read until they run.

@@ -3,8 +3,10 @@ import { z } from 'zod'
 import { AgentKind } from '../agent'
 import { HostedPort, PortRef } from '../ports'
 
-// Newline-delimited JSON over a Unix socket / named pipe between core and the PTY daemon.
-export const DAEMON_PROTOCOL_VERSION = 3
+// Newline-delimited JSON over loopback TCP between core and the PTY daemon. The daemon's endpoint
+// file names the port and a token, which every request line carries: a local socket path is not
+// available on every file system HarmonyOS mounts.
+export const DAEMON_PROTOCOL_VERSION = 4
 
 const SessionRef = z.object({ sessionId: z.string() })
 const Ok = z.object({ ok: z.literal(true) })
@@ -146,7 +148,7 @@ export function isDaemonMethod(name: string): name is DaemonMethod {
   return Object.hasOwn(daemonMethods, name)
 }
 
-export const DaemonRequest = z.object({ id: z.number(), method: z.string(), params: z.unknown() })
+export const DaemonRequest = z.object({ id: z.number(), method: z.string(), params: z.unknown(), token: z.string() })
 
 // A pipe session's stdout arrives as data, like a PTY's output; stderr is its own event, which
 // older cores ignore.
@@ -164,31 +166,39 @@ export const DaemonInbound = z.union([
   z.object({ id: z.number(), result: z.unknown() })
 ])
 
+// A line no longer than this may never finish, and an unauthenticated peer that only writes is
+// otherwise free to grow it until the process runs out of memory.
+export type LineLimit = { maxBytes: number; onOverflow: () => void }
+
 // A socket hands over bytes in arbitrary chunks, so a character can straddle two of them; decoding
 // each chunk alone would garble it and change the text's length, which offsets are counted in.
-export function createLineDecoder(onLine: (line: string) => void): (chunk: Buffer | string) => void {
+export function createLineDecoder(onLine: (line: string) => void, limit?: LineLimit): (chunk: Buffer | string) => void {
   const decoder = new StringDecoder('utf8')
   let rest = ''
-  let scanFrom = 0
+  let overflowed = false
+  const overflow = () => {
+    overflowed = true
+    rest = ''
+    if (limit !== undefined) limit.onOverflow()
+  }
   return (chunk) => {
-    const piece = typeof chunk === 'string' ? chunk : decoder.write(chunk)
-    if (!piece) return
-    rest += piece
-    let index = rest.indexOf('\n', scanFrom)
-    if (index === -1) {
-      scanFrom = rest.length
-      return
-    }
-    let start = 0
-    while (index !== -1) {
-      const line = rest.slice(start, index)
+    if (overflowed) return
+    rest += typeof chunk === 'string' ? chunk : decoder.write(chunk)
+    for (;;) {
+      const index = rest.indexOf('\n')
+      if (index === -1) {
+        if (limit !== undefined && rest.length > limit.maxBytes) overflow()
+        return
+      }
+      if (limit !== undefined && index > limit.maxBytes) {
+        overflow()
+        return
+      }
+      const line = rest.slice(0, index)
+      rest = rest.slice(index + 1)
       if (line.trim() !== '') {
         onLine(line)
       }
-      start = index + 1
-      index = rest.indexOf('\n', start)
     }
-    rest = rest.slice(start)
-    scanFrom = rest.length
   }
 }

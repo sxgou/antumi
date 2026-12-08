@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { antumiPaths, writeCoreEndpoint } from '@antumi/protocol/node'
+import { DAEMON_PROTOCOL_VERSION, antumiPaths, writeCoreEndpoint, writeDaemonEndpoint } from '@antumi/protocol/node'
 import { BACKEND_CONTROL_USAGE, backendControl, coreRuns } from './backend-control'
 
 let home = ''
@@ -46,8 +47,11 @@ async function fakeDaemon(version: string): Promise<void> {
       }
     })
   })
-  server.listen(antumiPaths(home).daemonSocket)
+  server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('no port')
+  await writeDaemonEndpoint({ protocolVersion: DAEMON_PROTOCOL_VERSION, port: address.port, token: randomBytes(32).toString('hex'), pid: 1 }, antumiPaths(home).daemonEndpoint)
   cleanup.push(() => new Promise((resolve) => server.close(() => resolve(undefined))))
 }
 
