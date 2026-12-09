@@ -438,10 +438,10 @@ struct Index {
       // a web page or an obsidian: link may start an app, the same rule desktop main applies.
       .multiWindowAccess(true)
       .onWindowNew((event) => {
-        if (!externalUrlAllowed(event.targetUrl)) {
-          event.handler.setWebController(null);
-          return;
-        }
+        // No in-app window is created either way, and the kernel must hear that before its wait
+        // for a controller blocks the renderer: a frozen page that ignores all input.
+        event.handler.setWebController(null);
+        if (!externalUrlAllowed(event.targetUrl)) return;
         const want: Want = { action: 'ohos.want.action.viewData', uri: event.targetUrl };
         this.context().startAbility(want).catch(() => {
           console.error(`[antumi] no app took ${event.targetUrl}`);
