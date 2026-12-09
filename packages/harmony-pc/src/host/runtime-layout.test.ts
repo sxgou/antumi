@@ -24,7 +24,7 @@ describe('runtimeComplete', () => {
   })
 
   it('accepts a build packed without the remote archives', () => {
-    expect(runtimeComplete('1.0.0', '1.0.0', true, true, true, true, true)).toBe(true)
+    expect(runtimeComplete('1.0.0', '1.0.0', true, true, true, true)).toBe(true)
   })
 })
 

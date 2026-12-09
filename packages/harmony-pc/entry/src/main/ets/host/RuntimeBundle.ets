@@ -151,7 +151,8 @@ function installed(dir: string, version: string, linuxBackend: boolean): boolean
     exists(`${dir}/web`),
     exists(`${dir}/backend`),
     exists(`${dir}/backend/${HOST_SCRIPT}`),
-    linuxBackend
+    // A build that carries the archives demands their export; one packed without them demands nothing.
+    !linuxBackend || exists(`${dir}/linux-backend`)
   );
 }
 
