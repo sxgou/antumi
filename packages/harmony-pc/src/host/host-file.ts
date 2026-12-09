@@ -19,9 +19,12 @@ export async function readHostFile(home?: string): Promise<HostFile | null> {
     // Where the backend runs, for the shell to reach previews the same way it reaches the page; a
     // malformed one is dropped rather than trusted, so an old shell reads what it knows.
     let backend: { kind: 'ssh'; host: string } | undefined
-    if ('backend' in value && typeof value.backend === 'object' && value.backend !== null) {
+    if ('backend' in value) {
       const named = value.backend
-      if (named.kind === 'ssh' && typeof named.host === 'string' && named.host !== '') backend = { kind: 'ssh', host: named.host }
+      if (typeof named === 'object' && named !== null && 'kind' in named && 'host' in named &&
+        named.kind === 'ssh' && typeof named.host === 'string' && named.host !== '') {
+        backend = { kind: 'ssh', host: named.host }
+      }
     }
     return { webPort: value.webPort, core: core.data, ...(backend !== undefined ? { backend } : {}) }
   } catch {
