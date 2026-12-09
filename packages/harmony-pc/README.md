@@ -102,6 +102,13 @@ Node 宿主在 core 与应用之间运行一个浏览器桥，把浏览器的线
 
 当前支持的方法：`status`、`tabs.list`、`tabs.open`、`tabs.close`、`tabs.closeAll`、`tabs.share`、`navigate`、`viewport`、`host.resolve`、`shutdown`。`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads` 等智能体自动化方法暂不支持，core 发来的这类请求会被拒绝并返回 `browser-unsupported`。
 
+壳侧接入这座桥后即成为桥的另一端：它在渲染层面板的位置上叠一层 ArkWeb 页面层，一个标签页一个 `Web`，只有当前显示的那个可见，其余隐在原位。渲染层用 `native.browserShow`、`browserBounds`、`browserOccluded` 告诉壳侧显示哪个标签页、面板在哪、是否被遮住，壳侧再按同一份线路协议把标签页的变更回报给 core。页面拿不到任何回调进 native 的通道：壳侧只给它一个控制器，不为它注册 `javaScriptProxy`。
+
 手动验证：启动宿主后，用一个 WebSocket 客户端持 `~/.antumi/browser/host.json` 里的 token 接入桥并发一条 `status` 请求；没有应用接入时会收到「应用未连接」的错误，说明桥已在转发。
 
-已知局限：ArkTS 壳侧（应用内的浏览器界面与承载它的页面）在后续步骤补齐，当前只有宿主侧的桥。
+已知局限：
+
+- 智能体自动化方法（`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads`）不支持，桥一律回 `browser-unsupported`。
+- 依赖系统弹窗的登录流程（如 OAuth）可能失败：这类窗口由页面自己拉起，壳侧不给它控制器。
+- 渲染层报来的坐标按 vp 直接使用，即假定一个 CSS 像素等于一个 vp，不做设备像素换算。
+- `tab.viewport` 只按比例缩放：把标签页按其固定尺寸等比居中放进面板，不做 ArkWeb 没有的设备指标覆盖。

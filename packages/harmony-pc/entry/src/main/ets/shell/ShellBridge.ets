@@ -1,5 +1,6 @@
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { CoreEndpoint, coreEndpoint } from '../host/HostClient';
+import { BrowserOverlay, BrowserRect } from '../browser/BrowserHost';
 import { userHome } from './Home';
 import { pickFolder as chooseFolder } from './Folders';
 import { removeAutostart, removeLauncher } from '../host/AutostartFile';
@@ -10,9 +11,11 @@ import { removeAutostart, removeLauncher } from '../host/AutostartFile';
 
 export class ShellBridge {
   private context: common.UIAbilityContext;
+  private overlay: BrowserOverlay;
 
-  constructor(context: common.UIAbilityContext) {
+  constructor(context: common.UIAbilityContext, overlay: BrowserOverlay) {
     this.context = context;
+    this.overlay = overlay;
   }
 
   async getCoreEndpoint(): Promise<CoreEndpoint | null> {
@@ -68,5 +71,21 @@ export class ShellBridge {
     } catch (error) {
       console.error(`[antumi] set language ${locale} failed: ${JSON.stringify(error)}`);
     }
+  }
+
+  // The renderer reports what the panel did, and the host is what draws it. An id that names no tab is
+  // the renderer putting the panel away.
+  async browserShow(tabId: string | null): Promise<boolean> {
+    this.overlay.show(tabId);
+    return true;
+  }
+
+  async browserBounds(rect: BrowserRect): Promise<void> {
+    this.overlay.bounds(rect);
+  }
+
+  async browserOccluded(occluded: boolean): Promise<boolean> {
+    this.overlay.occluded(occluded);
+    return true;
   }
 }
