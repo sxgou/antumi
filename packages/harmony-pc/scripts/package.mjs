@@ -53,11 +53,16 @@ console.log('[package] bundling the backend for OHOS')
 await import('./bundle-backend-ohos.mjs')
 report('backend', path.join(out, 'backend'))
 
+console.log('[package] packing the remote backend')
+await import('./pack-remote-backend.mjs')
+if (existsSync(path.join(out, 'linux-backend'))) report('linux-backend', path.join(out, 'linux-backend'))
+
 // Both trees are staged beside their targets first and then swapped by rename, so a failure
 // during the copy leaves the old pair untouched instead of a half-replaced mixture.
 mkdirSync(rawfile, { recursive: true })
 const staged = []
-for (const name of ['web', 'backend']) {
+for (const name of ['web', 'backend', 'linux-backend']) {
+  if (!existsSync(path.join(out, name))) continue
   const staging = path.join(rawfile, `.staging-${name}`)
   rmSync(staging, { recursive: true, force: true })
   cpSync(path.join(out, name), staging, { recursive: true })
@@ -67,6 +72,10 @@ for (const { name, staging } of staged) {
   const target = path.join(rawfile, name)
   rmSync(target, { recursive: true, force: true })
   renameSync(staging, target)
+}
+// A build that carries no archives must not keep shipping an earlier one's.
+if (!staged.some(({ name }) => name === 'linux-backend')) {
+  rmSync(path.join(rawfile, 'linux-backend'), { recursive: true, force: true })
 }
 // The HAP's versionName is display-only; the runtime version is the repo package version.
 const version = JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')).version
