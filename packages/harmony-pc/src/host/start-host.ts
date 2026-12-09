@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CoreEndpoint } from '@antumi/protocol'
 import { HostBackend } from './app-backend'
+import { startBrowserBridge, type BrowserBridge } from './browser-bridge'
 import { removeHostFile, webUrl, writeHostFile } from './host-file'
 import { acquireHostLock } from './host-lock'
 import { backendEnv, startBackend, type Launch } from './start-backend'
@@ -70,13 +71,15 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
 
   // Filled once the web server owns its port; no request can arrive before then.
   let webPort = 0
+  // The browser bridge core and the app exchange the wire over; started once the web server is up.
+  let bridge: BrowserBridge | null = null
 
   // The handshake names the core the backend answers now, and where it runs when not here, so the
   // shell reaches previews the same way it reaches the page.
   const publish = async (): Promise<CoreEndpoint> => {
     const core = await backend.endpoint()
     const remote = backend.remote()
-    await writeHostFile({ webPort, core, ...(remote !== null ? { backend: remote } : {}) }, options.home)
+    await writeHostFile({ webPort, core, ...(remote !== null ? { backend: remote } : {}), ...(bridge !== null ? { browser: bridge.endpoint } : {}) }, options.home)
     return core
   }
 
@@ -86,6 +89,7 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
     const listening = await listenWeb(options.webRoot, options.preferredWebPort, api)
     const { server, port } = listening
     webPort = port
+    bridge = await startBrowserBridge({ home: options.home, log: (l) => console.error(l) })
     const core = await publish()
     // A remote endpoint that moves (the server rebooted, its core restarted) is found by polling
     // and republished; this machine's never moves while the host lives.
@@ -103,12 +107,14 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
       // Keep-alive sockets would hold server.close() open while the next host already waits.
       server.closeAllConnections()
       await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+      await bridge?.close()
       await lock.release()
     }
     return { url: webUrl(port, core), close }
   } catch (error) {
     stop(children)
     backend.stop()
+    await bridge?.close()
     await lock.release()
     throw error
   }

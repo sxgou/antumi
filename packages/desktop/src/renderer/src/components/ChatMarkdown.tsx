@@ -8,6 +8,7 @@ import { rehypeMath, remarkChatHtml, remarkMathSyntax, remarkPlugins } from '../
 import { remarkChatLinks } from '../markdown-links'
 import { perform, showError, useCore, useFindFileSupported } from '../core-store'
 import { canRevealFile, revealFile } from '../desktop-bridge'
+import { openWebPage } from '../browser-state'
 import { fileCandidates, fileReference, isAbsolutePath, isImagePath, linkTarget, previewUrl, type FileReference, type LinkTarget } from '../file-links'
 import { CopyButton } from './CopyButton'
 import { ChatCodeRun, ChatRunnable } from './ChatCodeRun'
@@ -126,7 +127,9 @@ function ChatLink({ href, title, className, children }: { href?: string; title?:
   if (image) return <ImageLink image={image}>{children}</ImageLink>
   if (target?.kind === 'file') return <FileLink reference={target} code={false}>{children}</FileLink>
   const standalone = className?.split(' ').includes('chat-link-standalone')
-  return <a href={href} title={title ?? href} className={className} target="_blank" rel="noreferrer">{standalone ? <><span className="chat-web-link-label">{children}</span><ExternalIcon /></> : children}</a>
+  // The Harmony shell hosts its own browser, so a link opens in the app's own tab instead of a window.
+  const inAppBrowser = typeof window !== 'undefined' && window.antumi?.platform === 'ohos'
+  return <a href={href} title={title ?? href} className={className} target="_blank" rel="noreferrer" onClick={inAppBrowser && href ? (event) => { event.preventDefault(); void openWebPage(href) } : undefined}>{standalone ? <><span className="chat-web-link-label">{children}</span><ExternalIcon /></> : children}</a>
 }
 
 // An image a reply embeds. One on this machine is shown; one on the web is not fetched, which would

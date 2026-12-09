@@ -46,6 +46,18 @@ describe('host file', () => {
     expect(await readHostFile(home)).toEqual(file)
   })
 
+  it('round-trips the browser bridge endpoint', async () => {
+    const home = tempHome()
+    await writeHostFile({ ...file, browser: { port: 4321, token: 't' } }, home)
+    expect(await readHostFile(home)).toEqual({ ...file, browser: { port: 4321, token: 't' } })
+  })
+
+  it('drops a malformed browser endpoint but keeps the file readable', async () => {
+    const home = tempHome()
+    writeFileSync(path.join(home, 'host.json'), JSON.stringify({ ...file, browser: { port: 'x', token: '' } }))
+    expect(await readHostFile(home)).toEqual(file)
+  })
+
   it('returns null for a missing file', async () => {
     expect(await readHostFile(tempHome())).toBeNull()
   })

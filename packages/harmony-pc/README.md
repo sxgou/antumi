@@ -95,3 +95,13 @@ hdc shell aa start -a EntryAbility -b app.antumi.pc
 ## 安全说明
 
 `~/.antumi/host.json` 以 `0644` 写入：应用与宿主是不同 uid，`0600` 大概率读不到。文件里的 token 能控制本机 core。在单人使用的 PC 上，这与桌面端“同一用户可读”等价；在多用户机器上则是一处小暴露面。应用从不显示 token；宿主启动时终端会打印带 token 的页面地址，请不要把这段输出分享出去。
+
+## 内置浏览器
+
+Node 宿主在 core 与应用之间运行一个浏览器桥，把浏览器的线路协议原样在两者之间转发。桥在 `127.0.0.1` 上监听一个随机端口，双方各持一个 token 经 URL 接入：core 的 token 写在 `~/.antumi/browser/host.json`，应用的 token 写在 `~/.antumi/host.json` 新增的 `browser: { port, token }` 字段里。
+
+当前支持的方法：`status`、`tabs.list`、`tabs.open`、`tabs.close`、`tabs.closeAll`、`tabs.share`、`navigate`、`viewport`、`host.resolve`、`shutdown`。`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads` 等智能体自动化方法暂不支持，core 发来的这类请求会被拒绝并返回 `browser-unsupported`。
+
+手动验证：启动宿主后，用一个 WebSocket 客户端持 `~/.antumi/browser/host.json` 里的 token 接入桥并发一条 `status` 请求；没有应用接入时会收到「应用未连接」的错误，说明桥已在转发。
+
+已知局限：ArkTS 壳侧（应用内的浏览器界面与承载它的页面）在后续步骤补齐，当前只有宿主侧的桥。
