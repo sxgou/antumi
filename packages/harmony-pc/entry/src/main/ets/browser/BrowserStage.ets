@@ -147,6 +147,16 @@ export struct BrowserStage {
               if (host !== null) host.userInput(tab.id);
             }
           })
+          // A key the user holds down is the user's too, and the host has no other way to hear it: without
+          // this, typing for a few seconds would look like the user having left, and the gate would let the
+          // agent go on. The key is not taken, so the page reads it as usual.
+          .onInterceptKeyEvent((event) => {
+            if (event.type === KeyType.Down) {
+              const host = this.host;
+              if (host !== null) host.userInput(tab.id);
+            }
+            return false;
+          })
           .position({ x: this.frame(tab).x, y: this.frame(tab).y })
           .width(this.frame(tab).width)
           .height(this.frame(tab).height)

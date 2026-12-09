@@ -323,14 +323,14 @@ export class BrowserHost {
     const entry = this.find(tabId);
     if (entry === null) return;
     entry.view.loading = true;
-    this.announce();
+    this.announceTabs();
   }
 
   pageTitle(tabId: string, title: string): void {
     const entry = this.find(tabId);
     if (entry === null) return;
     entry.view.title = title;
-    this.announce();
+    this.announceTabs();
   }
 
   pageEnd(tabId: string): void {
@@ -339,7 +339,7 @@ export class BrowserHost {
     entry.view.loading = false;
     const current = entry.controller.getUrl();
     entry.view.url = current === '' ? entry.view.url : current;
-    this.announce();
+    this.announceTabs();
   }
 
   // A tap or a keystroke in a tab's page is the user's, so the host hears of it once, and the next
@@ -402,7 +402,7 @@ export class BrowserHost {
     this.checks.push(check);
     check.timer = setTimeout(() => {
       this.drop(checkId);
-      this.announce();
+      this.announceTabs();
     }, GATE_TIMEOUT_MS);
     const frame: WireEvent = {
       event: 'hostCheck',
@@ -422,7 +422,7 @@ export class BrowserHost {
     if (!allow) {
       const denied = this.find(check.tabId);
       if (denied !== null) denied.view.loading = false;
-      this.announce();
+      this.announceTabs();
       return { ok: true };
     }
     const entry = this.find(check.tabId);
@@ -430,10 +430,12 @@ export class BrowserHost {
     // The load the gate held is the load it lets through, and it must not be gated a second time.
     this.bypass.push(check.url);
     this.load(entry, check.url);
-    this.announce();
+    this.announceTabs();
     return { ok: true };
   }
 
+  // An answered question leaves the list, and its timer with it: a timer left running would fire on a
+  // check that is already gone, on a tab that has moved on.
   private take(checkId: string): GateCheck | null {
     let found: GateCheck | null = null;
     const kept: GateCheck[] = [];
@@ -443,13 +445,25 @@ export class BrowserHost {
     }
     this.checks.length = 0;
     for (const check of kept) this.checks.push(check);
+    if (found !== null) clearTimeout(found.timer);
     return found;
+  }
+
+  // A tab that goes away takes the gate's question about it with it: no page is left to answer, so a
+  // timeout on a tab that is gone would only load an address into nothing.
+  private releaseTab(tabId: string): void {
+    const kept: GateCheck[] = [];
+    for (const check of this.checks) {
+      if (check.tabId === tabId) clearTimeout(check.timer);
+      else kept.push(check);
+    }
+    this.checks.length = 0;
+    for (const check of kept) this.checks.push(check);
   }
 
   private drop(checkId: string): void {
     const held = this.take(checkId);
     if (held !== null) {
-      clearTimeout(held.timer);
       const entry = this.find(held.tabId);
       if (entry !== null) entry.view.loading = false;
     }
@@ -552,11 +566,21 @@ export class BrowserHost {
       return;
     }
     if (method === 'tabs.share') {
-      this.reply(id, this.share(params));
+      const shared = this.share(params);
+      if (shared === null) {
+        this.reject(id, 'browser-tab-not-found', '标签页已经关闭');
+        return;
+      }
+      this.reply(id, shared);
       return;
     }
     if (method === 'navigate') {
-      this.reply(id, this.navigate(params));
+      const moved = this.navigate(params);
+      if (moved === null) {
+        this.reject(id, 'browser-tab-not-found', '标签页已经关闭');
+        return;
+      }
+      this.reply(id, moved);
       return;
     }
     if (method === 'viewport') {
@@ -611,7 +635,7 @@ export class BrowserHost {
     }
     this.touch(entry);
     const outcome = given === '' ? 'done' : this.gated(given) ? 'awaiting-host' : 'done';
-    this.announce();
+    this.announceTabs();
     return { tab: entry.view, outcome, snapshot: null };
   }
 
@@ -633,6 +657,9 @@ export class BrowserHost {
     const kept = this.entries.filter((entry: TabEntry) => entry.view.id !== id);
     this.entries.length = 0;
     this.entries.push(...kept);
+    // A tab's question goes with the tab: no page is left to answer it, and a timeout firing on a tab
+    // that is gone would only load an address into a group that has already moved on.
+    this.releaseTab(id);
     if (gone !== null) {
       // The tab went away; its group's active tab moves to the last tab it still has.
       this.retake(group);
@@ -640,25 +667,32 @@ export class BrowserHost {
     if (!this.exists(this.shownId)) {
       this.shownId = '';
     }
-    this.announce();
+    this.announceTabs();
   }
 
   private closeAll(params: WireParams): void {
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
     const kept: TabEntry[] = [];
+    const closed: string[] = [];
     for (const entry of this.entries) {
       if (entry.view.conversationId === conversationId && entry.view.userOwned === true) {
         // A tab the user opened themselves keeps its page while the conversation's tabs are closed:
         // it goes back to being the user's own, page and all, the way the desktop releases it.
         entry.view.conversationId = null;
         kept.push(entry);
+        // The tab is the user's own again, so it is the default of the group it went back to, and the
+        // group owes core an answer either way.
+        if (conversationId !== null) this.touch(entry);
       } else if (entry.view.conversationId !== conversationId) {
         kept.push(entry);
+      } else {
+        // A tab of the conversation that is not the user's own is closed, as on the desktop.
+        closed.push(entry.view.id);
       }
-      // A tab of the conversation that is not the user's own is closed, as on the desktop.
     }
     this.entries.length = 0;
     this.entries.push(...kept);
+    for (const id of closed) this.releaseTab(id);
     if (conversationId === null) {
       // Every tab the user owns is the user's own again; one of them is the group's active tab.
       this.retake(null);
@@ -666,7 +700,7 @@ export class BrowserHost {
     if (!this.exists(this.shownId)) {
       this.shownId = '';
     }
-    this.announce();
+    this.announceTabs();
   }
 
   // A group that lost its active tab picks the next one, so the group never sits without one; with no
@@ -689,10 +723,10 @@ export class BrowserHost {
     return false;
   }
 
-  private share(params: WireParams): WireResult {
+  private share(params: WireParams): WireResult | null {
     const id = typeof params.tabId === 'string' ? params.tabId : '';
     const entry = this.find(id);
-    if (entry === null) return { ok: true };
+    if (entry === null) return null;
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
     const previous = entry.view.conversationId;
     if (previous !== conversationId) {
@@ -701,34 +735,39 @@ export class BrowserHost {
       entry.view.conversationId = conversationId;
       // The group the tab leaves still owes an active tab, and the next one of it takes the place.
       this.retake(previous);
-      this.announce();
     }
     this.touch(entry);
+    this.announceTabs();
     return entry.view;
   }
 
-  private navigate(params: WireParams): WireResult {
+  private navigate(params: WireParams): WireResult | null {
     const id = typeof params.tabId === 'string' ? params.tabId : '';
     const entry = this.find(id);
-    if (entry === null) return { ok: true };
+    if (entry === null) return null;
     this.touch(entry);
+    // A size the caller reports belongs to the tab, so it is applied first, before the call does anything
+    // to the page: a step through the history moves the page, and the panel around it does not follow.
+    if (params.viewport !== undefined) {
+      const asked = checkedViewport(params.viewport);
+      entry.view.viewport = asked;
+    }
     const to = params.to;
     let url = '';
     if (to !== undefined && to !== null) {
       if (typeof to.url === 'string' && to.url !== '') url = withScheme(to.url);
-      else if (typeof to.history === 'string' && to.history !== '') return this.step(entry, to.history);
-    }
-    if (params.viewport !== undefined) {
-      const asked = checkedViewport(params.viewport);
-      if (asked !== null) entry.view.viewport = asked;
-      else entry.view.viewport = null;
+      else if (typeof to.history === 'string' && to.history !== '') {
+        const moved = this.step(entry, to.history);
+        this.announceTabs();
+        return moved;
+      }
     }
     if (url === '') {
-      this.announce();
+      this.announceTabs();
       return { tab: entry.view, outcome: 'done', snapshot: null };
     }
     const outcome = this.settle(entry, url);
-    this.announce();
+    this.announceTabs();
     return { tab: entry.view, outcome, snapshot: null };
   }
 
@@ -761,10 +800,9 @@ export class BrowserHost {
       // Only a size a page can be drawn in at all is kept: a rejected report clears the tab's size rather
       // than being written as a zero, which the wire would read as a tab with no panel.
       const asked = checkedViewport(viewport);
-      if (asked !== null) entry.view.viewport = asked;
-      else entry.view.viewport = null;
+      entry.view.viewport = asked;
     }
-    this.announce();
+    this.announceTabs();
   }
 
   private resolve(params: WireParams): WireResult {
@@ -828,7 +866,7 @@ export class BrowserHost {
     this.checks.push(check);
     check.timer = setTimeout(() => {
       this.drop(checkId);
-      this.announce();
+      this.announceTabs();
     }, GATE_TIMEOUT_MS);
     const frame: WireEvent = {
       event: 'hostCheck',
@@ -854,6 +892,9 @@ export class BrowserHost {
   private forget(): void {
     this.entries.length = 0;
     this.bypass.length = 0;
+    // A question still open when the connection went away is dropped, so its timer does not fire on a
+    // connection that is no longer there to hear the answer.
+    for (const check of this.checks) clearTimeout(check.timer);
     this.checks.length = 0;
     this.shownId = '';
     this.announce();
@@ -861,5 +902,14 @@ export class BrowserHost {
 
   private announce(): void {
     this.onPanel();
+  }
+
+  // Tab data changed, so the change goes to the wire too: core's tab cache is fed by nothing else, and a
+  // tab it was never told about is a tab it cannot navigate, close or share again. The page layer is told
+  // as well, so both halves read the same tabs.
+  private announceTabs(): void {
+    this.onPanel();
+    const frame: WireEvent = { event: 'tabs', tabs: this.tabs() };
+    this.emit(frame);
   }
 }

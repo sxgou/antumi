@@ -385,9 +385,13 @@ struct Index {
 
   // The bridge follows the host file, and only what moved: a new port or a new token is a new bridge to
   // reach, and a host with none to reach leaves nothing connected.
+  //
+  // An unchanged key does not mean the bridge is up. A socket that died, or a connect that failed against a
+  // host that was not listening yet, leaves the same key behind with nothing on the other end of it, so
+  // an unchanged key that is not connected is a bridge to reach again, and the poll keeps reaching it.
   private followBridge(host: HostFile): void {
     const key = browserKey(host);
-    if (key === this.loadedBrowser) return;
+    if (key === this.loadedBrowser && (key === '' || this.browser().connected())) return;
     this.loadedBrowser = key;
     const bridge = this.browser();
     bridge.stop();

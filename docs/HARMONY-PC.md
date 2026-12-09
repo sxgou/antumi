@@ -92,6 +92,8 @@
 | 内置浏览器 | 桌面端靠 Electron 的 `WebContentsView` + playwright-core 驱动 Chromium，HAP 里没有等价物，这块功能只能砍 |
 | 分发与维护 | 与 Electron 桌面端长期分叉，两套 UI、两套安装链路 |
 
+上表是当时的可行性评估。内置浏览器现已实现：ArkWeb 页面层承载桌面渲染层，标签页与线路协议同桌面端一致，见 [packages/harmony-pc/README.md](../packages/harmony-pc/README.md)。
+
 **结论**：值得做一个 2 周的技术验证（能不能在 HAP 里起 core、配对、跑一个 Agent），但**不适合作为第一步产品**。
 
 ## 5. 建议路线
