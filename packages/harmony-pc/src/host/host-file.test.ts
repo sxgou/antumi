@@ -38,12 +38,27 @@ afterEach(() => {
 })
 
 const file = { webPort: 1234, core: { port: 5678, token: 't', pid: 1, protocolVersion: 1 } }
+const sshFile = { ...file, backend: { kind: 'ssh' as const, host: 'server.example' } }
 
 describe('host file', () => {
   it('round-trips the host file', async () => {
     const home = tempHome()
     await writeHostFile(file, home)
     expect(await readHostFile(home)).toEqual(file)
+  })
+
+  it('round-trips a backend on another machine', async () => {
+    const home = tempHome()
+    await writeHostFile(sshFile, home)
+    expect(await readHostFile(home)).toEqual(sshFile)
+  })
+
+  it('drops a malformed backend and keeps the handshake', async () => {
+    const home = tempHome()
+    for (const backend of [{ kind: 'ssh' }, { kind: 'ssh', host: '' }, { kind: 'ssh', host: 5 }, { kind: 'local' }, 'server.example']) {
+      writeFileSync(path.join(home, 'host.json'), JSON.stringify({ webPort: 1234, core: file.core, backend }))
+      expect(await readHostFile(home)).toEqual(file)
+    }
   })
 
   it('returns null for a missing file', async () => {

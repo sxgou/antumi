@@ -91,6 +91,62 @@ describe('static server', () => {
   })
 })
 
+describe('static server api routes', () => {
+  let parent: string
+  let server: Server
+  let base: string
+
+  beforeAll(async () => {
+    parent = mkdtempSync(path.join(tmpdir(), 'antumi-web-api-'))
+    const root = path.join(parent, 'web')
+    mkdirSync(root, { recursive: true })
+    writeFileSync(path.join(root, 'index.html'), 'hello')
+    const listening = await listenWeb(root, undefined, async (request) => {
+      if (request.path === '/antumi/echo') return { status: 200, body: await request.body(), type: 'text/plain; charset=utf-8' }
+      if (request.path === '/antumi/throw') throw new Error('boom')
+      return null
+    })
+    server = listening.server
+    base = `http://127.0.0.1:${listening.port}`
+  })
+
+  afterAll(async () => {
+    await close(server)
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  it('answers an api route a post reaches, ahead of the method check', async () => {
+    const response = await fetch(`${base}/antumi/echo`, { method: 'POST', body: 'asked' })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('asked')
+  })
+
+  it('answers 404 where the api knows no route', async () => {
+    expect((await fetch(`${base}/antumi/unknown`)).status).toBe(404)
+  })
+
+  it('answers 500 when the api fails', async () => {
+    expect((await fetch(`${base}/antumi/throw`)).status).toBe(500)
+  })
+
+  it('refuses an api body over the cap and stays up', async () => {
+    // Over the cap the socket can be reset before the 413 leaves; either way the server lives on.
+    const outcome = await new Promise<number>((resolve) => {
+      const ask = http.request(
+        { host: '127.0.0.1', port: Number(new URL(base).port), path: '/antumi/echo', method: 'POST' },
+        (response) => {
+          response.resume()
+          response.on('end', () => resolve(response.statusCode ?? 0))
+        }
+      )
+      ask.on('error', () => resolve(0))
+      ask.end('x'.repeat(70 * 1024))
+    })
+    expect([0, 413]).toContain(outcome)
+    expect((await fetch(`${base}/`)).status).toBe(200)
+  })
+})
+
 describe('listenWeb', () => {
   let root: string
 

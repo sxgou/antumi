@@ -1,7 +1,13 @@
 import { extname } from 'node:path'
-import type { HostBackend } from './app-backend'
+import type { BackendFiles } from '../../../desktop/src/main/linux-backend/backend-elsewhere'
+import {
+  BackendLocation,
+  SaveBackendServer,
+  type BackendAccess,
+  type BackendLocationState,
+  type SavedSshServer
+} from '../../../desktop/src/shared/backend-location'
 import type { WebApi, WebApiRequest, WebApiResponse } from './static-server'
-import { BackendLocation, SaveBackendServer } from '../../../desktop/src/shared/backend-location'
 
 // The routes the renderer's desktop bridge reaches over IPC on the desktop; here the same origin
 // the page came from carries them, so the settings pages work unchanged. What needs a desktop of
@@ -31,9 +37,18 @@ async function readJson(request: WebApiRequest): Promise<unknown> {
   return JSON.parse((await request.body()).toString('utf8'))
 }
 
+// The part of the backend these routes reach; the host's answers it, tests stand theirs in.
+export interface HostBackendApi {
+  access(): Promise<BackendAccess>
+  state(): Promise<BackendLocationState>
+  choose(location: BackendLocation): Promise<void>
+  setServerSaved(request: SaveBackendServer): Promise<SavedSshServer[]>
+  files(): Promise<BackendFiles | null>
+}
+
 // One file of the backend's machine, read through whatever way reaches it; the shell wraps the
 // answer with the preview's own headers, so only the type and the bytes travel.
-async function preview(backend: HostBackend, request: WebApiRequest): Promise<WebApiResponse> {
+async function preview(backend: HostBackendApi, request: WebApiRequest): Promise<WebApiResponse> {
   const path = request.query.get('path')
   if (path === null || !path.startsWith('/')) return plain(404, 'Not found')
   const files = await backend.files()
@@ -54,7 +69,7 @@ async function preview(backend: HostBackend, request: WebApiRequest): Promise<We
 
 // publish rewrites the host file the shell reads, so a switch the page asked for is seen without a
 // restart; a failure of it must not read as a failed switch (the backend did move).
-export function createWebApi(backend: HostBackend, publish: () => Promise<unknown>): WebApi {
+export function createWebApi(backend: HostBackendApi, publish: () => Promise<unknown>): WebApi {
   return async (request) => {
     if (request.path === '/antumi/backend-access' && request.method === 'GET') return json(await backend.access())
     if (request.path === '/antumi/backend-location') {
