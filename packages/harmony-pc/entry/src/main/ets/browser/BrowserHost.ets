@@ -19,8 +19,10 @@ const GATE_TIMEOUT_MS = 25000;
 const INPUT_QUIET_MS = 500;
 
 // A name that is plainly a local server, the rule the protocol's own address normalisation uses.
+// LOCAL_NAME reads a name as it was typed, brackets and all; LOCAL_HOST reads one already stripped of
+// them, so the two write the IPv6 loopback differently on purpose.
 const LOCAL_NAME = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:|\/|$)/i;
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i;
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|::1|0\.0\.0\.0)$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 export interface BrowserViewport {
@@ -220,7 +222,9 @@ const MAX_VIEWPORT_WIDTH = 3840;
 const MIN_VIEWPORT_HEIGHT = 240;
 const MAX_VIEWPORT_HEIGHT = 2160;
 
-function checkedViewport(raw: WireViewport): BrowserViewport | null {
+// No size sent is no size to keep, so an absent report and a rejected one answer the same: nothing.
+function checkedViewport(raw: WireViewport | null | undefined): BrowserViewport | null {
+  if (raw === null || raw === undefined) return null;
   const width = Number(raw.width);
   const height = Number(raw.height);
   if (!Number.isInteger(width) || !Number.isInteger(height)) return null;
@@ -690,10 +694,13 @@ export class BrowserHost {
     const entry = this.find(id);
     if (entry === null) return { ok: true };
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
-    if (entry.view.conversationId !== conversationId) {
+    const previous = entry.view.conversationId;
+    if (previous !== conversationId) {
       // A share hands the tab to a conversation; the tab keeps its page and stays the user's own, the
       // way the desktop's registry moves a tab between conversations.
       entry.view.conversationId = conversationId;
+      // The group the tab leaves still owes an active tab, and the next one of it takes the place.
+      this.retake(previous);
       this.announce();
     }
     this.touch(entry);
