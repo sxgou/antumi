@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
+import type { CoreEndpoint } from '@antumi/protocol'
+import { HostBackend } from './app-backend'
 import { removeHostFile, webUrl, writeHostFile } from './host-file'
 import { acquireHostLock } from './host-lock'
 import { backendEnv, startBackend, type Launch } from './start-backend'
-import { listenWeb } from './static-server'
+import { listenWeb, type WebApi } from './static-server'
+import { createWebApi } from './web-api'
 
 export type HostOptions = {
   version: string
@@ -37,14 +40,6 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
   const lock = await acquireHostLock(options.home, options.version, options.lockWaitMs)
   if (lock === null) return null
 
-  let listening: Awaited<ReturnType<typeof listenWeb>>
-  try {
-    listening = await listenWeb(options.webRoot, options.preferredWebPort)
-  } catch (error) {
-    await lock.release()
-    throw error
-  }
-  const { server, port } = listening
   const children: number[] = []
   const env = backendEnv(options.home, options.backendDir, { ...process.env, ...options.extraEnv })
 
@@ -62,13 +57,46 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
     child.unref()
   }
 
+  // Where the backend runs: this machine's, or a server's over SSH (app-backend.ts). A switch the
+  // settings page asks for moves it live; the endpoint it answers with is republished into the
+  // handshake, so a shell that reads core's port once follows without a restart.
+  const backend = new HostBackend({
+    version: options.version,
+    home: options.home,
+    backendDir: options.backendDir,
+    startLocal: () => startBackend({ version: options.version, home: options.home, launch }),
+    log: (line) => console.error(line)
+  })
+
+  // Filled once the web server owns its port; no request can arrive before then.
+  let webPort = 0
+
+  // The handshake names the core the backend answers now, and where it runs when not here, so the
+  // shell reaches previews the same way it reaches the page.
+  const publish = async (): Promise<CoreEndpoint> => {
+    const core = await backend.endpoint()
+    const remote = backend.remote()
+    await writeHostFile({ webPort, core, ...(remote !== null ? { backend: remote } : {}) }, options.home)
+    return core
+  }
+
+  const api: WebApi = createWebApi(backend, publish)
+
   try {
-    const core = await startBackend({ version: options.version, home: options.home, launch })
-    // Written once core answers, so a reader never sees a handshake to a core that is not up.
-    await writeHostFile({ webPort: port, core }, options.home)
+    const listening = await listenWeb(options.webRoot, options.preferredWebPort, api)
+    const { server, port } = listening
+    webPort = port
+    const core = await publish()
+    // A remote endpoint that moves (the server rebooted, its core restarted) is found by polling
+    // and republished; this machine's never moves while the host lives.
+    const unwatch = backend.watch(() => {
+      void publish().catch((error: Error) => console.error(`[antumi] republishing the backend failed: ${error.message}`))
+    })
     // Closing stops the web server only: core and daemon run detached on purpose, so they survive
     // a closed or replaced host and the next start adopts them.
     const close = async (): Promise<void> => {
+      unwatch()
+      backend.stop()
       // The port is still ours here, so a host.json naming it is this host's own file; a newer
       // host with another port keeps its own handshake.
       await removeHostFile(port, options.home)
@@ -80,7 +108,7 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
     return { url: webUrl(port, core), close }
   } catch (error) {
     stop(children)
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    backend.stop()
     await lock.release()
     throw error
   }

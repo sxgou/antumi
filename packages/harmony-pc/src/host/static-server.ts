@@ -21,6 +21,48 @@ function plain(res: http.ServerResponse, status: number, body: string, headers: 
   res.end(body)
 }
 
+// A request the renderer makes of the host under /antumi/, answered by the API routes rather than
+// the static tree. Body reading stays here so the size cap is enforced whatever the handler does.
+export interface WebApiRequest {
+  readonly method: 'GET' | 'POST' | 'HEAD'
+  readonly path: string
+  readonly query: URLSearchParams
+  body(): Promise<Buffer>
+}
+
+export interface WebApiResponse {
+  readonly status: number
+  readonly body: Buffer | string
+  readonly type: string
+  readonly headers?: Record<string, string>
+}
+
+// Null means no such route: the server answers 404 itself.
+export type WebApi = (request: WebApiRequest) => Promise<WebApiResponse | null>
+
+// Settings pages post a server and nothing more; a bigger body is someone else's request.
+const API_BODY_LIMIT = 64 * 1024
+
+class BodyTooLarge extends Error {}
+
+function readBody(req: http.IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > API_BODY_LIMIT) {
+        reject(new BodyTooLarge())
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
 // Every served path must stay under the root: the URL is decoded and normalized before the check.
 function resolveTarget(base: string, requestUrl: string | undefined): string | null {
   let pathname: string
@@ -40,16 +82,28 @@ function hostAllowed(host: string | undefined): boolean {
   return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)
 }
 
-async function serve(base: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+async function serve(base: string, req: http.IncomingMessage, res: http.ServerResponse, api: WebApi | undefined): Promise<void> {
   if (!hostAllowed(req.headers.host)) {
     plain(res, 403, 'Forbidden')
+    return
+  }
+  let url: URL
+  try {
+    url = new URL(req.url ?? '/', 'http://x')
+  } catch {
+    plain(res, 404, 'Not found')
+    return
+  }
+  // The API routes go before the method check: the settings pages post to them.
+  if (api !== undefined && url.pathname.startsWith('/antumi/')) {
+    await serveApi(api, req, res, url)
     return
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     plain(res, 405, 'Method not allowed', { allow: 'GET, HEAD' })
     return
   }
-  const target = resolveTarget(base, req.url)
+  const target = resolveTarget(base, url.toString())
   if (target === null) {
     plain(res, 404, 'Not found')
     return
@@ -75,19 +129,49 @@ async function serve(base: string, req: http.IncomingMessage, res: http.ServerRe
   }
 }
 
-export function createStaticServer(root: string): http.Server {
+async function serveApi(api: WebApi, req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+  let response: WebApiResponse | null = null
+  try {
+    response = await api({
+      method: (req.method ?? 'GET') as WebApiRequest['method'],
+      path: url.pathname,
+      query: url.searchParams,
+      body: () => readBody(req)
+    })
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      plain(res, 413, 'Payload too large')
+      return
+    }
+    console.error(`[antumi] api request failed: ${error instanceof Error ? error.message : String(error)}`)
+    plain(res, 500, 'Internal server error')
+    return
+  }
+  if (response === null) {
+    plain(res, 404, 'Not found')
+    return
+  }
+  res.writeHead(response.status, {
+    'content-type': response.type,
+    'cache-control': 'no-store',
+    ...(response.headers ?? {})
+  })
+  res.end(req.method === 'HEAD' ? undefined : response.body)
+}
+
+export function createStaticServer(root: string, api?: WebApi): http.Server {
   const base = path.resolve(root)
   return http.createServer((req, res) => {
-    void serve(base, req, res).catch((error: Error) => {
+    void serve(base, req, res, api).catch((error: Error) => {
       console.error(`[antumi] request failed: ${error.message}`)
     })
   })
 }
 
-export function listenWeb(root: string, preferredPort?: number): Promise<{ server: http.Server; port: number }> {
+export function listenWeb(root: string, preferredPort?: number, api?: WebApi): Promise<{ server: http.Server; port: number }> {
   return new Promise((resolve, reject) => {
     const attempt = (port: number, canFallBack: boolean): void => {
-      const server = createStaticServer(root)
+      const server = createStaticServer(root, api)
       const onError = (error: Error): void => {
         server.off('error', onError)
         server.close()

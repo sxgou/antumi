@@ -5,15 +5,18 @@ export const VERSION_FILE = '.version';
 export const HOST_SCRIPT = 'host.mjs';
 
 // A matching marker alone proves nothing: a packaged or interrupted tree can lose the host entry
-// the launcher runs while the marker and both directories survive.
+// the launcher runs while the marker and both directories survive. The remote backend's archives
+// are demanded only of a build that carries them (hasLinuxBackend, default true for callers that
+// know no better): a build packed without them stays complete without them.
 export function runtimeComplete(
   version: string,
   marker: string | null,
   hasWeb: boolean,
   hasBackend: boolean,
-  hasHostScript: boolean
+  hasHostScript: boolean,
+  hasLinuxBackend: boolean = true
 ): boolean {
-  return marker !== null && marker.trim() === version && hasWeb && hasBackend && hasHostScript;
+  return marker !== null && marker.trim() === version && hasWeb && hasBackend && hasHostScript && hasLinuxBackend
 }
 
 // The version being exported, the one `current` named before this launch, and the one a live host

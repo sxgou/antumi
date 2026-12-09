@@ -18,6 +18,14 @@ describe('runtimeComplete', () => {
   it('rejects a directory with no marker', () => {
     expect(runtimeComplete('1.0.0', null, true, true, true)).toBe(false)
   })
+
+  it('demands the remote archives of a build that carries them', () => {
+    expect(runtimeComplete('1.0.0', '1.0.0', true, true, true, false)).toBe(false)
+  })
+
+  it('accepts a build packed without the remote archives', () => {
+    expect(runtimeComplete('1.0.0', '1.0.0', true, true, true, true, true)).toBe(true)
+  })
 })
 
 describe('versionsToKeep', () => {

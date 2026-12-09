@@ -126,21 +126,32 @@ async function fixModes(path: string): Promise<void> {
 
 function markerOf(dir: string): string | null {
   try {
-    return fs.readTextSync(`${dir}/${VERSION_FILE}`);
+    return fs.readTextSync(`${dir}/${VERSION_FILE}`)
   } catch (error) {
-    return null;
+    return null
+  }
+}
+
+// Whether this HAP was packed with the remote backend's archives (packages/harmony-pc/scripts);
+// without them there is nothing to demand of an installed tree.
+function carriesLinuxBackend(context: common.Context): boolean {
+  try {
+    return context.resourceManager.getRawFileListSync('linux-backend').length > 0;
+  } catch (error) {
+    return false;
   }
 }
 
 // A matching marker alone is not enough: an interrupted export can leave both directories while the
 // host entry the launcher runs is missing.
-function installed(dir: string, version: string): boolean {
+function installed(dir: string, version: string, linuxBackend: boolean): boolean {
   return runtimeComplete(
     version,
     markerOf(dir),
     exists(`${dir}/web`),
     exists(`${dir}/backend`),
-    exists(`${dir}/backend/${HOST_SCRIPT}`)
+    exists(`${dir}/backend/${HOST_SCRIPT}`),
+    linuxBackend
   );
 }
 
@@ -175,12 +186,14 @@ export async function ensure(
     console.error(`[antumi] chmod ${launcher} failed: ${JSON.stringify(error)}`);
   }
 
-  if (!installed(versionDir, version)) {
+  const linuxBackend = carriesLinuxBackend(context);
+  if (!installed(versionDir, version, linuxBackend)) {
     await sleep(0);
     if (exists(staging)) fs.rmdirSync(staging);
     fs.mkdirSync(staging, true);
     await extract(context, 'web', `${staging}/web`);
     await extract(context, 'backend', `${staging}/backend`);
+    if (linuxBackend) await extract(context, 'linux-backend', `${staging}/linux-backend`);
     // Written only after both trees extracted: a throw above leaves no marker, so the next launch retries.
     writeText(`${staging}/${VERSION_FILE}`, version);
 

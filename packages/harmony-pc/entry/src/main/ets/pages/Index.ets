@@ -10,7 +10,7 @@ import { ensure, runtimeVersion } from '../host/RuntimeBundle';
 import { LAUNCHER_NAME } from '../host/Paths';
 import { HostFile, reachable, readHostFile, waitForHost } from '../host/HostClient';
 import { startExpired } from '../host/StartWatch';
-import { filePreviewResponse, isPreviewUrl } from '../host/PreviewScheme';
+import { PreviewScheme, registerPreviewScheme } from '../host/PreviewScheme';
 import { externalUrlAllowed } from '../host/ExternalLink';
 import { ShellBridge } from '../shell/ShellBridge';
 import { userHome } from '../shell/Home';
@@ -21,15 +21,30 @@ import { Splash } from '../ui/Splash';
 // It serves the renderer over loopback; the page only ever sees that origin.
 
 // The renderer calls these as promises (it appends .catch), so each returns one even where the
-// bridge answers at once; Promise.resolve passes a bridge promise's value through unchanged.
-const BOOTSTRAP = `window.antumi = {
+// bridge answers at once; Promise.resolve passes a bridge promise's value through unchanged. The
+// backend's routes go over the page's own origin, so the settings pages work unchanged from the
+// desktop's IPC bridge (desktop-bridge.ts).
+const BOOTSTRAP = `const askJson = (path, init) => fetch(path, init).then((response) => (response.ok ? response.json() : null));
+window.antumi = {
   platform: 'ohos',
   appVersion: () => Promise.resolve(native.appVersion()),
   getCoreEndpoint: () => native.getCoreEndpoint(),
   pickFolder: (p, t) => Promise.resolve(native.pickFolder(p, t)),
   setTheme: (t) => Promise.resolve(native.setTheme(t)),
   setLanguage: (l) => Promise.resolve(native.setLanguage(l)),
-  onFullScreenChange: () => () => {}
+  onFullScreenChange: () => () => {},
+  backendAccess: () => askJson('/antumi/backend-access'),
+  backendLocation: () => askJson('/antumi/backend-location'),
+  setBackendLocation: (location) => fetch('/antumi/backend-location', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(location)
+  }).then((response) => (response.ok ? response.json() : null)).then((done) => done === true),
+  setBackendServerSaved: (request) => askJson('/antumi/backend-servers', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request)
+  })
 }`;
 
 const LAUNCHER_COMMAND = `sh ~/.antumi/bin/${LAUNCHER_NAME}`;
@@ -60,6 +75,12 @@ enum Stage {
   Failed
 }
 
+// The loaded backend's identity: '' this machine, otherwise its kind and host. A change of it is a
+// switch the page must start over from.
+function backendKey(host: HostFile): string {
+  return host.backend === undefined ? '' : `${host.backend.kind}:${host.backend.host}`;
+}
+
 @Entry
 @Component
 struct Index {
@@ -85,6 +106,10 @@ struct Index {
   private pollTimer: number = -1;
   private waitingTimer: number = -1;
   private loadedWebPort: number = 0;
+  // Where the loaded page's backend runs ('' this machine, 'ssh:host' a server); a change flips
+  // the epoch so the page starts over, as a desktop switch restarts the app.
+  private loadedBackend: string = '';
+  private previewScheme: PreviewScheme = new PreviewScheme();
   private startTried: boolean = false;
   // One host probe in flight at a time: a host that accepts nothing would otherwise stack a
   // socket per tick while every earlier probe still hangs on its own timeout.
@@ -94,6 +119,9 @@ struct Index {
   private lostAt: number = 0;
 
   aboutToAppear(): void {
+    // The scheme must be known to the web engine before any Web is built; the first one comes much
+    // later, after the setup and the export, but registering here costs nothing and is never late.
+    registerPreviewScheme();
     this.fullDisk = fullDiskGranted(this.context());
     if (this.fullDisk) {
       this.bootstrap();
@@ -193,13 +221,18 @@ struct Index {
       this.startIfIdle();
       return;
     }
-    const running = host.core.version === undefined ? '未知' : host.core.version;
-    if (running !== this.version) {
-      this.enterWaiting();
-      // A host answered, so the terminal did its job; this needs the user, not a spinner.
-      this.starting = false;
-      this.error = `宿主版本 ${running} 与界面 ${this.version} 不一致，请重新启动服务`;
-      return;
+    // A server's core is not this runtime's: its version is its own (it may be newer), and the
+    // page's own protocol handshake says when it cannot talk. Only this machine's stack is checked
+    // against the exported runtime.
+    if (host.backend === undefined) {
+      const running = host.core.version === undefined ? '未知' : host.core.version;
+      if (running !== this.version) {
+        this.enterWaiting();
+        // A host answered, so the terminal did its job; this needs the user, not a spinner.
+        this.starting = false;
+        this.error = `宿主版本 ${running} 与界面 ${this.version} 不一致，请重新启动服务`;
+        return;
+      }
     }
     this.stopWaiting();
     this.error = '';
@@ -329,6 +362,8 @@ struct Index {
     this.webOrigin = `http://127.0.0.1:${host.webPort}`;
     this.webUrl = `${this.webOrigin}/`;
     this.loadedWebPort = host.webPort;
+    this.loadedBackend = backendKey(host);
+    this.previewScheme.setTarget(this.webOrigin, host.backend !== undefined);
     this.hostLost = false;
     this.stage = Stage.Ready;
     this.pollTimer = setInterval(() => this.pollHost(), HOST_POLL_MS);
@@ -357,10 +392,16 @@ struct Index {
     this.hostLost = false;
     this.starting = false;
     this.reopenAttempts = 0;
-    if (host.webPort === this.loadedWebPort) return;
+    // A moved backend (a switch the settings page asked for, live on the host) rebuilds the Web so
+    // the page starts over on the new core, as a desktop switch restarts the app; a core that
+    // moved within the same backend is followed by the page itself (its connection loop re-reads
+    // the endpoint), so it needs nothing here.
+    if (host.webPort === this.loadedWebPort && backendKey(host) === this.loadedBackend) return;
     this.loadedWebPort = host.webPort;
+    this.loadedBackend = backendKey(host);
     this.webOrigin = `http://127.0.0.1:${host.webPort}`;
     this.webUrl = `${this.webOrigin}/`;
+    this.previewScheme.setTarget(this.webOrigin, host.backend !== undefined);
     this.controller = new webview.WebviewController();
     this.webEpoch += 1;
   }
@@ -428,11 +469,14 @@ struct Index {
       // origin may have it. The SDK matches an IP source only by exact origin, so the rules are
       // scoped to webOrigin; the load is driven by src.
       .javaScriptOnDocumentStart([{ script: BOOTSTRAP, scriptRules: [this.webOrigin] }])
-      .onInterceptRequest((event) => {
-        // Only the preview scheme is answered; null leaves every real request to ArkWeb.
-        const url = event.request.getRequestUrl();
-        if (!isPreviewUrl(url)) return null;
-        return filePreviewResponse(url);
+      // The preview scheme's handler goes on the controller once the Web holds it; the requests it
+      // answers (antumi-preview) only ever come from the page itself, later than this.
+      .onControllerAttached(() => {
+        try {
+          this.previewScheme.attach(this.controller);
+        } catch (error) {
+          console.error(`[antumi] attaching the preview scheme failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
       })
       // window.open from a reply belongs to the user's browser, not to a second in-app window. Only
       // a web page or an obsidian: link may start an app, the same rule desktop main applies.

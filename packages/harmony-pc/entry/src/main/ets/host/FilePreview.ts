@@ -1,6 +1,8 @@
 // The renderer names a local file as antumi-preview://file/<escaped path>, the scheme desktop
 // main serves. These rules are plain TypeScript so the same code runs in the HAP and in vitest.
 
+export const PREVIEW_SCHEME = 'antumi-preview';
+
 const PREFIX = 'antumi-preview://file';
 const BASE = 'antumi-preview://file/';
 

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths } from '@antumi/protocol/node'
 
-export type HostFile = { webPort: number; core: CoreEndpoint }
+export type HostFile = { webPort: number; core: CoreEndpoint; backend?: { kind: 'ssh'; host: string } }
 
 function hostPath(home?: string): string {
   return path.join(antumiPaths(home).home, 'host.json')
@@ -16,7 +16,14 @@ export async function readHostFile(home?: string): Promise<HostFile | null> {
     if (typeof value !== 'object' || value === null || !('webPort' in value) || !('core' in value)) return null
     const core = CoreEndpoint.safeParse(value.core)
     if (typeof value.webPort !== 'number' || !core.success) return null
-    return { webPort: value.webPort, core: core.data }
+    // Where the backend runs, for the shell to reach previews the same way it reaches the page; a
+    // malformed one is dropped rather than trusted, so an old shell reads what it knows.
+    let backend: { kind: 'ssh'; host: string } | undefined
+    if ('backend' in value && typeof value.backend === 'object' && value.backend !== null) {
+      const named = value.backend
+      if (named.kind === 'ssh' && typeof named.host === 'string' && named.host !== '') backend = { kind: 'ssh', host: named.host }
+    }
+    return { webPort: value.webPort, core: core.data, ...(backend !== undefined ? { backend } : {}) }
   } catch {
     return null
   }

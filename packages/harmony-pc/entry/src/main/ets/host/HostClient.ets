@@ -13,9 +13,16 @@ export interface CoreEndpoint {
   version?: string;
 }
 
+export interface HostBackend {
+  kind: 'ssh';
+  host: string;
+}
+
 export interface HostFile {
   webPort: number;
   core: CoreEndpoint;
+  // Where the backend runs when not this machine; a malformed one is dropped, not trusted.
+  backend?: HostBackend;
 }
 
 const POLL_MS = 300;
@@ -32,7 +39,12 @@ export function readHostFile(home: string): HostFile | null {
   try {
     if (!fs.accessSync(path)) return null;
     const host = JSON.parse(fs.readTextSync(path)) as HostFile;
-    if (typeof host.webPort === 'number' && host.core && typeof host.core.port === 'number') return host;
+    if (typeof host.webPort !== 'number' || !host.core || typeof host.core.port !== 'number') return null;
+    let backend: HostBackend | undefined = undefined;
+    if (host.backend && host.backend.kind === 'ssh' && typeof host.backend.host === 'string' && host.backend.host !== '') {
+      backend = { kind: 'ssh', host: host.backend.host };
+    }
+    return backend === undefined ? { webPort: host.webPort, core: host.core } : { webPort: host.webPort, core: host.core, backend };
   } catch (error) {
     // A half-written file is expected while the host starts; the next poll reads it whole.
   }
