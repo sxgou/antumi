@@ -509,8 +509,13 @@ export class BrowserHost {
       if (err !== null && err !== undefined) {
         this.socket = null;
         this.phase = 'error';
+        this.forget();
+      } else if (!value) {
+        this.socket = null;
+        this.phase = 'error';
+        this.forget();
       } else {
-        this.phase = value ? 'ready' : 'error';
+        this.phase = 'ready';
       }
     });
   }
