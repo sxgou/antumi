@@ -160,14 +160,17 @@ interface GateCheck {
   timer: number;
 }
 
-// One tab as the shell holds it: what the page layer sees, and the handle that drives it.
+// One tab as the shell holds it: what the page layer sees, and the handle that drives it. The address
+// the tab was opened at never changes with the page's own navigation, so a rebuild always starts at it.
 class TabEntry {
   readonly view: BrowserTabView;
   readonly controller: webview.WebviewController;
+  readonly initialUrl: string;
 
   constructor(view: BrowserTabView, controller: webview.WebviewController) {
     this.view = view;
     this.controller = controller;
+    this.initialUrl = view.url === '' ? DEFAULT_URL : view.url;
   }
 }
 
@@ -187,17 +190,43 @@ function withScheme(value: string): string {
   return LOCAL_NAME.test(trimmed) ? `http://${trimmed}` : `https://${trimmed}`;
 }
 
-// The address a gate decides on, without credentials or path.
+// The address a gate decides on, without credentials, path or port, and always lower-cased: the same
+// hostname core's own normalisation would read out of the address, brackets and all around an IPv6 host.
+// The userinfo is stripped only inside the authority, so an @ in a path cannot cut the host short.
 function hostOf(url: string): string {
-  const rest = url.replace(/^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?/i, '');
-  return rest.split(/[/?#]/)[0];
+  const withoutScheme = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const authority = withoutScheme.split(/[/?#]/)[0];
+  const at = authority.lastIndexOf('@');
+  const host = (at === -1 ? authority : authority.substring(at + 1)).toLowerCase();
+  const colon = host.indexOf(':');
+  if (host.startsWith('[')) {
+    const close = host.indexOf(']');
+    return close === -1 ? host : host.substring(0, close + 1);
+  }
+  return colon === -1 ? host : host.substring(0, colon);
 }
 
 // The same rule the desktop's site gate uses: an address from one of these is the shell's own, and
 // never a site the user has to allow.
 function isLocalHost(url: string): boolean {
-  const name = hostOf(url).split(':')[0].replace(/^\[|\]$/g, '').toLowerCase();
+  const name = hostOf(url).replace(/^\[|\]$/g, '');
   return LOCAL_HOST.test(name) || name.endsWith('.localhost') || name.endsWith('.test');
+}
+
+// What the page layer reports as the panel's size. Only a size a page can be drawn in at all is kept:
+// a zero, a fraction or a number off the panel's ends is no report of a panel at all.
+const MIN_VIEWPORT_WIDTH = 320;
+const MAX_VIEWPORT_WIDTH = 3840;
+const MIN_VIEWPORT_HEIGHT = 240;
+const MAX_VIEWPORT_HEIGHT = 2160;
+
+function checkedViewport(raw: WireViewport): BrowserViewport | null {
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (!Number.isInteger(width) || !Number.isInteger(height)) return null;
+  if (width < MIN_VIEWPORT_WIDTH || width > MAX_VIEWPORT_WIDTH) return null;
+  if (height < MIN_VIEWPORT_HEIGHT || height > MAX_VIEWPORT_HEIGHT) return null;
+  return { width, height };
 }
 
 // A frame in is an error or a payload, and the payload arrives as bytes; a page can ask for an address
@@ -236,6 +265,12 @@ export class BrowserHost {
     return this.entries.map((entry: TabEntry): BrowserTabView => entry.view);
   }
 
+  // Whether a connection to core's browser endpoint is held right now, so a poll can tell a live
+  // bridge from one whose socket has gone away without asking the socket itself.
+  connected(): boolean {
+    return this.socket !== null;
+  }
+
   shown(): string {
     return this.shownId;
   }
@@ -271,9 +306,11 @@ export class BrowserHost {
     return entry === null ? new webview.WebviewController() : entry.controller;
   }
 
+  // The address the tab was opened at, never the one a link inside it navigated to: a rebuild starts
+  // the tab where the user's address put it, and an in-page navigation does not move that address.
   srcFor(id: string): string {
     const entry = this.find(id);
-    return entry === null ? DEFAULT_URL : entry.view.url;
+    return entry === null ? DEFAULT_URL : entry.initialUrl;
   }
 
   // --- the page's own callbacks --------------------------------------------------------------------------------
@@ -378,7 +415,12 @@ export class BrowserHost {
   private answer(checkId: string, allow: boolean): WireResult {
     const check = this.take(checkId);
     if (check === null) return { ok: true };
-    if (!allow) return { ok: true };
+    if (!allow) {
+      const denied = this.find(check.tabId);
+      if (denied !== null) denied.view.loading = false;
+      this.announce();
+      return { ok: true };
+    }
     const entry = this.find(check.tabId);
     if (entry === null) return { ok: true };
     // The load the gate held is the load it lets through, and it must not be gated a second time.
@@ -389,16 +431,24 @@ export class BrowserHost {
   }
 
   private take(checkId: string): GateCheck | null {
-    const kept = this.checks.filter((check: GateCheck) => check.checkId !== checkId);
+    let found: GateCheck | null = null;
+    const kept: GateCheck[] = [];
+    for (const check of this.checks) {
+      if (check.checkId === checkId) found = check;
+      else kept.push(check);
+    }
     this.checks.length = 0;
-    this.checks.push(...kept);
-    const found = kept.filter((check: GateCheck) => check.checkId === checkId);
-    return found.length > 0 ? found[0] : null;
+    for (const check of kept) this.checks.push(check);
+    return found;
   }
 
   private drop(checkId: string): void {
     const held = this.take(checkId);
-    if (held !== null) clearTimeout(held.timer);
+    if (held !== null) {
+      clearTimeout(held.timer);
+      const entry = this.find(held.tabId);
+      if (entry !== null) entry.view.loading = false;
+    }
     this.announce();
   }
 
@@ -421,20 +471,29 @@ export class BrowserHost {
       if (text !== '') this.receive(text);
     });
     socket.on('close', () => {
-      this.phase = 'app-closed';
-      this.forget();
+      // A connection that died is over: the next request will say so, if it is a request at all.
+      if (this.socket === socket) {
+        this.socket = null;
+        this.phase = 'app-closed';
+        this.forget();
+      }
     });
     socket.on('error', () => {
-      this.phase = 'error';
-      this.forget();
+      if (this.socket === socket) {
+        this.socket = null;
+        this.phase = 'error';
+        this.forget();
+      }
     });
     this.socket = socket;
     socket.connect(url, (err: Error, value: boolean) => {
+      if (this.socket !== socket) return;
       if (err !== null && err !== undefined) {
+        this.socket = null;
         this.phase = 'error';
-        return;
+      } else {
+        this.phase = value ? 'ready' : 'error';
       }
-      this.phase = value ? 'ready' : 'error';
     });
   }
 
@@ -536,36 +595,94 @@ export class BrowserHost {
   }
 
   private open(params: WireParams): WireResult {
-    const given = typeof params.url === 'string' ? params.url.trim() : '';
+    // An address the caller left out stays an empty address: a tab opened on nothing, and nothing to
+    // wait on. The address the gate then asks about is the one the tab was opened at, and the tab is
+    // asked about it when the page raises it, never here: an open holds no question of its own.
+    const given = typeof params.url === 'string' ? withScheme(params.url) : '';
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
     const entry: TabEntry = this.make(conversationId, given);
-    if (given === '') {
-      this.announce();
-      return { tab: entry.view, outcome: 'done', snapshot: null };
+    if (params.viewport !== undefined) {
+      const asked = checkedViewport(params.viewport);
+      if (asked !== null) entry.view.viewport = asked;
     }
-    const outcome = this.settle(entry, entry.view.url);
+    this.touch(entry);
+    const outcome = given === '' ? 'done' : this.gated(given) ? 'awaiting-host' : 'done';
     this.announce();
     return { tab: entry.view, outcome, snapshot: null };
+  }
+
+  // The last one of a group is its default: a tab the user touched, opened, navigated in or shared in
+  // is the active one, and the tabs of its group step back behind it.
+  private touch(entry: TabEntry): void {
+    for (const each of this.entries) {
+      if (each.view.conversationId === entry.view.conversationId) {
+        each.view.active = each === entry;
+      }
+    }
   }
 
   private close(params: WireParams): void {
     const id = typeof params.tabId === 'string' ? params.tabId : '';
     if (id === '') return;
+    const gone = this.find(id);
+    const group = gone === null ? null : gone.view.conversationId;
     const kept = this.entries.filter((entry: TabEntry) => entry.view.id !== id);
     this.entries.length = 0;
     this.entries.push(...kept);
+    if (gone !== null) {
+      // The tab went away; its group's active tab moves to the last tab it still has.
+      this.retake(group);
+    }
+    if (!this.exists(this.shownId)) {
+      this.shownId = '';
+    }
     this.announce();
   }
 
   private closeAll(params: WireParams): void {
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
-    const kept = this.entries.filter((entry: TabEntry) => {
-      // Without a conversation every tab is the user's own, and any of them may be closed.
-      return conversationId === null || entry.view.conversationId === conversationId;
-    });
+    const kept: TabEntry[] = [];
+    for (const entry of this.entries) {
+      if (entry.view.conversationId === conversationId && entry.view.userOwned === true) {
+        // A tab the user opened themselves keeps its page while the conversation's tabs are closed:
+        // it goes back to being the user's own, page and all, the way the desktop releases it.
+        entry.view.conversationId = null;
+        kept.push(entry);
+      } else if (entry.view.conversationId !== conversationId) {
+        kept.push(entry);
+      }
+      // A tab of the conversation that is not the user's own is closed, as on the desktop.
+    }
     this.entries.length = 0;
     this.entries.push(...kept);
+    if (conversationId === null) {
+      // Every tab the user owns is the user's own again; one of them is the group's active tab.
+      this.retake(null);
+    }
+    if (!this.exists(this.shownId)) {
+      this.shownId = '';
+    }
     this.announce();
+  }
+
+  // A group that lost its active tab picks the next one, so the group never sits without one; with no
+  // tabs left the group is simply gone, and nothing needs to move to it.
+  private retake(group: string | null): void {
+    let any = false;
+    let last: TabEntry | null = null;
+    for (const entry of this.entries) {
+      if (entry.view.conversationId !== group) continue;
+      if (entry.view.active) any = true;
+      last = entry;
+    }
+    if (!any && last !== null) last.view.active = true;
+  }
+
+  private exists(id: string): boolean {
+    for (const entry of this.entries) {
+      if (entry.view.id === id) return true;
+    }
+    return false;
   }
 
   private share(params: WireParams): WireResult {
@@ -574,10 +691,12 @@ export class BrowserHost {
     if (entry === null) return { ok: true };
     const conversationId = typeof params.conversationId === 'string' ? params.conversationId : null;
     if (entry.view.conversationId !== conversationId) {
+      // A share hands the tab to a conversation; the tab keeps its page and stays the user's own, the
+      // way the desktop's registry moves a tab between conversations.
       entry.view.conversationId = conversationId;
-      entry.view.userOwned = false;
       this.announce();
     }
+    this.touch(entry);
     return entry.view;
   }
 
@@ -585,13 +704,22 @@ export class BrowserHost {
     const id = typeof params.tabId === 'string' ? params.tabId : '';
     const entry = this.find(id);
     if (entry === null) return { ok: true };
+    this.touch(entry);
     const to = params.to;
     let url = '';
     if (to !== undefined && to !== null) {
       if (typeof to.url === 'string' && to.url !== '') url = withScheme(to.url);
       else if (typeof to.history === 'string' && to.history !== '') return this.step(entry, to.history);
     }
-    if (url === '') return { tab: entry.view, outcome: 'done', snapshot: null };
+    if (params.viewport !== undefined) {
+      const asked = checkedViewport(params.viewport);
+      if (asked !== null) entry.view.viewport = asked;
+      else entry.view.viewport = null;
+    }
+    if (url === '') {
+      this.announce();
+      return { tab: entry.view, outcome: 'done', snapshot: null };
+    }
     const outcome = this.settle(entry, url);
     this.announce();
     return { tab: entry.view, outcome, snapshot: null };
@@ -599,12 +727,18 @@ export class BrowserHost {
 
   private step(entry: TabEntry, history: string): WireResult {
     const controller = entry.controller;
-    if (history === 'back') {
-      controller.backward();
-    } else if (history === 'forward') {
-      controller.forward();
-    } else if (history === 'reload') {
-      controller.refresh();
+    // A failed step, however it failed, is the tab staying where it is: the caller asked for a move, the
+    // move did not happen, and the exception must not tear down the connection that asked.
+    try {
+      if (history === 'back') {
+        controller.backward();
+      } else if (history === 'forward') {
+        controller.forward();
+      } else if (history === 'reload') {
+        controller.refresh();
+      }
+    } catch (error) {
+      console.error(`[antumi] ${history} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     return { tab: entry.view, outcome: 'done', snapshot: null };
   }
@@ -617,12 +751,11 @@ export class BrowserHost {
     if (viewport === undefined || viewport === null) {
       entry.view.viewport = null;
     } else {
-      const width = Number(viewport.width);
-      const height = Number(viewport.height);
-      entry.view.viewport = {
-        width: Number.isFinite(width) && width > 0 ? width : 0,
-        height: Number.isFinite(height) && height > 0 ? height : 0
-      };
+      // Only a size a page can be drawn in at all is kept: a rejected report clears the tab's size rather
+      // than being written as a zero, which the wire would read as a tab with no panel.
+      const asked = checkedViewport(viewport);
+      if (asked !== null) entry.view.viewport = asked;
+      else entry.view.viewport = null;
     }
     this.announce();
   }
@@ -642,7 +775,7 @@ export class BrowserHost {
       userOwned: conversationId === null,
       url,
       title: '',
-      loading: true,
+      loading: url !== '',
       active: true,
       viewport: null,
       createdAt: Date.now()

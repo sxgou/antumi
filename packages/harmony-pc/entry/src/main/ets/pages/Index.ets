@@ -35,8 +35,8 @@ window.antumi = {
   setTheme: (t) => Promise.resolve(native.setTheme(t)),
   setLanguage: (l) => Promise.resolve(native.setLanguage(l)),
   onFullScreenChange: () => () => {},
-  browserShow: (id) => Promise.resolve(native.browserShow(id)),
-  browserBounds: (rect) => Promise.resolve(native.browserBounds(rect)),
+  browserShow: (id) => Promise.resolve(native.browserShow(id === null || id === undefined ? '' : id)),
+  browserBounds: (rect) => Promise.resolve(native.browserBounds(JSON.stringify(rect))),
   browserOccluded: (flag) => Promise.resolve(native.browserOccluded(flag)),
   backendAccess: () => askJson('/antumi/backend-access'),
   backendLocation: () => askJson('/antumi/backend-location'),
@@ -451,6 +451,9 @@ struct Index {
     this.webOrigin = `http://127.0.0.1:${host.webPort}`;
     this.webUrl = `${this.webOrigin}/`;
     this.previewScheme.setTarget(this.webOrigin, host.backend !== undefined);
+    // The rebuild takes the page's Web away, and the panel layer drawn over it goes with it: a tab still
+    // shown on the old Web would otherwise float above the waiting screen.
+    this.panelOverlay().show(null);
     this.controller = new webview.WebviewController();
     this.webEpoch += 1;
   }

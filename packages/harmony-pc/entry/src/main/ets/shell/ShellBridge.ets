@@ -74,14 +74,27 @@ export class ShellBridge {
   }
 
   // The renderer reports what the panel did, and the host is what draws it. An id that names no tab is
-  // the renderer putting the panel away.
-  async browserShow(tabId: string | null): Promise<boolean> {
-    this.overlay.show(tabId);
+  // the renderer putting the panel away. The proxy carries only strings across the boundary, so the id
+  // arrives as text and the rect as JSON text.
+  async browserShow(tabId: string): Promise<boolean> {
+    this.overlay.show(tabId === '' ? null : tabId);
     return true;
   }
 
-  async browserBounds(rect: BrowserRect): Promise<void> {
-    this.overlay.bounds(rect);
+  async browserBounds(raw: string): Promise<void> {
+    let parsed: Record<string, number>;
+    try {
+      parsed = JSON.parse(raw) as Record<string, number>;
+    } catch (error) {
+      // A report that is not JSON names no panel at all, and the last good one stands.
+      return;
+    }
+    const x = Number(parsed.x);
+    const y = Number(parsed.y);
+    const width = Number(parsed.width);
+    const height = Number(parsed.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) return;
+    this.overlay.bounds({ x, y, width, height });
   }
 
   async browserOccluded(occluded: boolean): Promise<boolean> {
