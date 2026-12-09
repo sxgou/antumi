@@ -127,9 +127,10 @@ function ChatLink({ href, title, className, children }: { href?: string; title?:
   if (image) return <ImageLink image={image}>{children}</ImageLink>
   if (target?.kind === 'file') return <FileLink reference={target} code={false}>{children}</FileLink>
   const standalone = className?.split(' ').includes('chat-link-standalone')
-  // The Harmony shell hosts its own browser, so a link opens in the app's own tab instead of a window.
-  const inAppBrowser = typeof window !== 'undefined' && window.antumi?.platform === 'ohos'
-  return <a href={href} title={title ?? href} className={className} target="_blank" rel="noreferrer" onClick={inAppBrowser && href ? (event) => { event.preventDefault(); void openWebPage(href) } : undefined}>{standalone ? <><span className="chat-web-link-label">{children}</span><ExternalIcon /></> : children}</a>
+  // The Harmony shell hosts its own browser, so a page opens in the app's own tab instead of a window.
+  // Only a page: an obsidian link, a mailto or an anchor keeps the scheme the reply wrote.
+  const page = typeof window !== 'undefined' && window.antumi?.platform === 'ohos' && target?.kind === 'web' ? target.href : null
+  return <a href={href} title={title ?? href} className={className} target="_blank" rel="noreferrer" onClick={page ? (event) => { event.preventDefault(); void openWebPage(page) } : undefined}>{standalone ? <><span className="chat-web-link-label">{children}</span><ExternalIcon /></> : children}</a>
 }
 
 // An image a reply embeds. One on this machine is shown; one on the web is not fetched, which would

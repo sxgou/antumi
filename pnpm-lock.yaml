@@ -562,6 +562,10 @@ importers:
         version: 8.21.3
 
   packages/harmony-pc:
+    dependencies:
+      ws:
+        specifier: 'catalog:'
+        version: 8.21.3
     devDependencies:
       '@antumi/protocol':
         specifier: workspace:*
@@ -569,6 +573,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.2
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.1
       esbuild:
         specifier: 0.25.12
         version: 0.25.12

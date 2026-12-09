@@ -100,15 +100,18 @@ hdc shell aa start -a EntryAbility -b app.antumi.pc
 
 Node 宿主在 core 与应用之间运行一个浏览器桥，把浏览器的线路协议原样在两者之间转发。桥在 `127.0.0.1` 上监听一个随机端口，双方各持一个 token 经 URL 接入：core 的 token 写在 `~/.antumi/browser/host.json`，应用的 token 写在 `~/.antumi/host.json` 新增的 `browser: { port, token }` 字段里。
 
-当前支持的方法：`status`、`tabs.list`、`tabs.open`、`tabs.close`、`tabs.closeAll`、`tabs.share`、`navigate`、`viewport`、`host.resolve`、`shutdown`。`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads` 等智能体自动化方法暂不支持，core 发来的这类请求会被拒绝并返回 `browser-unsupported`。
+当前支持的方法：`status`、`tabs.list`、`tabs.open`、`tabs.close`、`tabs.closeAll`、`tabs.share`、`navigate`、`viewport`、`host.resolve`、`shutdown`。其余方法——`snapshot`、`click`、`type`、`hover`、`scroll`、`press`、`select`、`wait`、`upload`、`screenshot`、`console`、`downloads`、`devtools`、`plugin.session`——壳侧没有可承载它们的页面，一律回 `browser-unsupported`（鸿蒙版的浏览器暂不支持这一操作）。
+
+两个 token 的暴露面不同。应用的 token 随 `~/.antumi/host.json` 以 `0644` 写入，机器上的其他用户读得到，这与该文件原有的内容（core 的地址和端口）是同一级；core 的 token 写在 `~/.antumi/browser/host.json`，连同 `0700` 的目录一起只有属主能读。
 
 壳侧接入这座桥后即成为桥的另一端：它在渲染层面板的位置上叠一层 ArkWeb 页面层，一个标签页一个 `Web`，只有当前显示的那个可见，其余隐在原位。渲染层用 `native.browserShow`、`browserBounds`、`browserOccluded` 告诉壳侧显示哪个标签页、面板在哪、是否被遮住，壳侧再按同一份线路协议把标签页的变更回报给 core。页面拿不到任何回调进 native 的通道：壳侧只给它一个控制器，不为它注册 `javaScriptProxy`。
 
-手动验证：启动宿主后，用一个 WebSocket 客户端持 `~/.antumi/browser/host.json` 里的 token 接入桥并发一条 `status` 请求；没有应用接入时会收到「应用未连接」的错误，说明桥已在转发。
+手动验证：桥的文件只在有应用接入的期间存在，所以要先启动宿主、打开应用并等它进到看板，`~/.antumi/browser/host.json` 才会被写出来。这时用一个 WebSocket 客户端持文件里的 token 接入桥并发一条 `status` 请求，应用里的页面会回一条状态，说明桥在两个方向上都在转发。应用退出后文件随即删除，桥的端口也一并关闭。
 
 已知局限：
 
-- 智能体自动化方法（`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads`）不支持，桥一律回 `browser-unsupported`。
+- 智能体自动化方法（`snapshot`、`click`、`type`、`screenshot`、`console`、`downloads`、`devtools`、`plugin.session`）不支持，桥一律回 `browser-unsupported`。
+- 后端在远端时（设置里把 core 指到另一台机器的 SSH 后端）浏览器不可用：桥只在 `127.0.0.1` 上监听，握手文件也写在本地，远端的 core 两头都够不着。
 - 依赖系统弹窗的登录流程（如 OAuth）可能失败：这类窗口由页面自己拉起，壳侧不给它控制器。
 - 渲染层报来的坐标按 vp 直接使用，即假定一个 CSS 像素等于一个 vp，不做设备像素换算。
 - `tab.viewport` 只按比例缩放：把标签页按其固定尺寸等比居中放进面板，不做 ArkWeb 没有的设备指标覆盖。

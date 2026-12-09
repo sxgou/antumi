@@ -142,6 +142,55 @@ describe('browser bridge', () => {
     await closed
   })
 
+  // The first connection to leave is not necessarily the last app: a second one has already taken the
+  // app connection over, and the core link and the handshake file are the second one's to lose.
+  it('leaves the core connected and the file in place when a second app takes the app connection over', async () => {
+    const home = tempHome()
+    const bridge = await startBrowserBridge({ home })
+    bridges.push(bridge)
+    const first = await connect(browserHostUrl({ port: bridge.endpoint.port, token: bridge.endpoint.token }))
+    const file = await waitForFile(home)
+    if (file === null) throw new Error('the bridge never wrote the handshake file')
+    const core = await connect(browserHostUrl({ port: file.port, token: file.token }))
+
+    const second = await connect(browserHostUrl({ port: bridge.endpoint.port, token: bridge.endpoint.token }))
+    const closed = new Promise<void>((resolve) => { first.on('close', () => resolve()) })
+    first.close()
+    await closed
+    // A chance to tear the link down if it were going to.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(existsSync(bridgePath(home))).toBe(true)
+
+    // The core is still there, and the app that took over still reaches it.
+    const received = nextMessage(core)
+    second.send(JSON.stringify({ id: 7, result: { running: true } }))
+    expect(await received).toEqual({ id: 7, result: { running: true } })
+    // A reply back reaches the app that holds the connection, and not the one that left.
+    const answered = nextMessage(second)
+    core.send(JSON.stringify({ id: 8, method: 'status', params: {} }))
+    expect(await answered).toEqual({ id: 8, method: 'status', params: {} })
+  })
+
+  // Each side speaks one shape: a core sends requests, an app sends events and replies. A line in the
+  // other's shape is dropped rather than guessed at.
+  it('drops a line in the shape the other side sent it in', async () => {
+    const home = tempHome()
+    const bridge = await startBrowserBridge({ home })
+    bridges.push(bridge)
+    const app = await connect(browserHostUrl({ port: bridge.endpoint.port, token: bridge.endpoint.token }))
+    const file = await waitForFile(home)
+    if (file === null) throw new Error('the bridge never wrote the handshake file')
+    const core = await connect(browserHostUrl({ port: file.port, token: file.token }))
+
+    core.send(JSON.stringify({ event: 'tabs', tabs: [] }))
+    expect(await messageWithin(app, 150)).toBeNull()
+    // Nor does the core get an answer: an event is not a request, so there is nothing to answer to.
+    expect(await messageWithin(core, 150)).toBeNull()
+
+    app.send(JSON.stringify({ id: 1, method: 'status', params: {} }))
+    expect(await messageWithin(core, 150)).toBeNull()
+  })
+
   it('relays a request from core to the app, and the reply back', async () => {
     const home = tempHome()
     const bridge = await startBrowserBridge({ home })

@@ -28,7 +28,7 @@ export async function readHostFile(home?: string): Promise<HostFile | null> {
     let browser: { port: number; token: string } | undefined
     if ('browser' in value && typeof value.browser === 'object' && value.browser !== null) {
       const named = value.browser
-      if (typeof named.port === 'number' && Number.isInteger(named.port) && named.port > 0 && typeof named.token === 'string' && named.token !== '') {
+      if (typeof named.port === 'number' && Number.isInteger(named.port) && named.port >= 1 && named.port <= 65535 && typeof named.token === 'string' && named.token !== '') {
         browser = { port: named.port, token: named.token }
       }
     }

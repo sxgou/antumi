@@ -73,6 +73,8 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
   let webPort = 0
   // The browser bridge core and the app exchange the wire over; started once the web server is up.
   let bridge: BrowserBridge | null = null
+  // Filled once the web server is up, so a start that fails halfway still puts its port back.
+  let closeServer: (() => Promise<void>) | null = null
 
   // The handshake names the core the backend answers now, and where it runs when not here, so the
   // shell reaches previews the same way it reaches the page.
@@ -89,6 +91,11 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
     const listening = await listenWeb(options.webRoot, options.preferredWebPort, api)
     const { server, port } = listening
     webPort = port
+    // Keep-alive sockets would hold server.close() open while the next host already waits.
+    closeServer = async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
     bridge = await startBrowserBridge({ home: options.home, log: (l) => console.error(l) })
     const core = await publish()
     // A remote endpoint that moves (the server rebooted, its core restarted) is found by polling
@@ -104,9 +111,7 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
       // The port is still ours here, so a host.json naming it is this host's own file; a newer
       // host with another port keeps its own handshake.
       await removeHostFile(port, options.home)
-      // Keep-alive sockets would hold server.close() open while the next host already waits.
-      server.closeAllConnections()
-      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+      await closeServer()
       await bridge?.close()
       await lock.release()
     }
@@ -115,6 +120,8 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
     stop(children)
     backend.stop()
     await bridge?.close()
+    // A start that failed after the web server came up leaves its port behind otherwise.
+    if (closeServer !== null) await closeServer().catch(() => {})
     await lock.release()
     throw error
   }

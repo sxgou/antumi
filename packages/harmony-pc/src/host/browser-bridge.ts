@@ -63,16 +63,25 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
     const dir = path.dirname(browserFile)
     await mkdir(dir, { recursive: true, mode: 0o700 })
     const tmp = `${browserFile}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(tmp, JSON.stringify({ port: bridgePort, token: coreToken, pid: process.pid, protocolVersion: BROWSER_HOST_PROTOCOL_VERSION }), { mode: 0o600 })
-    // umask can narrow the mode writeFile asks for; the file must stay owner-only.
-    await chmod(tmp, 0o600)
-    await rename(tmp, browserFile)
+    try {
+      await writeFile(tmp, JSON.stringify({ port: bridgePort, token: coreToken, pid: process.pid, protocolVersion: BROWSER_HOST_PROTOCOL_VERSION }), { mode: 0o600 })
+      // umask can narrow the mode writeFile asks for; the file must stay owner-only.
+      await chmod(tmp, 0o600)
+      await rename(tmp, browserFile)
+    } catch (error) {
+      // A half-written file would be read as a bridge that never arrived.
+      await unlink(tmp).catch(() => {})
+      throw error
+    }
   }
 
+  // The port is as much a part of whose file this is as the pid: two bridges in one process, or a
+  // restarted one on the same pid, must not delete each other's handshake.
   async function removeBridgeFile(): Promise<void> {
     try {
       const current: unknown = JSON.parse(await readFile(browserFile, 'utf8'))
-      if (typeof current === 'object' && current !== null && 'pid' in current && typeof current.pid === 'number' && current.pid === process.pid) {
+      if (typeof current === 'object' && current !== null && 'pid' in current && typeof current.pid === 'number' && current.pid === process.pid
+        && 'port' in current && typeof current.port === 'number' && current.port === bridgePort) {
         await unlink(browserFile)
       }
     } catch {
@@ -93,6 +102,8 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
   // Core to app: a request the app must carry. An unknown method is refused before the app is told
   // anything, so the unsupported stays unsupported even once the shell grows a page.
   function handleFromCore(socket: WebSocket, text: string): void {
+    // A connection that has since been replaced by another holds nothing: its frames are not core's.
+    if (socket !== core) return
     let json: unknown
     try {
       json = JSON.parse(text)
@@ -118,6 +129,8 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
   }
 
   function handleFromApp(socket: WebSocket, text: string): void {
+    // Likewise a replaced app connection: the shell that holds the page now is the one core hears.
+    if (socket !== app) return
     let json: unknown
     try {
       json = JSON.parse(text)
@@ -162,19 +175,19 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
       if (role === 'core') handleFromCore(socket, text)
       else handleFromApp(socket, text)
     })
-    socket.on('error', () => {
-      if (role === 'core') {
-        if (core === socket) core = null
-      } else if (app === socket) {
-        app = null
-      }
+    // An error says nothing about who holds the connection now; leaving that to the close handler is
+    // what keeps a replaced socket's teardown from reaching the one that took its place.
+    socket.on('error', (error: Error) => {
+      log(`[browser-bridge] the ${role} socket errored: ${error.message}`)
     })
     socket.on('close', () => {
       if (role === 'core') {
         if (core === socket) core = null
         return
       }
-      if (app === socket) app = null
+      // A close of a connection an app has since replaced is not the last one leaving.
+      if (app !== socket) return
+      app = null
       // The last app leaving ends the handshake and the core link with it, so a core that reconnects
       // finds the bridge empty rather than a stale page.
       const gone = core
@@ -184,26 +197,37 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
     })
   })
 
+  // A shutdown owes nobody a graceful close: both peers reconnect on their own, and a frame in flight
+  // is worth nothing once the host stops. Terminating also frees the port at once.
+  function stop(): Promise<void> {
+    for (const client of wss.clients) client.terminate()
+    return new Promise<void>((done) => wss.close(() => done()))
+  }
+
   return new Promise((resolve, reject) => {
-    wss.on('error', reject)
+    let started = false
+    wss.on('error', (error: Error) => {
+      // An error after the bridge is up leaves it as it is; only one before that stops it coming up.
+      if (!started) void stop()
+      reject(error)
+    })
     wss.on('listening', () => {
       const address = wss.address()
       if (typeof address === 'string' || !address) {
+        void stop()
         reject(new Error('browser bridge socket has no port'))
         return
       }
       const { port } = address satisfies AddressInfo
       bridgePort = port
+      started = true
       resolve({
         endpoint: { port, token: appToken },
         close: async () => {
-          for (const socket of [core, app]) {
-            if (socket !== null) socket.close()
-          }
           core = null
           app = null
+          await stop()
           await removeBridgeFile()
-          await new Promise<void>((done) => wss.close(() => done()))
         }
       })
     })
