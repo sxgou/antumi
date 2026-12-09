@@ -35,7 +35,7 @@ function parseLock(content: string): Holder | null {
   const [pidText, start, ...version] = content.trim().split(/\s+/)
   const pid = Number(pidText)
   if (!Number.isInteger(pid) || pid <= 0) return null
-  return { pid, start: start === '-' ? '' : start, version: version.join(' ') }
+  return { pid, start: start !== undefined && start !== '-' ? start : '', version: version.join(' ') }
 }
 
 async function holderAlive(holder: Holder): Promise<boolean> {
