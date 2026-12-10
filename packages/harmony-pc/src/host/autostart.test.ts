@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 // The block the app writes into the user's ~/.zshrc; kept in plain TypeScript so it runs here.
-import { hasAutostart, withoutAutostart, withAutostart } from '../../entry/src/main/ets/host/Autostart'
+import { hasAutostart, hasIncompleteAutostart, withoutAutostart, withAutostart } from '../../entry/src/main/ets/host/Autostart'
 
 const EXISTING = 'export PATH="$HOME/bin:$PATH"\nalias ll="ls -l"\n'
 
@@ -68,11 +68,14 @@ describe('withAutostart', () => {
     expect(rc.match(/>>> antumi host autostart >>>/g)).toHaveLength(1)
   })
 
-  it('replaces an interrupted block instead of stacking a second one', () => {
+  it('leaves an interrupted block alone instead of dropping the text after it', () => {
     const broken = `${EXISTING}# >>> antumi host autostart >>>\nsetsid nohup sh`
-    const rc = withAutostart(broken)
-    expect(rc.match(/>>> antumi host autostart >>>/g)).toHaveLength(1)
-    expect(rc).toContain('--autostart')
+    expect(withAutostart(broken)).toBe(broken)
+  })
+
+  it('leaves an interrupted block alone even when text follows it', () => {
+    const broken = `${EXISTING}# >>> antumi host autostart >>>\nsetsid nohup sh\nexport KEPT=1\n`
+    expect(withAutostart(broken)).toBe(broken)
   })
 })
 
@@ -84,6 +87,14 @@ describe('hasAutostart', () => {
   })
 })
 
+describe('hasIncompleteAutostart', () => {
+  it('is true only for a start marker with no end marker', () => {
+    expect(hasIncompleteAutostart('# >>> antumi host autostart >>>')).toBe(true)
+    expect(hasIncompleteAutostart(withAutostart(EXISTING))).toBe(false)
+    expect(hasIncompleteAutostart(EXISTING)).toBe(false)
+  })
+})
+
 describe('withoutAutostart', () => {
   it('removes the block and leaves the rest of the file as it was', () => {
     const rc = withAutostart(EXISTING)
@@ -91,10 +102,9 @@ describe('withoutAutostart', () => {
     expect(withoutAutostart(EXISTING)).toBe(EXISTING)
   })
 
-  it('removes a truncated block whose end marker was never written', () => {
+  it('leaves a truncated block alone so the text after it survives', () => {
     const truncated = `${EXISTING}# >>> antumi host autostart >>>\nif [ -f "$HOME/.antumi/bin/antumi-host" ]; then\n  setsid nohup sh "$H`
-    const rc = withoutAutostart(truncated)
-    expect(rc).toBe(EXISTING)
+    expect(withoutAutostart(truncated)).toBe(truncated)
   })
 
   it('removes a block even when text was appended to its line', () => {

@@ -36,6 +36,13 @@ export function hasAutostart(rc: string): boolean {
   return start !== -1 && rc.indexOf(AUTOSTART_END, start) !== -1;
 }
 
+// A start marker with no end marker is a half-written block or a hand-edited one. Everything after
+// it may be the user's, so nothing is rewritten: the app leaves the file alone and says why.
+export function hasIncompleteAutostart(rc: string): boolean {
+  const start = rc.indexOf(AUTOSTART_START);
+  return start !== -1 && rc.indexOf(AUTOSTART_END, start) === -1;
+}
+
 // Appends the block, or replaces the one already there — a later version's block must reach a file
 // an earlier one wrote. Replacing a complete block with identical text returns the file unchanged.
 export function withAutostart(rc: string): string {
@@ -45,7 +52,7 @@ export function withAutostart(rc: string): string {
     return `${rc}${separator}${block()}`;
   }
   const end = rc.indexOf(AUTOSTART_END, start);
-  if (end === -1) return rc.slice(0, start) + block();
+  if (end === -1) return rc;
   const after = end + AUTOSTART_END.length;
   const tail = rc.startsWith('\n', after) ? after + 1 : after;
   return rc.slice(0, start) + block() + rc.slice(tail);
@@ -55,7 +62,7 @@ export function withoutAutostart(rc: string): string {
   const start = rc.indexOf(AUTOSTART_START);
   if (start === -1) return rc;
   const end = rc.indexOf(AUTOSTART_END, start);
-  if (end === -1) return rc.slice(0, start);
+  if (end === -1) return rc;
   const after = end + AUTOSTART_END.length;
   return rc.slice(0, start) + rc.slice(rc.startsWith('\n', after) ? after + 1 : after);
 }
