@@ -18,11 +18,19 @@ export interface HostBackend {
   host: string;
 }
 
+// Where the host's browser bridge listens, the same token the desktop main holds.
+export interface BrowserBridgeEndpoint {
+  port: number;
+  token: string;
+}
+
 export interface HostFile {
   webPort: number;
   core: CoreEndpoint;
   // Where the backend runs when not this machine; a malformed one is dropped, not trusted.
   backend?: HostBackend;
+  // Where the browser bridge listens, likewise dropped when malformed.
+  browser?: BrowserBridgeEndpoint;
 }
 
 const POLL_MS = 300;
@@ -44,7 +52,19 @@ export function readHostFile(home: string): HostFile | null {
     if (host.backend && host.backend.kind === 'ssh' && typeof host.backend.host === 'string' && host.backend.host !== '') {
       backend = { kind: 'ssh', host: host.backend.host };
     }
-    return backend === undefined ? { webPort: host.webPort, core: host.core } : { webPort: host.webPort, core: host.core, backend };
+    // A bridge the shell cannot parse is no bridge, and the rest of the handshake still stands.
+    let browser: BrowserBridgeEndpoint | undefined = undefined;
+    if (host.browser) {
+      const given = host.browser;
+      if (typeof given.port === 'number' && Number.isInteger(given.port) && given.port > 0
+        && typeof given.token === 'string' && given.token !== '') {
+        browser = { port: given.port, token: given.token };
+      }
+    }
+    const file: HostFile = { webPort: host.webPort, core: host.core };
+    if (backend !== undefined) file.backend = backend;
+    if (browser !== undefined) file.browser = browser;
+    return file;
   } catch (error) {
     // A half-written file is expected while the host starts; the next poll reads it whole.
   }

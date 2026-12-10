@@ -238,7 +238,14 @@ export async function openWebPage(url: string): Promise<void> {
     await rpc.call('browser.watchAll', {})
     return rpc.call('browser.newTab', { url })
   })
-  if (tab) showBrowserTab(tab.id, browserPanelScope(state))
+  if (tab) {
+    showBrowserTab(tab.id, browserPanelScope(state))
+    return
+  }
+  // A core that refused, or one that is not there, leaves the page nowhere to open. The Harmony shell
+  // has no window of its own to try in, so the system's browser takes it; a desktop failure stays
+  // visible as the error above rather than scattering the page.
+  if (window.antumi?.platform === 'ohos') window.open(url, '_blank', 'noreferrer')
 }
 
 // Follows every tab while the browser panel is up.

@@ -14,6 +14,8 @@ import { PreviewScheme, registerPreviewScheme } from '../host/PreviewScheme';
 import { externalUrlAllowed } from '../host/ExternalLink';
 import { ShellBridge } from '../shell/ShellBridge';
 import { userHome } from '../shell/Home';
+import { BrowserHost, BrowserOverlay } from '../browser/BrowserHost';
+import { BrowserStage } from '../browser/BrowserStage';
 import { Splash } from '../ui/Splash';
 
 // The shell exports the runtime into the user's home, then waits for a host. The host starts from a
@@ -33,6 +35,9 @@ window.antumi = {
   setTheme: (t) => Promise.resolve(native.setTheme(t)),
   setLanguage: (l) => Promise.resolve(native.setLanguage(l)),
   onFullScreenChange: () => () => {},
+  browserShow: (id) => Promise.resolve(native.browserShow(id === null || id === undefined ? '' : id)),
+  browserBounds: (rect) => Promise.resolve(native.browserBounds(JSON.stringify(rect))),
+  browserOccluded: (flag) => Promise.resolve(native.browserOccluded(flag)),
   backendAccess: () => askJson('/antumi/backend-access'),
   backendLocation: () => askJson('/antumi/backend-location'),
   setBackendLocation: (location) => fetch('/antumi/backend-location', {
@@ -81,6 +86,12 @@ function backendKey(host: HostFile): string {
   return host.backend === undefined ? '' : `${host.backend.kind}:${host.backend.host}`;
 }
 
+// Where the browser bridge listens, and the token that gets it in. '' is a host with no bridge to
+// follow, and a change of it means a new one to connect to.
+function browserKey(host: HostFile): string {
+  return host.browser === undefined ? '' : `${host.browser.port}:${host.browser.token}`;
+}
+
 @Entry
 @Component
 struct Index {
@@ -117,6 +128,11 @@ struct Index {
   private copiedTimer: number = -1;
   private startedAt: number = 0;
   private lostAt: number = 0;
+  // The shell's half of the browser bridge, and the tabs it holds. One for the life of the page: a tab
+  // outlives the stage that draws it, and a host that moves is followed on the same bridge.
+  private browserHost: BrowserHost | null = null;
+  // Where the bridge was last reached, so a host that moved is followed rather than reconnected twice.
+  private loadedBrowser: string = '';
 
   aboutToAppear(): void {
     // The scheme must be known to the web engine before any Web is built; the first one comes much
@@ -138,6 +154,8 @@ struct Index {
       clearTimeout(this.copiedTimer);
       this.copiedTimer = -1;
     }
+    const host = this.browserHost;
+    if (host !== null) host.stop();
   }
 
   // Granting or revoking in Settings does not restart the app; the check aboutToAppear made is
@@ -349,6 +367,37 @@ struct Index {
     }
   }
 
+  // One bridge for the life of the page, and the tabs it holds: a tab outlives the stage that draws
+  // it, and a host that moves is followed on the same bridge rather than starting a new one.
+  private browser(): BrowserHost {
+    const held = this.browserHost;
+    if (held !== null) return held;
+    const made = new BrowserHost(this.context());
+    this.browserHost = made;
+    return made;
+  }
+
+  // The renderer reports what the panel did, and the host is what draws it: an id that names no tab is
+  // the renderer putting the panel away.
+  private panelOverlay(): BrowserOverlay {
+    return new BrowserOverlay(this.browser());
+  }
+
+  // The bridge follows the host file, and only what moved: a new port or a new token is a new bridge to
+  // reach, and a host with none to reach leaves nothing connected.
+  //
+  // An unchanged key does not mean the bridge is up. A socket that died, or a connect that failed against a
+  // host that was not listening yet, leaves the same key behind with nothing on the other end of it, so
+  // an unchanged key that is not connected is a bridge to reach again, and the poll keeps reaching it.
+  private followBridge(host: HostFile): void {
+    const key = browserKey(host);
+    if (key === this.loadedBrowser && (key === '' || this.browser().connected())) return;
+    this.loadedBrowser = key;
+    const bridge = this.browser();
+    bridge.stop();
+    if (host.browser !== undefined) bridge.connect(host.browser);
+  }
+
   private load(host: HostFile): void {
     if (this.stage === Stage.Ready) return;
     if (this.starting) {
@@ -358,11 +407,12 @@ struct Index {
         console.error(`[antumi] could not return to the foreground: ${error.message}`);
       });
     }
-    this.bridge = new ShellBridge(this.context());
+    this.bridge = new ShellBridge(this.context(), this.panelOverlay());
     this.webOrigin = `http://127.0.0.1:${host.webPort}`;
     this.webUrl = `${this.webOrigin}/`;
     this.loadedWebPort = host.webPort;
     this.loadedBackend = backendKey(host);
+    this.followBridge(host);
     this.previewScheme.setTarget(this.webOrigin, host.backend !== undefined);
     this.hostLost = false;
     this.stage = Stage.Ready;
@@ -392,6 +442,9 @@ struct Index {
     this.hostLost = false;
     this.starting = false;
     this.reopenAttempts = 0;
+    // The bridge follows the host file on its own: a new port or a new token is a new bridge to reach,
+    // and none of that needs the page rebuilt to happen.
+    this.followBridge(host);
     // A moved backend (a switch the settings page asked for, live on the host) rebuilds the Web so
     // the page starts over on the new core, as a desktop switch restarts the app; a core that
     // moved within the same backend is followed by the page itself (its connection loop re-reads
@@ -402,6 +455,9 @@ struct Index {
     this.webOrigin = `http://127.0.0.1:${host.webPort}`;
     this.webUrl = `${this.webOrigin}/`;
     this.previewScheme.setTarget(this.webOrigin, host.backend !== undefined);
+    // The rebuild takes the page's Web away, and the panel layer drawn over it goes with it: a tab still
+    // shown on the old Web would otherwise float above the waiting screen.
+    this.panelOverlay().show(null);
     this.controller = new webview.WebviewController();
     this.webEpoch += 1;
   }
@@ -496,7 +552,7 @@ struct Index {
       .javaScriptProxy({
         object: this.bridge,
         name: 'native',
-        methodList: ['getCoreEndpoint', 'appVersion', 'setTheme', 'setLanguage', 'pickFolder', 'disableAutostart'],
+        methodList: ['getCoreEndpoint', 'appVersion', 'setTheme', 'setLanguage', 'pickFolder', 'disableAutostart', 'browserShow', 'browserBounds', 'browserOccluded'],
         controller: this.controller
       })
       .width('100%')
@@ -653,6 +709,9 @@ struct Index {
           } else {
             this.webPage()
           }
+          // The page layer sits over the renderer, at the size and place the renderer reported, and only
+          // while the renderer says it is there: a tab the renderer has put away draws nothing at all.
+          BrowserStage({ host: this.browserHost })
           if (this.hostLost) {
             // While a reopen is running or still has attempts left, the overlay is only a buffer:
             // no buttons, no commands, the web faintly holding its place behind the scrim.

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths } from '@antumi/protocol/node'
 
-export type HostFile = { webPort: number; core: CoreEndpoint; backend?: { kind: 'ssh'; host: string } }
+export type HostFile = { webPort: number; core: CoreEndpoint; backend?: { kind: 'ssh'; host: string }; browser?: { port: number; token: string } }
 
 function hostPath(home?: string): string {
   return path.join(antumiPaths(home).home, 'host.json')
@@ -26,7 +26,16 @@ export async function readHostFile(home?: string): Promise<HostFile | null> {
         backend = { kind: 'ssh', host: named.host }
       }
     }
-    return { webPort: value.webPort, core: core.data, ...(backend !== undefined ? { backend } : {}) }
+    // Where the browser bridge listens, likewise dropped when malformed: a bridge the shell cannot
+    // parse is no bridge, and the rest of the handshake still stands.
+    let browser: { port: number; token: string } | undefined
+    if ('browser' in value && typeof value.browser === 'object' && value.browser !== null) {
+      const named = value.browser
+      if (typeof named.port === 'number' && Number.isInteger(named.port) && named.port >= 1 && named.port <= 65535 && typeof named.token === 'string' && named.token !== '') {
+        browser = { port: named.port, token: named.token }
+      }
+    }
+    return { webPort: value.webPort, core: core.data, ...(backend !== undefined ? { backend } : {}), ...(browser !== undefined ? { browser } : {}) }
   } catch {
     return null
   }

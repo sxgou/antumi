@@ -6,9 +6,13 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
   },
+  "dependencies": {
+    "ws": "catalog:"
+  },
   "devDependencies": {
     "@antumi/protocol": "workspace:*",
     "@types/node": "catalog:",
+    "@types/ws": "catalog:",
     "esbuild": "0.25.12",
     "typescript": "catalog:",
     "vitest": "catalog:"
