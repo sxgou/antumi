@@ -86,7 +86,7 @@
 - **锁屏限制**：屏幕锁定时 `aa start` 被系统拒绝（Error 10106102，开发者模式不能自动解锁），链路无法拉起终端；解锁后靠应用的自动重试或手动「重新启动服务」恢复。
 - 安全注记：该端口是本机无鉴权的 shell 面（任何本地应用可达），属设备既有姿态；仓库只用固定命令，不传 token，不落盘输出。
 
-设计全文：`docs/superpowers/specs/2026-12-06-harmonyos-pc-hdcd-bridge-design.md`（待批准）。实现：`entry/src/main/ets/host/HdcProtocol.ts`（纯逻辑+测试）、`HdcdClient.ets`（socket + cryptoFramework）。
+实现：`entry/src/main/ets/host/HdcProtocol.ts`（纯逻辑+测试）、`HdcdClient.ets`（socket + cryptoFramework）。
 
 ## 需要系统侧提供什么（任意一条即可）
 
