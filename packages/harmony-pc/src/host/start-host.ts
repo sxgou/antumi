@@ -111,7 +111,7 @@ export async function startHost(options: HostOptions): Promise<Host | null> {
       // The port is still ours here, so a host.json naming it is this host's own file; a newer
       // host with another port keeps its own handshake.
       await removeHostFile(port, options.home)
-      await closeServer()
+      if (closeServer !== null) await closeServer()
       await bridge?.close()
       await lock.release()
     }

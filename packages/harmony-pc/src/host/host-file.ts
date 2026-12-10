@@ -29,9 +29,11 @@ export async function readHostFile(home?: string): Promise<HostFile | null> {
     // Where the browser bridge listens, likewise dropped when malformed: a bridge the shell cannot
     // parse is no bridge, and the rest of the handshake still stands.
     let browser: { port: number; token: string } | undefined
-    if ('browser' in value && typeof value.browser === 'object' && value.browser !== null) {
+    if ('browser' in value) {
       const named = value.browser
-      if (typeof named.port === 'number' && Number.isInteger(named.port) && named.port >= 1 && named.port <= 65535 && typeof named.token === 'string' && named.token !== '') {
+      if (typeof named === 'object' && named !== null && 'port' in named && 'token' in named &&
+        typeof named.port === 'number' && Number.isInteger(named.port) && named.port >= 1 && named.port <= 65535 &&
+        typeof named.token === 'string' && named.token !== '') {
         browser = { port: named.port, token: named.token }
       }
     }

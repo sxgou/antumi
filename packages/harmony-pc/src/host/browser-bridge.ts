@@ -117,7 +117,7 @@ export async function startBrowserBridge(options: { home: string; log?: (line: s
       return
     }
     const { id, method } = request.data
-    if (!SUPPORTED.has(method)) {
+    if (!SUPPORTED_METHODS.has(method)) {
       reply(socket, errorLine(id, 'browser-unsupported', '鸿蒙版的浏览器暂不支持这一操作'))
       return
     }
