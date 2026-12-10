@@ -1,15 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { backendToStart, coreGone, daemonPresence, daemonToStart, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
 import { writeCoreEndpoint } from './core-endpoint'
-import { DAEMON_PROTOCOL_VERSION } from './daemon-protocol'
-import { writeDaemonEndpoint } from './daemon-endpoint'
 import { antumiPaths } from './paths'
 
 const APP = '2.0.0'
@@ -60,7 +57,6 @@ type FakeDaemon = {
 // and events in between.
 async function fakeDaemon(fake: FakeDaemon): Promise<{ asked: string[] }> {
   const asked: string[] = []
-  const token = randomBytes(32).toString('hex')
   const sockets = new Set<net.Socket>()
   const server = net.createServer((socket) => {
     sockets.add(socket)
@@ -72,9 +68,7 @@ async function fakeDaemon(fake: FakeDaemon): Promise<{ asked: string[] }> {
       const lines = buffered.split('\n')
       buffered = lines.pop() ?? ''
       for (const line of lines) {
-        const { id, method, params, token: presented } = JSON.parse(line)
-        // Core's token is the only way in, as with the real daemon.
-        if (presented !== token) continue
+        const { id, method, params } = JSON.parse(line)
         asked.push(method)
         socket.write(`${JSON.stringify({ event: 'exit', sessionId: 'other', exitCode: 0 })}\n`)
         const reply = (body: object) => socket.write(`${JSON.stringify({ id, ...body })}\n`)
@@ -94,16 +88,8 @@ async function fakeDaemon(fake: FakeDaemon): Promise<{ asked: string[] }> {
       }
     })
   })
-  server.listen(0, '127.0.0.1')
+  server.listen(antumiPaths(home).daemonSocket)
   await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('no port')
-  await writeDaemonEndpoint({
-    protocolVersion: DAEMON_PROTOCOL_VERSION,
-    port: address.port,
-    token,
-    pid: fake.pid ?? process.pid
-  }, antumiPaths(home).daemonEndpoint)
   cleanup.push(() => new Promise((resolve) => {
     for (const each of sockets) each.destroy()
     server.close(() => resolve(undefined))
@@ -123,26 +109,19 @@ async function fakeCore(version: string | undefined, pid: number, listening = tr
   await writeCoreEndpoint({ port: address.port, token: 't', pid, protocolVersion: 1, ...(version === undefined ? {} : { version }) }, home)
 }
 
-// An endpoint file naming a port nothing listens on, as a daemon killed outright leaves it.
-async function staleEndpoint(): Promise<void> {
-  const server = net.createServer()
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('no port')
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  await writeDaemonEndpoint({
-    protocolVersion: DAEMON_PROTOCOL_VERSION,
-    port: address.port,
-    token: randomBytes(32).toString('hex'),
-    pid: process.pid
-  }, antumiPaths(home).daemonEndpoint)
+// A socket file no daemon listens on any more, as one killed outright leaves it.
+async function staleSocket(): Promise<void> {
+  const socketPath = antumiPaths(home).daemonSocket
+  const script = `require('node:net').createServer().listen(${JSON.stringify(socketPath)}, () => process.stdout.write('ready'))`
+  const proc = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] })
+  if (!proc.stdout) throw new Error('child did not start')
+  await once(proc.stdout, 'data')
+  proc.kill('SIGKILL')
+  await once(proc, 'exit')
+  cleanup.push(() => rm(socketPath, { force: true }))
 }
 
-// An endpoint file no one can make sense of: neither there nor provably gone.
-async function unreadableEndpoint(): Promise<void> {
-  await writeFile(antumiPaths(home).daemonEndpoint, '{"port":')
-}
+const asRoot = process.getuid?.() === 0
 
 describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
   describe('runningCore', () => {
@@ -191,17 +170,18 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await daemonPresence(home)).toBe('there')
     })
 
-    it('is gone when nothing listens on the recorded port', async () => {
-      await staleEndpoint()
+    it('is gone when nothing listens on the socket', async () => {
+      await staleSocket()
       expect(await daemonPresence(home)).toBe('gone')
     })
 
-    it('is gone without an endpoint file', async () => {
+    it('is gone without a socket file', async () => {
       expect(await daemonPresence(home)).toBe('gone')
     })
 
-    it('is unknown when the endpoint file cannot be understood', async () => {
-      await unreadableEndpoint()
+    it.skipIf(asRoot)('is unknown when the socket cannot be reached for another reason', async () => {
+      await fakeDaemon({ version: APP })
+      await chmod(antumiPaths(home).daemonSocket, 0o000)
       expect(await daemonPresence(home)).toBe('unknown')
     })
   })
@@ -248,8 +228,8 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await daemonToStart(APP, home)).toBe(true)
     })
 
-    it('is true when no daemon serves the recorded port any more, as after a crash', async () => {
-      await staleEndpoint()
+    it('is true when no daemon serves the socket any more, as after a crash', async () => {
+      await staleSocket()
       expect(await daemonToStart(APP, home)).toBe(true)
     })
 
@@ -258,8 +238,9 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await daemonToStart(APP, home)).toBe(false)
     })
 
-    it('is false when the endpoint cannot be shown to be gone', async () => {
-      await unreadableEndpoint()
+    it.skipIf(asRoot)('is false when the socket cannot be shown to be gone', async () => {
+      await fakeDaemon({ version: APP })
+      await chmod(antumiPaths(home).daemonSocket, 0o000)
       expect(await daemonToStart(APP, home)).toBe(false)
     })
   })
@@ -352,7 +333,7 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await gone(core.proc)).toBe(true)
     })
 
-    it('waits on the endpoint for a daemon that gives no pid', async () => {
+    it('waits on the socket for a daemon that gives no pid', async () => {
       await fakeDaemon({ version: APP })
       expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: true })
       expect(await daemonPresence(home)).toBe('gone')
@@ -376,8 +357,9 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
       expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null, process: 'daemon' })
     })
 
-    it('cannot tell when the endpoint is neither there nor gone', async () => {
-      await unreadableEndpoint()
+    it.skipIf(asRoot)('cannot tell when the daemon socket is neither there nor gone', async () => {
+      await fakeDaemon({ version: APP })
+      await chmod(antumiPaths(home).daemonSocket, 0o000)
       expect(await stopBackendForInstall(APP, home)).toEqual({ stopped: false, blockers: null, process: 'daemon' })
     })
 
@@ -390,7 +372,7 @@ describe.skipIf(process.platform === 'win32')('backend lifecycle', () => {
   })
 })
 
-// Every daemon here listens on loopback TCP, using only this test's temporary home.
+// Exercise the Windows named pipe as well as Unix sockets, using only this test's temporary home.
 describe('stopping confirmed sessions for an update', () => {
   it('waits for normal exit, escalates only survivors, then retires the daemon', async () => {
     const stops: string[] = []

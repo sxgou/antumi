@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { DAEMON_PROTOCOL_VERSION } from './daemon-protocol'
@@ -6,6 +7,9 @@ export function antumiHome(env: NodeJS.ProcessEnv = process.env, homedir: string
   return env.ANTUMI_HOME ? path.resolve(env.ANTUMI_HOME) : path.join(homedir, '.antumi')
 }
 
+// sun_path is 104 bytes on macOS and 108 on Linux; leave headroom.
+const MAX_SOCKET_PATH_BYTES = 100
+
 export type AntumiPaths = {
   home: string
   database: string
@@ -13,10 +17,7 @@ export type AntumiPaths = {
   worktrees: string
   // Every folder worktrees were laid out under, the user's picks among them, so none is lost track of.
   worktreeRoots: string
-  // Where the daemon says it listens and with which token; owner-only.
-  daemonEndpoint: string
-  // Taken by a starting daemon so two cannot serve the same home.
-  daemonLock: string
+  daemonSocket: string
   // Task source instances and their settings; no secrets.
   sourcesConfig: string
   // Credential records for task sources; owner-only.
@@ -56,8 +57,7 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     coreEndpoint: path.join(home, 'core.json'),
     worktrees: path.join(home, 'worktrees'),
     worktreeRoots: path.join(home, 'worktree-roots.json'),
-    daemonEndpoint: path.join(home, `daemon-v${DAEMON_PROTOCOL_VERSION}.json`),
-    daemonLock: path.join(home, `daemon-v${DAEMON_PROTOCOL_VERSION}.lock`),
+    daemonSocket: daemonSocketPath(home),
     sourcesConfig: path.join(home, 'sources.json'),
     credentials: path.join(home, 'credentials.json'),
     awakeConfig: path.join(home, 'awake.json'),
@@ -75,4 +75,29 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     projectTrust: path.join(home, 'project-trust.json'),
     workbuddyPlugins: path.join(home, 'workbuddy-plugins')
   }
+}
+
+// HarmonyOS PC's home is shared over hmdfs, which refuses socket files; the app sandbox takes one.
+// Host, core and daemon run in the same shell context, so the path means the same to all of them.
+const OPENHARMONY_SOCKET_DIR = '/data/storage/el2/base/files/antumi'
+
+// process.platform reports 'openharmony' on HarmonyOS PC, a value Node's own types do not list.
+export function isOpenHarmony(platform: string = process.platform): boolean {
+  return platform === 'openharmony'
+}
+
+// Versioned name lets an old daemon keep serving its PTYs while a new one starts.
+function daemonSocketPath(home: string): string {
+  const name = `daemon-v${DAEMON_PROTOCOL_VERSION}`
+  const suffix = createHash('sha256').update(home).digest('hex').slice(0, 12)
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\antumi-${name}-${suffix}`
+  }
+  if (isOpenHarmony()) {
+    return path.join(OPENHARMONY_SOCKET_DIR, `${name}-${suffix}.sock`)
+  }
+  const inHome = path.join(home, `${name}.sock`)
+  return Buffer.byteLength(inHome) <= MAX_SOCKET_PATH_BYTES
+    ? inHome
+    : path.join(os.tmpdir(), `antumi-${name}-${suffix}.sock`)
 }

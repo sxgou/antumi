@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DAEMON_PROTOCOL_VERSION, antumiPaths } from '@antumi/protocol/node'
+import { antumiPaths } from '@antumi/protocol/node'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readHostFile, type HostFile } from './host-file'
 import { startHost, type Host } from './start-host'
@@ -63,8 +63,7 @@ describe('startHost', () => {
         STUB_VERSION,
         STUB_PROTOCOL_VERSION: '1',
         STUB_CORE_FILE: paths.coreEndpoint,
-        STUB_DAEMON_ENDPOINT: paths.daemonEndpoint,
-        STUB_DAEMON_PROTOCOL_VERSION: String(DAEMON_PROTOCOL_VERSION),
+        STUB_DAEMON_SOCKET: paths.daemonSocket,
         STUB_SPAWN_LOG: logPath
       }
     }
