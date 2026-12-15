@@ -31,6 +31,15 @@ Apply them with:
 python3 scripts/patch-macos12.py
 ```
 
+## SSH remote servers and WSL
+
+The SSH remote backend (`docs/REMOTE.md`) needs the Linux backend archives in
+`packages/desktop/build/linux-backend/`, packed on Linux by upstream CI. A
+macOS-only build without them simply offers neither SSH remote nor WSL. For a
+local build, copy `Contents/Resources/linux-backend` from the official
+0.23.3-beta.1 macOS DMG into `packages/desktop/build/linux-backend/` before
+packaging; the folder is ignored by git and stays in this workspace.
+
 ## Compatibility checks
 
 - Electron 43.9.1, Mach-O `minos` 12.0.

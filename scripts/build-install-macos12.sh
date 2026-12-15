@@ -20,6 +20,9 @@ echo "== 4/6 build renderer/plugins =="
 npx --yes pnpm@12.5.1 --filter @antumi/desktop run build
 
 echo "== 5/6 bundle backend + package =="
+if [ ! -d packages/desktop/build/linux-backend ]; then
+  echo "WARN: packages/desktop/build/linux-backend is missing; SSH remote and WSL will not be offered." >&2
+fi
 node packages/desktop/scripts/bundle-backend.mjs --platform darwin
 cd packages/desktop
 CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder --mac --x64 --publish never
