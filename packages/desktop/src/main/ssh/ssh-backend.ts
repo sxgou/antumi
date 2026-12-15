@@ -1,5 +1,5 @@
 import type { CoreEndpoint } from '@antumi/protocol'
-import type { SshBackendProblem } from '../../shared/backend-location'
+import type { SshBackendProblem, SshStartupStage } from '../../shared/backend-location'
 import { linuxArch, type LinuxArch } from '../linux-backend/bundled-archive'
 import {
   backendFolder,
@@ -13,6 +13,7 @@ import {
 } from '../linux-backend/linux-backend'
 import type { LinuxResult, LinuxTarget } from '../linux-backend/linux-target'
 import type { FetchNode } from '../linux-backend/managed-node'
+import { installPhoneHelper } from '../linux-backend/phone-helper'
 import { runOverSsh, spawnOverSsh, sshExecutable, type SshHost } from './ssh-command'
 
 // Daemon and core on a server reached over SSH (docs/REMOTE.md): what the connection and the server
@@ -34,6 +35,7 @@ export type SshBackendOptions = {
   allowSharedStorage?: boolean
   startWaitMs?: number
   exitGraceMs?: number
+  report?: (stage: SshStartupStage) => void
 }
 
 export type SshBackendStart = { ok: true; place: SshBackendPlace; endpoint: CoreEndpoint } | { ok: false; problem: SshBackendProblem }
@@ -128,6 +130,7 @@ export function parseProbe(stdout: string): ServerProbe | null {
 // Node new enough. Nothing is installed or started by asking.
 export async function findSshBackendPlace(options: SshBackendOptions): Promise<{ ok: true; place: SshBackendPlace; archive: LinuxBackendArchive } | { ok: false; problem: SshBackendProblem }> {
   const problem = (found: SshBackendProblem) => ({ ok: false as const, problem: found })
+  options.report?.('probe')
   if (!sshExecutable(options.host)) return problem({ kind: 'ssh-unavailable' })
   const target = sshTarget(options.host, options.destination)
   const probed = await target.run(['/bin/sh', '-c', PROBE_SCRIPT])
@@ -140,7 +143,8 @@ export async function findSshBackendPlace(options: SshBackendOptions): Promise<{
   const archive = arch ? await options.archive(arch) : null
   if (!archive) return problem({ kind: 'arch', arch: probe.arch })
   if (probe.endsSessions) return problem({ kind: 'linger' })
-  const found = await findLinuxBackendPlace(target, backendFolder(options.version, archive), { arch: linuxArch(probe.arch) ?? undefined, fetchNode: options.fetchNode ?? null })
+  options.report?.('node')
+  const found = await findLinuxBackendPlace(target, backendFolder(options.version, archive), { arch: linuxArch(probe.arch) ?? undefined, fetchNode: options.fetchNode ?? null, ...(options.report ? { report: options.report } : {}) })
   if (!found.ok) return found
   return { ok: true, place: { ...found.place, destination: options.destination }, archive }
 }
@@ -159,15 +163,22 @@ export async function ensureSshBackend(options: SshBackendOptions): Promise<SshB
   const found = await findSshBackendPlace(options)
   if (!found.ok) return found
   const { place, archive } = found
+  const target = sshTarget(options.host, place.destination)
   const started = await ensureLinuxBackend({
-    target: sshTarget(options.host, place.destination),
+    target,
     place,
     version: options.version,
     archive,
     where: ` on ${place.destination}`,
     keepNewer: true,
+    ...(options.report ? { report: options.report } : {}),
     ...(options.startWaitMs === undefined ? {} : { startWaitMs: options.startWaitMs }),
     ...(options.exitGraceMs === undefined ? {} : { exitGraceMs: options.exitGraceMs })
   })
-  return started.ok ? { ok: true, place, endpoint: started.endpoint } : started
+  if (!started.ok) return started
+  // Best effort: the helper is what lets a phone start this backend and pair over SSH. It is
+  // written only for SSH backends, not for WSL, where no phone can reach it.
+  await installPhoneHelper(target, place).catch(() => false)
+  options.report?.('tunnel')
+  return { ok: true, place, endpoint: started.endpoint }
 }

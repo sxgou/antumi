@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ModelProviderId } from './model-provider-id'
 import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
+import { cronOccurrence, MAX_CRON_LENGTH, parseCron } from './cron'
 import { ScheduledRun } from './schedule'
 import { AGENT_KINDS, MAX_TASK_REPOS } from './task'
 
@@ -13,6 +14,8 @@ const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const Weekday = z.number().int().min(0).max(6)
 const HourlyMinute = z.number().int().min(0).max(59)
 
+export const CronExpression = z.string().max(MAX_CRON_LENGTH)
+
 export const RoutineSchedule = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('hourly'),
@@ -22,10 +25,16 @@ export const RoutineSchedule = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('daily'), time: Time }),
   z.object({ kind: z.literal('weekdays'), time: Time }),
   z.object({ kind: z.literal('weekly'), days: z.array(Weekday).min(1).max(7), time: Time }),
+  z.object({ kind: z.literal('cron'), expression: CronExpression }),
   // Only when the user starts it by hand.
   z.object({ kind: z.literal('manual') })
 ])
 export type RoutineSchedule = z.infer<typeof RoutineSchedule>
+
+export { MAX_CRON_LENGTH }
+export const CRON_PREVIEW_COUNT = 5
+export const CronPreview = z.object({ timeZone: z.string(), checkedAt: z.number(), times: z.array(z.number()).max(CRON_PREVIEW_COUNT) })
+export type CronPreview = z.infer<typeof CronPreview>
 
 // 'auto': whichever installed agent has quota when the run comes due.
 export const RoutineAgent = z.enum([...AGENT_KINDS, 'auto'])
@@ -98,7 +107,12 @@ export type Routine = z.infer<typeof Routine>
 export const RoutineSummary = Routine.pick({
   id: true, title: true, enabled: true, schedule: true, nextRunAt: true,
   conversationMode: true, conversationId: true, lastRun: true
-}).extend({ lastRun: ScheduledRun.omit({ result: true }).nullable() })
+}).extend({
+  lastRun: ScheduledRun.omit({ result: true }).nullable(),
+  // The saved agent it runs as, null for a bare agent's: a phone lists it on that agent's page
+  // without being sent what it is told to do. Older cores leave it out.
+  profileId: z.string().uuid().nullable().optional()
+})
 export type RoutineSummary = z.infer<typeof RoutineSummary>
 
 // Parsed one by one, so a routine a newer core describes differently drops alone.
@@ -142,7 +156,7 @@ function validHourly(every: number): boolean {
 // Every time the schedule names on the day `offset` days from `from`, ascending.
 function timesOn(schedule: RoutineSchedule, from: Date, offset: number): number[] {
   const day = (hour: number, minute: number) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + offset, hour, minute, 0, 0).getTime()
-  if (schedule.kind === 'manual') return []
+  if (schedule.kind === 'manual' || schedule.kind === 'cron') return []
   if (schedule.kind === 'hourly') {
     const minute = schedule.minute ?? 0
     if (!validHourly(schedule.every) || !HourlyMinute.safeParse(minute).success) return []
@@ -159,6 +173,10 @@ function timesOn(schedule: RoutineSchedule, from: Date, offset: number): number[
 
 // The first time the schedule names strictly after `after`; null when it names none.
 export function nextOccurrence(schedule: RoutineSchedule, after: number): number | null {
+  if (schedule.kind === 'cron') {
+    const cron = parseCron(schedule.expression)
+    return cron ? cronOccurrence(cron, after, 1) : null
+  }
   const from = new Date(after)
   for (let offset = 0; offset <= DAYS_AHEAD; offset++) {
     const found = timesOn(schedule, from, offset).find((time) => time > after)
@@ -170,6 +188,10 @@ export function nextOccurrence(schedule: RoutineSchedule, after: number): number
 // The last time the schedule names at or before `at`: the one a machine that slept through
 // several makes up for.
 export function latestOccurrenceAtOrBefore(schedule: RoutineSchedule, at: number): number | null {
+  if (schedule.kind === 'cron') {
+    const cron = parseCron(schedule.expression)
+    return cron ? cronOccurrence(cron, at, -1) : null
+  }
   const from = new Date(at)
   for (let offset = 0; offset >= -DAYS_AHEAD; offset--) {
     const found = timesOn(schedule, from, offset).findLast((time) => time <= at)

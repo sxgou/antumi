@@ -56,6 +56,11 @@ contextBridge.exposeInMainWorld('antumi', {
     return () => ipcRenderer.removeListener('antumi:full-screen', handler)
   },
   getCoreEndpoint: (): Promise<unknown> => ipcRenderer.invoke('antumi:core-endpoint'),
+  onCoreReady: (listener: (endpoint: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, endpoint: unknown) => listener(endpoint)
+    ipcRenderer.on('antumi:core-ready', handler)
+    return () => ipcRenderer.removeListener('antumi:core-ready', handler)
+  },
   appVersion: (): Promise<unknown> => ipcRenderer.invoke('antumi:app-version'),
   wallpaperGet: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-get'),
   wallpaperPick: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-pick'),
@@ -92,6 +97,7 @@ contextBridge.exposeInMainWorld('antumi', {
   setTheme: (theme: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-theme', theme),
   revealFile: (candidates: string[]): Promise<unknown> => ipcRenderer.invoke('antumi:reveal-file', candidates),
   openFile: (path: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-file', path),
+  trashNativeRuleFile: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:trash-native-rule-file', request),
   // Where a file dropped on the window is on disk; empty for one that is not a file there.
   // As core names it: a backend in a WSL distro reads this machine's files under /mnt, and main
   // knows which backend this is.
@@ -104,17 +110,31 @@ contextBridge.exposeInMainWorld('antumi', {
   localPathForFile: (file: File): string => webUtils.getPathForFile(file),
   putDropped: (path: string): Promise<unknown> => ipcRenderer.invoke('antumi:put-dropped', path),
   backendLocation: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location'),
+  sshStartup: (): Promise<unknown> => ipcRenderer.invoke('antumi:ssh-startup'),
+  onSshStartup: (listener: (progress: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, progress: unknown) => listener(progress)
+    ipcRenderer.on('antumi:ssh-startup', handler)
+    return () => ipcRenderer.removeListener('antumi:ssh-startup', handler)
+  },
   backendAccess: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-access'),
-  setBackendLocation: (location: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location-set', location),
+  setBackendLocation: (location: unknown, target?: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location-set', location, target),
   setBackendServerSaved: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-server-saved', request),
   openWithApps: (): Promise<unknown> => ipcRenderer.invoke('antumi:open-with-apps'),
   openWith: (path: string, app: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-with', path, app),
   notify: (notice: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:notify', notice),
+  watchedBackendEndpoint: (): Promise<unknown> => ipcRenderer.invoke('antumi:watched-backend-endpoint'),
+  takePendingOpen: (): Promise<unknown> => ipcRenderer.invoke('antumi:take-pending-open'),
   setBadge: (count: number): Promise<unknown> => ipcRenderer.invoke('antumi:set-badge', count),
   onNotificationClick: (listener: (target: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, target: unknown) => listener(target)
     ipcRenderer.on('antumi:notification-click', handler)
     return () => ipcRenderer.removeListener('antumi:notification-click', handler)
+  },
+  // A notification from the backend left behind: where it is, and what it wants opened.
+  onWatchedNotificationClick: (listener: (click: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, click: unknown) => listener(click)
+    ipcRenderer.on('antumi:watched-notification-click', handler)
+    return () => ipcRenderer.removeListener('antumi:watched-notification-click', handler)
   },
   // The card of waiting requests: the main window asks for it, the card lays itself out.
   requestPopup: (wanted: boolean): Promise<unknown> => ipcRenderer.invoke('antumi:request-popup', wanted),

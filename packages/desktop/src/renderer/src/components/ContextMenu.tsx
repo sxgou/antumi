@@ -29,7 +29,7 @@ export function originScrollers(origin: Nested | null | undefined): ReadonlySet<
 }
 
 const EDGE = 8
-const ITEMS = ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled), :scope > :not([role="menu"]) > [data-menu-group] > [role^="menuitem"]:not(:disabled)'
+const ITEMS = ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled), :scope > .menu-row > [role^="menuitem"]:not(:disabled), :scope > :not([role="menu"]) > [data-menu-group] > [role^="menuitem"]:not(:disabled)'
 
 // IME candidate selection uses ArrowDown/ArrowUp/Escape; the menu must not steal them mid-composition.
 export function shouldHandleMenuKey(event: { isComposing?: boolean; keyCode?: number }): boolean {

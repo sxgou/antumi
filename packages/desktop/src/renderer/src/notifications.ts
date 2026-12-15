@@ -1,10 +1,12 @@
 import type { AutoInvestigationRun } from '@antumi/protocol'
 import { quotaAlertText } from '@antumi/protocol'
 import { getLocale, t } from './i18n'
-import { attentionCount, noticesBetween, unseenConversations } from './attention'
+import { attentionCount, noticesBetween, unseenConversations, type Notice } from './attention'
 import { openConversationTarget, openUsageCard, setSettingsOpen, selectTask, setInboxOpen, setInboxTab, setInspectorOpen, setRoutinesOpen, setTaskInspectorTab, useCore } from './core-store'
 import { prNoticesBetween } from './pr-notices'
-import { canNotify, canShowDesktopPet, canShowIsland, canShowRequestPopup, notify, onNotificationClick, setBadge, setRequestPopupMode, tellRequestPopupAttention, wantRequestPopup } from './desktop-bridge'
+import { canNotify, canShowDesktopPet, canShowIsland, canShowRequestPopup, notify, onNotificationClick, onWatchedNotificationClick, setBackendLocation, setBadge, setRequestPopupMode, takePendingOpen, tellRequestPopupAttention, wantRequestPopup } from './desktop-bridge'
+import { useBackendLocation } from './backend-location-state'
+import { confirmSwitch } from './components/BackendLocationSettings'
 import { inboxNoticesBetween } from './inbox-news'
 import { currentInstalledAgents } from './installed-agents'
 import { usePreferences, type Preferences } from './preferences'
@@ -22,6 +24,28 @@ import { expiredQuestion, noticeTarget, runNotice, runStopNotice } from './sourc
 // outside React, so a change is told of once however many views show it.
 export function startNotifications(): void {
   startRequestPopup()
+  // Where a notification click leads. A notification from a backend this window was not on hands
+  // its target over when the window gets there, so the same opening serves both.
+  const openTarget = (target: Notice['target']): void => {
+    // A task from a backend the window was not on may have gone by the time it gets there.
+    if (target.kind === 'task' && !useCore.getState().tasks[target.id]) return
+    if (target.kind === 'task') selectTask(target.id)
+    else if (target.kind === 'pullRequest') { selectTask(target.taskId); setInspectorOpen(true); setTaskInspectorTab('pullRequest') }
+    else if (target.kind === 'conversation') openConversationTarget(target.id)
+    else if (target.kind === 'providers') setSettingsOpen(true, 'model-providers')
+    else if (target.kind === 'usage') openUsageCard(target.agent)
+    else if (target.kind === 'inbox') {
+      setInboxOpen(true)
+      setInboxTab(target.key)
+    } else setRoutinesOpen(true, 'routines')
+  }
+  // The switch already restarted the app; the target is waiting in main once core answers.
+  let pendingTaken = false
+  useCore.subscribe((next) => {
+    if (pendingTaken || next.connection !== 'connected') return
+    pendingTaken = true
+    void takePendingOpen().then((target) => { if (target) openTarget(target) })
+  })
   if (!canNotify()) return
   const toldTurns = new Set<string>()
   const toldFailures = new Set<string>()
@@ -63,7 +87,7 @@ export function startNotifications(): void {
     } else if (changed && !stopped) tellRework([changed])
     // Back in touch with core: what it did on its own meanwhile, or while the app was closed.
     if (next.connection === 'connected' && prev.connection !== 'connected' && next.rpc?.features.includes('source-rework')) void catchUpRework(next)
-    if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks) && away) {
+    if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.squadRuns !== prev.squadRuns) && away) {
       for (const notice of noticesBetween(prev, next, !popupOn(), !islandUp())) {
         if (notice.turnKey) {
           if (toldTurns.has(notice.turnKey)) continue
@@ -93,16 +117,14 @@ export function startNotifications(): void {
     }
     prev = next
   })
-  onNotificationClick((target) => {
-    if (target.kind === 'task') selectTask(target.id)
-    else if (target.kind === 'pullRequest') { selectTask(target.taskId); setInspectorOpen(true); setTaskInspectorTab('pullRequest') }
-    else if (target.kind === 'conversation') openConversationTarget(target.id)
-    else if (target.kind === 'providers') setSettingsOpen(true, 'model-providers')
-    else if (target.kind === 'usage') openUsageCard(target.agent)
-    else if (target.kind === 'inbox') {
-      setInboxOpen(true)
-      setInboxTab(target.key)
-    } else setRoutinesOpen(true, 'routines')
+  onNotificationClick(openTarget)
+  // A notification from the backend left behind: bring the window there only once the user agrees,
+  // as a switch from the picker does. The target rides the restart that follows.
+  onWatchedNotificationClick(({ location, target }) => {
+    void (async () => {
+      if (!await confirmSwitch(location, useBackendLocation.getState().state ?? undefined)) return
+      await setBackendLocation(location, target)
+    })()
   })
 }
 

@@ -2,6 +2,7 @@ import { t } from './i18n'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { Conversation, ListeningPort, PortList, RpcConnection, Task, Terminal } from '@antumi/protocol'
+import { browserPanelScope } from './browser-state'
 import { perform, showBrowserPanel, showBrowserTab, useCore } from './core-store'
 
 export const usePorts = create<{ list: PortList; loading: boolean }>()(() => ({ list: { ports: [], problem: null }, loading: true }))
@@ -58,6 +59,7 @@ export function portGroups(ports: readonly ListeningPort[], tasks: Record<string
 }
 
 export async function openPort(port: ListeningPort): Promise<void> {
+  const scope = browserPanelScope(useCore.getState())
   showBrowserPanel(null)
   const tab = await perform(async (rpc) => {
     const url = portUrl(port)
@@ -67,7 +69,7 @@ export async function openPort(port: ListeningPort): Promise<void> {
       ? rpc.call('browser.userNavigate', { tabId: existing.id, to: { history: 'reload' } })
       : rpc.call('browser.newTab', { ...(port.conversationId ? { conversationId: port.conversationId } : {}), url })
   })
-  if (tab) showBrowserTab(tab.id)
+  if (tab) showBrowserTab(tab.id, scope)
 }
 
 export async function stopPort(port: ListeningPort): Promise<boolean> {

@@ -2,7 +2,7 @@ import { SourceUpdatesPanel, SourceCommentBadge } from './SourceUpdatesPanel'
 import { PullRequestChip } from './PullRequestChip'
 import { livePullRequests, usePullRequests } from '../pull-requests'
 import { getLocale, localized, t, tr } from '../i18n'
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { conversationProject, sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type ItemOrigin, type LineageNode, type OriginKind, type Task } from '@antumi/protocol'
 import { openBeside, selectConversation, selectDiscussion, selectTask, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
 import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemOrigin, itemShown, itemSourceKey, itemTitle, shownFamilies, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
@@ -17,6 +17,7 @@ import { discussionProgress, renameDiscussion } from '../discussions'
 import { DiscussionContextMenu, DiscussionMark, DiscussionMarks } from './DiscussionActions'
 import { canSplit } from '../conversation-split'
 import { endConversationDrag, startConversationDrag } from '../conversation-drag'
+import { moveSidebarItem, orderSidebarGroups, PROJECT_ORDER_SCOPE, sidebarChildScope, sidebarKeyboardMove, useSidebarOrderDrag } from '../sidebar-order'
 import { hasPrimaryModifier } from '../shortcut-keys'
 import { conversationGlyph, conversationState, shortTimeAgo } from '../conversation-state'
 import { agentLabel } from '../labels'
@@ -25,13 +26,16 @@ import { beginHandoff, ConversationContextMenu, newConversation, newConversation
 import { ConversationMark } from './ConversationStatus'
 import { PinnedAgentSection } from './PinnedAgentSection'
 import { arrangePinnedAgents } from '../pinned-agent-items'
+import { arrangePinnedDiscussions } from '../pinned-discussion-items'
+import { PinnedDiscussionSection } from './PinnedDiscussionSection'
 import { pinnedAgents } from '../pinned-agents'
 import { agentHome, useAgentHomeSupported } from '../agent-home'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
 import { ConversationPeek, DiscussionPeek, useConversationPeek } from './ConversationPeek'
-import { conversationActivity } from '../work-activity'
+import { conversationActivity, latestSquadRun, squadStatusLabel } from '../work-activity'
 import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, MenuSubmenu, type MenuPoint } from './ContextMenu'
 import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
+import { ProfileAvatar } from './AgentAvatar'
 import { ProjectIcon } from './ProjectIcon'
 import { defaultProjectColor, PROJECT_COLORS, projectColorKey, setProjectColor } from '../project-colors'
 import { projectName, projectNames } from './ProjectPicker'
@@ -48,7 +52,7 @@ type Density = Preferences['conversationDensity']
 type Kinds = Preferences['conversationKinds']
 
 const GROUP_LABEL: Record<GroupBy, string> = localized(() => ({ none: t('ConversationList.noGrouping'), project: t('ChatMentionMenu.project'), agent: t('ConversationList.agent'), status: t('ConversationList.runStatus') }))
-const SORT_LABEL: Record<SortBy, string> = localized(() => ({ recent: t('ConversationList.recentActivity'), created: t('ConversationList.created'), title: t('ConversationList.title') }))
+const SORT_LABEL: Record<SortBy, string> = localized(() => ({ recent: t('ConversationList.recentActivity'), created: t('ConversationList.created'), title: t('ConversationList.title'), manual: t('ConversationList.manualOrder') }))
 const DENSITY_LABEL: Record<Density, string> = localized(() => ({ comfortable: t('ConversationList.comfortable'), compact: t('ConversationList.compact') }))
 const KINDS_LABEL: Record<Kinds, string> = localized(() => ({ all: t('ConversationList.kindsAll'), conversations: t('ConversationList.kindsConversations'), discussions: t('ConversationList.kindsDiscussions'), tasks: t('ConversationList.kindsTasks') }))
 
@@ -64,7 +68,8 @@ function groupMark(group: ItemGroup, by: GroupBy) {
 // How a row stands among those around it. `origin` names its source unless it sits right under it
 // (`relation`, said from the root's side); `child` indents it under a family's root, and `family`
 // is a root's own fold. `underAgent`: listed under its pinned agent, whose name it need not carry.
-type RowPlace = { origin: ItemOrigin | null; child?: true; relation?: OriginKind; family?: { node: LineageNode<ListItem>; expanded: boolean; toggle: () => void }; underAgent?: true }
+type RevealKeyboardMove = (target: string, through: number) => void
+type RowPlace = { origin: ItemOrigin | null; orderScope?: string; revealKeyboardMove?: RevealKeyboardMove; child?: true; relation?: OriginKind; family?: { node: LineageNode<ListItem>; expanded: boolean; toggle: () => void }; underAgent?: true }
 
 // Beside a row's title: a child's relation to its root, or a root's family in counts, with what its
 // hidden rows are up to while folded.
@@ -174,23 +179,34 @@ function ConversationMeta({ conversation, heading = 'none', origin = null }: { c
       {/* Opened for a chat platform's asker, which the title alone does not say. */}
       {conversation.channel && <><span className="conversation-source-info"><ChannelOrigin conversation={conversation} /></span><span aria-hidden="true">·</span></>}
       {conversation.autoInvestigationId && <span className="conversation-auto-label">{t('AutoInvestigation.automatic')}</span>}
-      {/* The source or a saved agent's avatar can take the main icon's place. */}
-      {heading !== 'agent' && (conversation.profile || conversation.source) && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>}
+      {/* A saved agent's avatar takes the main icon's place, so its agent's logo shows here; a source's
+          icon takes it instead, so a saved agent under a source shows its avatar here. */}
+      {heading !== 'agent' && (conversation.source && conversation.profile
+        ? <span className="conversation-agent" role="img" aria-label={conversation.profile.name} title={conversation.profile.name}><ProfileAvatar profile={conversation.profile} /></span>
+        : (conversation.profile || conversation.source) && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>)}
       {projects !== null && <><span className="conversation-projects">{marked && heading !== 'project' && paths[0] && <ProjectIcon path={paths[0]} />}{projects}</span>{' · '}</>}
       <span className="conversation-live" data-state={activity?.state}>{state}</span>
     </>
   )
 }
 
+// Only a running team task has a status of its own to show: the rest skip scanning the runs,
+// which every store change would repeat for each row.
+function useSquadStatus(task: Task) {
+  return useCore((s) => task.squadId && task.status === 'running' ? squadStatusLabel(task, latestSquadRun(task.id, s.squadRuns)) : null)
+}
+
 // A task's row carries the board's icon, as the sidebar's 任务 entry has it, in the same status ring
 // as a conversation's mark; the task's own status is the pill in the meta line.
 function TaskMark({ task, conversation }: { task: Task; conversation: Conversation }) {
+  const team = useSquadStatus(task)
   const unseen = useCore((s) => Boolean(s.unseen[conversation.id]))
   const glyph = conversationGlyph(conversation, unseen)
   const state = conversationState(conversation)
   const label = glyph === 'unseen' ? t('ConversationStatus.newActivity') : state.label
+  const status = (detail: string) => team && glyph === 'idle' ? team : `${team ?? STATUS_LABEL[task.status]} · ${detail}`
   return (
-    <span className="agent-status-mark task-mark" data-glyph={glyph} role="img" aria-label={`${t('sidebar.tasks')} · ${STATUS_LABEL[task.status]} · ${label}`} title={`${STATUS_LABEL[task.status]} · ${state.detail ?? label}`}>
+    <span className="agent-status-mark task-mark" data-glyph={glyph} role="img" aria-label={`${t('sidebar.tasks')} · ${status(label)}`} title={status(state.detail ?? label)}>
       <BoardIcon />
       {glyph !== 'idle' && <span className="agent-status-ring" aria-hidden="true" />}
     </span>
@@ -200,18 +216,22 @@ function TaskMark({ task, conversation }: { task: Task; conversation: Conversati
 // As a conversation's, with the task's status between the projects and how its chat stands.
 function TaskMeta({ task, conversation, heading = 'none', origin = null }: { task: Task; conversation: Conversation; heading?: GroupBy; origin?: string | null }) {
   const agent = agentLabel(conversation.agent)
+  const team = useSquadStatus(task)
   const activity = conversationActivity(conversation, conversation.agent)
   const state = activity?.detail ?? conversationState(conversation).label
+  const showActivity = !team || Boolean(activity)
   const projects = metaProjects(task.repos.map((repo) => repo.path), heading === 'project')
   const pullRequest = livePullRequests(usePullRequests(task.id))[0]
   return (
     <>
       <OriginLabel label={origin} />
-      {heading !== 'agent' && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>}
+      {heading !== 'agent' && (conversation.profile
+        ? <span className="conversation-agent" role="img" aria-label={conversation.profile.name} title={conversation.profile.name}><ProfileAvatar profile={conversation.profile} /></span>
+        : <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>)}
       {projects !== null && <>{projects}{' · '}</>}
-      <span className="status-pill conversation-task-status" data-status={task.status}>{STATUS_LABEL[task.status]}</span>{' · '}
-      {pullRequest && <><PullRequestChip link={pullRequest} />{' · '}</>}
-      <span className="conversation-live" data-state={activity?.state}>{state}</span>
+      <span className="status-pill conversation-task-status" data-status={task.status}>{team ?? STATUS_LABEL[task.status]}</span>{(showActivity || pullRequest) && ' · '}
+      {pullRequest && <><PullRequestChip link={pullRequest} />{showActivity && ' · '}</>}
+      {showActivity && <span className="conversation-live" data-state={activity?.state}>{state}</span>}
     </>
   )
 }
@@ -294,7 +314,8 @@ export function ProjectContextMenu({ path, at, onRename, onClose }: {
 function ViewMenu({ at, trigger, archived, kinds, onClose }: { at: MenuPoint; trigger: HTMLElement | null; archived: number; kinds: readonly Kinds[]; onClose: () => void }) {
   const shownKinds = usePreferences((p) => p.conversationKinds)
   const groupBy = usePreferences((p) => p.conversationGroup)
-  const sortBy = usePreferences((p) => p.conversationSort)
+  const savedSort = usePreferences((p) => p.conversationSort)
+  const sortBy = savedSort === 'manual' && groupBy !== 'project' ? 'recent' : savedSort
   const showArchived = usePreferences((p) => p.showArchivedConversations)
   const density = usePreferences((p) => p.conversationDensity)
   const [open, setOpen] = useState<'kinds' | 'group' | 'sort' | 'density' | null>(null)
@@ -330,7 +351,7 @@ function ViewMenu({ at, trigger, archived, kinds, onClose }: { at: MenuPoint; tr
         ))}
       </MenuSubmenu>
       <MenuSubmenu label={t('ConversationList.sortBy')} value={SORT_LABEL[sortBy]} open={open === 'sort'} onOpen={() => setOpen('sort')} onClose={closeSubmenu}>
-        {CONVERSATION_SORTS.map((value) => (
+        {CONVERSATION_SORTS.filter((value) => value !== 'manual' || groupBy === 'project').map((value) => (
           <MenuRadioItem
             key={value}
             label={SORT_LABEL[value]}
@@ -382,7 +403,9 @@ export function ConversationList() {
   }
   const section = useCore((s) => s.section)
   const groupBy = usePreferences((p) => p.conversationGroup)
-  const sortBy = usePreferences((p) => p.conversationSort)
+  const savedSort = usePreferences((p) => p.conversationSort)
+  const sortBy = savedSort === 'manual' ? 'recent' : savedSort
+  const sidebarOrder = usePreferences((p) => p.conversationSidebarOrder)
   // Group chats are listed beside conversations where core runs them, and started tasks where core
   // sends their chats; the view menu can keep to one kind.
   const discussionsSupported = useDiscussionsSupported()
@@ -429,7 +452,10 @@ export function ConversationList() {
     const home = homesSupported ? agentHome(profile, conversations) : null
     return home ? [[profile.id, home] as const] : []
   }))
-  const arranged = arrangePinnedAgents(free, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  // Pinned group chats have a section of their own, under the agents.
+  const pinnedDiscussions = arrangePinnedDiscussions(free, { sort: sortBy, query: needle, found })
+  const arranged = arrangePinnedAgents(pinnedDiscussions.rest, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  const sectioned = arranged.agents.length > 0 || pinnedDiscussions.discussions.length > 0
   // Archived ones are out of the list unless asked for in the view menu, then in a group of their
   // own at the end; a search finds them either way.
   const all = arranged.rest.filter((item) => !itemArchived(item))
@@ -437,12 +463,65 @@ export function ConversationList() {
   // The open one, a conversation, a group chat or a task, stays in sight in its group.
   const current = section === 'conversations' ? selected : section === 'discussions' ? selectedDiscussion : section === 'tasks' ? selectedTask : null
   const visible = visibleItems(all, { by: groupBy, selected: current, match: searching ? found : null })
-  const groups = arrangeItems(visible, groupBy, sortBy, { flat: searching })
+  const grouped = arrangeItems(visible, groupBy, sortBy, { flat: searching })
+  const manual = groupBy === 'project' && savedSort === 'manual' && !searching
+  const { groups, scopes } = manual ? orderSidebarGroups(grouped, sidebarOrder) : { groups: grouped, scopes: new Map<string, string[]>() }
+  const sidebar = useRef<HTMLElement>(null)
+  const refocus = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!refocus.current) return
+    sidebar.current?.querySelector<HTMLButtonElement>(`[data-sidebar-order-id="${CSS.escape(refocus.current)}"]`)?.focus()
+    refocus.current = null
+  }, [sidebarOrder])
+
+  const moveRow = (scope: string, id: string, target: string, edge: 'before' | 'after') => {
+    const order = scopes.get(scope)
+    if (!order) return
+    const latest = usePreferences.getState().conversationSidebarOrder
+    const child = scope.startsWith('children:') ? scope.slice('children:'.length) : null
+    const projects = scope === PROJECT_ORDER_SCOPE
+    const saved = projects ? latest.projects : child ? latest.children[child] : latest.rows[scope]
+    const moved = moveSidebarItem(saved ?? [], order, id, target, edge, projects ? 'last' : 'first')
+    if (!moved) return
+    if (projects) setPreference('conversationSidebarOrder', { ...latest, projects: moved })
+    else if (child) setPreference('conversationSidebarOrder', { ...latest, children: { ...latest.children, [child]: moved } })
+    else setPreference('conversationSidebarOrder', { ...latest, rows: { ...latest.rows, [scope]: moved } })
+  }
+
+  const sidebarDrag = useSidebarOrderDrag((source, target) => moveRow(source.scope, source.id, target.id, target.edge))
+  const sortableProps = (id: string, scope?: string, reveal?: RevealKeyboardMove, split = false) => ({
+    draggable: Boolean(scope) || split,
+    'data-sidebar-order-id': scope ? id : undefined,
+    'aria-keyshortcuts': scope ? 'Alt+ArrowUp Alt+ArrowDown' : undefined,
+    onKeyDown: scope ? (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+      const move = sidebarKeyboardMove(scopes.get(scope) ?? [], id, event.key === 'ArrowDown' ? 1 : -1)
+      if (!move) return
+      event.preventDefault()
+      // Reveal both affected positions so a step across a fold is visible.
+      reveal?.(move.target, move.revealThrough)
+      refocus.current = id
+      moveRow(scope, id, move.target, move.edge)
+    } : undefined,
+    onDragStart: scope || split ? (event: DragEvent<HTMLButtonElement>) => {
+      if (split) startConversationDrag(event.dataTransfer, id)
+      else {
+        event.dataTransfer.setData('application/x-antumi-sidebar-row', id)
+        event.dataTransfer.effectAllowed = 'move'
+      }
+      if (scope) sidebarDrag.start({ scope, id })
+    } : undefined,
+    onDragEnd: scope || split ? () => {
+      if (split) endConversationDrag()
+      sidebarDrag.finish()
+    } : undefined,
+  })
   // A delegated member under a pinned agent shows as it would in a project's group.
   const agentEntries = searching ? arranged.agents : arranged.agents.map((entry) => ({ ...entry, items: pinnedAgentRows(entry.items, current) }))
   const agentFamilies = new Map(agentEntries.map((entry) => [entry.profile.id, pinnedAgentFamilies(entry.items, { sort: sortBy, searching })]))
   const agentRowCount = [...agentFamilies.values()].reduce((count, families) => count + families.filter((family) => !itemArchived(family.item)).length, 0)
-  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount)
+  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount + pinnedDiscussions.discussions.length)
   const archived = searching ? archivedAll.filter(found) : showArchived ? archivedAll : []
   // A family (a row with what came from it) stays folded until the user opens it.
   const expandedFamilies = usePreferences((p) => p.expandedConversationFamilies)
@@ -525,10 +604,8 @@ export function ConversationList() {
           data-conversation-id={conversation.id}
           data-menu-open={menu?.id === conversation.id || undefined}
           aria-current={section === 'conversations' && selected === conversation.id}
-          draggable={canSplit(conversation)}
           {...rowProps(conversation.id)}
-          onDragStart={(event) => startConversationDrag(event.dataTransfer, conversation.id)}
-          onDragEnd={endConversationDrag}
+          {...sortableProps(conversation.id, place.orderScope, place.revealKeyboardMove, canSplit(conversation))}
           // ⌘-click opens it beside the one in front, as a link opens in a new tab.
           onClick={(event) => {
             if (hit) requestChatFind(conversation.id, needle, hit.message)
@@ -558,7 +635,7 @@ export function ConversationList() {
   }
 
   // A group chat opens its page: it is not dragged into a split, as its members' conversations are not.
-  const discussionRow = (discussion: Discussion, heading: GroupBy) => (
+  const discussionRow = (discussion: Discussion, heading: GroupBy, place: RowPlace) => (
     renamingId === discussion.id
         ? <div className="task-row conversation-row" data-renaming>
           <DiscussionMark discussion={discussion} />
@@ -572,6 +649,7 @@ export function ConversationList() {
           data-menu-open={menu?.id === discussion.id || undefined}
           aria-current={section === 'discussions' && selectedDiscussion === discussion.id}
           {...rowProps(discussion.id)}
+          {...sortableProps(discussion.id, place.orderScope, place.revealKeyboardMove)}
           onClick={() => selectDiscussion(discussion.id)}
           onContextMenu={openMenu(discussion.id)}
         >
@@ -603,6 +681,7 @@ export function ConversationList() {
           data-menu-open={menu?.id === task.id || undefined}
           aria-current={section === 'tasks' && selectedTask === task.id}
           {...rowProps(task.id)}
+          {...sortableProps(task.id, place.orderScope, place.revealKeyboardMove)}
           onClick={() => {
             if (hit) requestChatFind(conversation.id, needle, hit.message)
             selectTask(task.id, 'chat')
@@ -627,11 +706,13 @@ export function ConversationList() {
   // too. It stays out of sight, and shows its focus on the counts the mouse clicks.
   const row = (item: ListItem, heading: GroupBy, place: RowPlace) => {
     const body = item.kind === 'conversation' ? conversationRow(item.conversation, heading, place)
-      : item.kind === 'discussion' ? discussionRow(item.discussion, heading)
+      : item.kind === 'discussion' ? discussionRow(item.discussion, heading, place)
       : taskRow(item.task, item.conversation, heading, place)
     const family = place.family
     const label = t('ConversationList.familyToggle', { value1: itemTitle(item) })
-    return <li key={item.id} className={family ? 'conversation-family' : place.child ? 'conversation-family-child' : undefined} onKeyDown={family || place.child ? familyKeys(family) : undefined}>
+    return <li key={item.id} className={family ? 'conversation-family' : place.child ? 'conversation-family-child' : undefined}
+      onKeyDown={family || place.child ? familyKeys(family) : undefined}
+      {...(place.orderScope && sidebarDrag.target({ scope: place.orderScope, id: item.id }))}>
       {body}
       {family && <button type="button" className="conversation-family-toggle" aria-expanded={family.expanded} aria-label={label} onClick={family.toggle} />}
     </li>
@@ -663,20 +744,28 @@ export function ConversationList() {
   // the user or is open. A child names the root's side of the relation; one drawn from a sibling
   // further down names its own source instead.
   // underAgent: the family is listed under its pinned agent.
-  const familyRows = (family: LineageNode<ListItem>, heading: GroupBy, underAgent = false) => {
+  const familyRows = (family: LineageNode<ListItem>, heading: GroupBy, underAgent = false, orderScope?: string, revealKeyboardMove?: RevealKeyboardMove) => {
     const under = underAgent ? { underAgent: true as const } : {}
-    if (family.children.length === 0) return [row(family.item, heading, { origin: family.origin, ...under })]
+    const place = { origin: family.origin, orderScope, revealKeyboardMove, ...under }
+    if (family.children.length === 0) return [row(family.item, heading, place)]
     const expanded = expandedFamilies.includes(family.item.id)
     const rootKey = itemSourceKey(family.item)
+    const children = expanded ? family.children : foldedChildren(family, current)
+    const childScope = orderScope ? sidebarChildScope(family.item.id) : undefined
+    const revealChild: RevealKeyboardMove | undefined = childScope && !expanded ? (target) => {
+      if (!children.some((child) => child.item.id === target)) toggleFamily(family.item.id)
+    } : undefined
     return [
-      row(family.item, heading, { origin: family.origin, family: { node: family, expanded, toggle: () => toggleFamily(family.item.id) }, ...under }),
-      ...(expanded ? family.children : foldedChildren(family, current)).map((child) =>
-        row(child.item, heading, { origin: child.origin, child: true, ...(child.origin?.sourceId === rootKey ? { relation: child.origin.kind } : {}), ...under }))
+      row(family.item, heading, { ...place, family: { node: family, expanded, toggle: () => toggleFamily(family.item.id) } }),
+      ...children.map((child) => row(child.item, heading, {
+        origin: child.origin, orderScope: childScope, revealKeyboardMove: revealChild, child: true,
+        ...(child.origin?.sourceId === rootKey ? { relation: child.origin.kind } : {}), ...under,
+      })),
     ]
   }
 
   return (
-    <nav className="conversation-list" data-density={density} aria-label={t('ConversationList.conversations')}>
+    <nav ref={sidebar} className="conversation-list" data-density={density} aria-label={t('ConversationList.conversations')}>
       <header className="task-list-header">
         <h2 className="sidebar-section-title">
           <span className="sidebar-section-icon"><ChatIcon /></span>
@@ -717,20 +806,31 @@ export function ConversationList() {
       <div id="sidebar-conversations" className="sidebar-section-content">
       <PinnedAgentSection agents={agentEntries} homes={homes} searching={searching} current={section === 'conversations' ? selected : null} now={now}
         rows={(entry) => (agentFamilies.get(entry.profile.id) ?? []).flatMap((family) => familyRows(family, 'none', true))} />
-      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? arranged.agents.length > 0 ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? arranged.agents.length > 0 ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+      <PinnedDiscussionSection discussions={pinnedDiscussions.discussions} searching={searching} current={section === 'discussions' ? selectedDiscussion : null} now={now} />
+      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? sectioned ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
+        visible.length === 0 && archived.length === 0 ? sectioned ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.families.map((family) => row(family.item, 'none', { origin: family.origin }))}</ul>
           const mark = groupMark(group, groupBy)
           const isFolded = !searching && wasFolded(group)
+          const orderScope = manual && group.project ? group.key : undefined
+          const projectRow = { scope: PROJECT_ORDER_SCOPE, id: group.key }
+          const limit = limitOf(group.key)
+          const families = shownFamilies(group.families, current, limit)
+          const revealKeyboardMove: RevealKeyboardMove | undefined = orderScope ? (_target, through) => {
+            if (through < limit) return
+            const next = Math.ceil((through + 1) / GROUP_LIMIT) * GROUP_LIMIT
+            setLimits((saved) => ({ ...saved, [foldKey(group.key)]: next }))
+          } : undefined
           return <section key={group.key} className="conversation-group" data-tree={mark ? '' : undefined} aria-label={group.label}>
-            <h3 className="conversation-group-title">
+            <h3 className="conversation-group-title" {...(orderScope && sidebarDrag.target(projectRow))}>
               {group.project && renamingProject === group.project
                 ? <TitleEditor title={projectName(group.project)} label={t('ConversationList.projectName')} maxLength={MAX_PROJECT_NAME} onSave={(name) => group.project && renameProject(group.project, name)} onDone={() => setRenamingProject(null)} />
                 : <button
                   type="button"
                   className="conversation-group-fold"
                   aria-expanded={!isFolded}
+                  {...(orderScope && sortableProps(group.key, PROJECT_ORDER_SCOPE))}
                   onClick={() => toggleFold(group)}
                   onContextMenu={group.project ? (event) => {
                     event.preventDefault()
@@ -756,10 +856,10 @@ export function ConversationList() {
               )}
             </h3>
             {!isFolded && <ul>
-              {shownFamilies(group.families, current, limitOf(group.key)).flatMap((family) => familyRows(family, group.key === 'pinned' ? 'none' : groupBy))}
+              {families.flatMap((family) => familyRows(family, group.key === 'pinned' ? 'none' : groupBy, false, orderScope, revealKeyboardMove))}
               {!searching && group.families.length > GROUP_LIMIT && (() => {
-                const hidden = group.families.length - shownFamilies(group.families, current, limitOf(group.key)).length
-                const more = limitOf(group.key) > GROUP_LIMIT
+                const hidden = group.families.length - families.length
+                const more = limit > GROUP_LIMIT
                 return (
                   <li className="conversation-group-more-row">
                     {hidden > 0 && (

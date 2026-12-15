@@ -133,6 +133,30 @@ describe('ChatHost', () => {
     expect(host.items(STAGE).filter((item) => item.kind === 'user')).toHaveLength(2)
   })
 
+  it('closes expired Pi dialogs without waiting for another agent frame and replays the closure', async () => {
+    const stage: ChatStage = { ...STAGE, agent: 'pi' }
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.deliver = (event) => {
+      if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+    }
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'pi', args: [], cwd: '/work/repo', env: {} })
+    try {
+      await host.open(stage, sessionId, 0, false)
+      daemon.emit(sessionId, { type: 'extension_ui_request', id: 'ui', method: 'confirm', title: 'Continue?', timeout: 25 })
+      const request = host.request(stage.conversationId)
+      expect(request).toMatchObject({ requestId: 'pi-ui:ui' })
+      const approval = (chat: ChatHost) => chat.items(stage).find((item) => item.kind === 'approval')
+      await vi.waitFor(() => expect(approval(host)?.resolution).toBe('cancelled'))
+      expect(host.request(stage.conversationId)).toBeNull()
+      await expect(host.respond(stage.conversationId, 'pi-ui:ui', { decision: 'allow' })).rejects.toMatchObject({ reason: 'chat-request-gone' })
+      expect(daemon.written(sessionId)).not.toContainEqual(expect.objectContaining({ type: 'extension_ui_response' }))
+      const replayed = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      expect(approval(replayed)?.resolution).toBe('cancelled')
+    } finally {
+      host.forget(sessionId, stage.stageId)
+    }
+  })
+
   it('picks a stage up after a restart without reading or sending anything twice', async () => {
     const first = recordingSink()
     const { host, sessionId } = await started(first.sink)
@@ -937,6 +961,66 @@ describe('ChatHost', () => {
     await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: expect.stringContaining('Invalid API key') })
   })
 
+  it('keeps what a stage showed when its start failed, after the stage has gone', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.deliver = (event) => {
+      if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
+    }
+    daemon.answerInit = false
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    daemon.sessions.get(sessionId)!.stderr = 'Invalid API key · Please run /login'
+    const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+    queueMicrotask(() => daemon.exit(sessionId, 1))
+    const error = await opening
+    expect(error).toMatchObject({ reason: 'chat-start-failed' })
+    expect(host.owns(sessionId)).toBe(false)
+    const snapshot = host.startSnapshot(error, sessionId)
+    expect(snapshot?.stderr).toContain('Invalid API key')
+    expect(snapshot?.records).toContainEqual(expect.objectContaining({ dir: 'out', frame: expect.objectContaining({ request_id: 'antumi-init' }) }))
+    expect(host.startSnapshot(new Error('another'), sessionId)).toBeNull()
+  })
+
+  it('keeps the start of stderr a long traceback would push out of the tail', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.answerInit = false
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+      daemon.sessions.get(sessionId)!.stderr = 'Access token expired. Refreshing silently...\n'
+      const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+      // Attached: what follows comes as events.
+      await vi.advanceTimersByTimeAsync(0)
+      host.handleStderr(sessionId, 'Traceback line\n'.repeat(2_000))
+      host.handleStderr(sessionId, 'TransportError: Read timed out.\n')
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      const snapshot = host.startSnapshot(await opening, sessionId)
+      expect(snapshot?.stderr).toMatch(/^Access token expired\. Refreshing silently\.\.\.\n/)
+      expect(snapshot?.stderr).toMatch(/chars omitted/)
+      expect(snapshot?.stderr).toMatch(/TransportError: Read timed out\.\n$/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps what a stage showed when its start timed out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      daemon.answerInit = false
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+      daemon.sessions.get(sessionId)!.stderr = 'credential_manager.py:529] Access token expired. Refreshing silently...'
+      const opening = host.open(STAGE, sessionId, 0, true).catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      const error = await opening
+      expect(error).toMatchObject({ reason: 'chat-start-timeout' })
+      const snapshot = host.startSnapshot(error, sessionId)
+      expect(snapshot?.stderr).toContain('Access token expired')
+      expect(snapshot?.records.map((record) => record.dir)).toContain('out')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('fails the start in plain text, without the colours the agent printed in', async () => {
     const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
     daemon.deliver = (event) => {
@@ -948,6 +1032,16 @@ describe('ChatHost', () => {
     const opening = host.open(STAGE, sessionId, 0, true)
     queueMicrotask(() => daemon.exit(sessionId, 1))
     await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: 'ERROR Invalid API key' })
+  })
+
+  it('fails a start the agent refused while running with its reason, not the lines it logged', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.answerInit = false
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    daemon.sessions.get(sessionId)!.stderr = '[INFO] plugins: registered browser provider\n'.repeat(5)
+    const opening = host.open(STAGE, sessionId, 0, true)
+    host.handleData(sessionId, 0, `${JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: 'antumi-init', error: 'not signed in' } })}\n`)
+    await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: 'not signed in' })
   })
   it('shows the agent a message\'s images and keeps only their names in the log', async () => {
     const recorded = recordingSink()
@@ -1018,5 +1112,29 @@ describe('ChatHost', () => {
     const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
     await host.open(STAGE, sessionId, 0, true)
     expect(wire.stages(STAGE.conversationId)).toEqual([])
+  })
+
+  it('preserves a null exit code when an intentional stop lands before attach finishes', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    const request = daemon.request
+    let releaseAttach!: () => void
+    const heldAttach = new Promise<void>((resolve) => { releaseAttach = resolve })
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'attach') await heldAttach
+      return request(method, params)
+    })
+
+    const session = daemon.sessions.get(sessionId)!
+    session.output = `${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init', response: { models: [] } } })}\n`
+    session.stderr = '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]","query_source":"sdk"}\n'
+
+    const opening = host.open(STAGE, sessionId, 0, false)
+    host.handleExit(sessionId, null)
+    releaseAttach()
+    await opening
+
+    expect(ChatLog.of(root, STAGE.conversationId, STAGE.stageId).read().records.at(-1)).toMatchObject({ dir: 'exit', code: null })
+    expect(host.items(STAGE).filter((item) => item.kind === 'notice' && item.level === 'warning')).toEqual([])
   })
 })

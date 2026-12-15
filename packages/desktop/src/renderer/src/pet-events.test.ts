@@ -56,13 +56,28 @@ describe('pet event tracker', () => {
     tracker.update(snapshot([chat('a', { chat: { turn: 'running', request: question } })]), options)
     expect(tracker.update(snapshot([chat('a', { chat: { turn: 'idle', request: question } })]), options)[0]).toMatchObject({ kind: 'awaiting_input', dedupeKey: 'turn-ask:a:s:1' })
   })
-  it('reports work failures and crashes once with real conversation targets', () => {
+  it('reports work failures and crashes once with real conversation targets and failure metadata', () => {
     tracker.update(snapshot([chat('a')]), options)
     const failure = { id: 'fail', conversationId: 'a', kind: 'turn' as const }
     const events = tracker.update(snapshot([chat('a', { sessionId: null, lastExit: { code: 9, at: 99 } })], { workFailure: failure }), options)
     expect(events.map((e) => e.dedupeKey)).toEqual(['crash:a:99', 'workFailure:fail'])
+    expect(events[0]).toMatchObject({ failureKey: 'crash:a:99:9', failureKind: 'crash' })
+    expect(events[1]).toMatchObject({ failureKey: 'work:fail', failureKind: 'turn' })
     for (const e of events) expect(e.target).toEqual({ kind: 'conversation', id: 'a' })
     expect(tracker.update(snapshot([chat('a', { sessionId: null, lastExit: { code: 9, at: 99 } })], { workFailure: { ...failure } }), options)).toEqual([])
+
+    // Squad member failure routed to a running leader preserves member failureKind and work failureKey.
+    const memberFailure = { id: 'work-7', conversationId: 'leader', kind: 'member' as const }
+    tracker.update(snapshot([chat('leader', { chat: { turn: 'running' } })]), options)
+    const memberEvents = tracker.update(snapshot([chat('leader', { chat: { turn: 'running' } })], { workFailure: memberFailure }), options)
+    expect(memberEvents).toHaveLength(1)
+    expect(memberEvents[0]).toMatchObject({
+      kind: 'failed',
+      dedupeKey: 'workFailure:work-7',
+      conversationId: 'leader',
+      failureKey: 'work:work-7',
+      failureKind: 'member'
+    })
   })
   it('reports squad delivery only when its task moves from running to review', () => {
     const task = Task.parse({ id: 'task', title: 'Delivery', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude', squadId: '00000001-0000-4000-8000-000000000000', createdAt: 1, updatedAt: 1 })

@@ -2,7 +2,12 @@ import { z } from 'zod'
 
 export const ChatReferenceTarget = z.discriminatedUnion('kind', [
   // pasted: a long paste core keeps as this file, shown by its size rather than its name.
-  z.object({ kind: z.literal('file'), path: z.string(), relative: z.string().nullable(), pasted: z.object({ lines: z.number().int().positive() }).optional() }),
+  z.object({
+    kind: z.literal('file'), path: z.string(), relative: z.string().nullable(),
+    pasted: z.object({ lines: z.number().int().positive() }).optional(),
+    // A file the user picked on the phone and core keeps for this conversation.
+    uploaded: z.object({ name: z.string().min(1).max(255), size: z.number().int().nonnegative() }).optional()
+  }),
   z.object({ kind: z.literal('directory'), path: z.string(), relative: z.string().nullable() }),
   z.object({ kind: z.literal('project'), path: z.string(), relative: z.string().nullable() }),
   z.object({ kind: z.literal('conversation'), id: z.string().uuid(), title: z.string() }),

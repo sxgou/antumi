@@ -62,16 +62,19 @@ function failed(result: LinuxResult, what: string): string {
 }
 
 // Node there, installed if it is not yet: the machine downloads it, else `fetch` brings it.
-export async function ensureManagedNode(target: LinuxTarget, home: string, arch: LinuxArch, fetch: FetchNode | null): Promise<ManagedNode> {
+export async function ensureManagedNode(target: LinuxTarget, home: string, arch: LinuxArch, fetch: FetchNode | null, report?: (stage: 'managed-node' | 'local-node' | 'send-node') => void): Promise<ManagedNode> {
   const { name, sha256 } = MANAGED_NODE.files[arch]
   const dir = `${home}/.antumi/node/${MANAGED_NODE.version}`
   const args = ['/bin/sh', '-c', INSTALL_SCRIPT, 'sh', dir, name, sha256]
+  report?.('managed-node')
   const there = await target.run([...args, ...nodeUrls(arch)], { timeoutMs: DOWNLOAD_TIMEOUT_MS })
   const said = there.stdout.trim().split('\n').at(-1) ?? ''
   if (there.code === 0 && said.startsWith('/')) return { ok: true, node: said }
   if (there.code !== 11) return { ok: false, detail: failed(there, 'installing Node') }
+  if (fetch) report?.('local-node')
   const archive = fetch ? await fetch(arch) : null
   if (!archive) return { ok: false, detail: `the machine could not download ${name}, and neither could this computer` }
+  report?.('send-node')
   const sent = await target.run([...args, '-'], { input: archive, timeoutMs: DOWNLOAD_TIMEOUT_MS })
   const sentSaid = sent.stdout.trim().split('\n').at(-1) ?? ''
   return sent.code === 0 && sentSaid.startsWith('/') ? { ok: true, node: sentSaid } : { ok: false, detail: failed(sent, 'sending Node') }

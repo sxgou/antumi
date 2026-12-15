@@ -45,6 +45,37 @@ describe('initial message delivery', () => {
     expect(useInitialMessages.getState()[id]).toBeUndefined()
   })
 
+  it('offers the report of a start that failed while launching, when core holds one', async () => {
+    const { rpc, sent, reply } = connection(['deferred-conversation-start', 'chat-start-report'])
+    keepInitialMessage(id, 'start here', [])
+    const delivery = sendInitialMessage(id, rpc)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, error: { code: -32000, message: 'Access token expired', data: { reason: 'chat-start-failed' } } }))
+    await settle()
+    expect(sent[1]).toMatchObject({ method: 'conversations.startReport', params: { id } })
+    reply(1, { text: 'report' })
+    await delivery
+    expect(useInitialMessages.getState()[id]).toMatchObject({ phase: 'failed', startReport: true })
+
+    // A refusal before launching leaves no report, so nothing is offered.
+    const again = sendInitialMessage(id, rpc)
+    expect(useInitialMessages.getState()[id]?.startReport).toBe(false)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[2]?.id, error: { code: -32000, message: 'busy', data: { reason: 'agent-capacity' } } }))
+    await settle()
+    reply(3, null)
+    await again
+    expect(useInitialMessages.getState()[id]).toMatchObject({ phase: 'failed', startReport: false })
+  })
+
+  it('asks an older core for no report', async () => {
+    const { rpc, sent, fail } = connection()
+    keepInitialMessage(id, 'start here', [])
+    const delivery = sendInitialMessage(id, rpc)
+    fail(0)
+    await delivery
+    expect(sent.map((frame) => frame.method)).toEqual(['conversations.continue'])
+    expect(useInitialMessages.getState()[id]?.startReport).toBeFalsy()
+  })
+
   it('restores reference targets after a reload and delivers them separately from the native prompt', async () => {
     const { rpc, sent, reply } = connection(['deferred-conversation-start', 'chat-references'])
     const references: ChatReference[] = [{ start: 0, end: 6, target: { kind: 'file', path: '/workspace/src/a.ts', relative: 'src/a.ts' } }]

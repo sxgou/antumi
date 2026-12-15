@@ -28,10 +28,13 @@ export function HandoffScreen({ id }: { id: string }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const usage = useSession((s) => s.usage)
+  const providers = useSession((s) => s.providers)
   const now = useNow()
   if (!conversation) return <Screen title={t('handoff')} onBack={() => pop()}><Muted>{t('noConversations')}</Muted></Screen>
-  // On a provider the agent's own account is not what it spends, so its limits say nothing.
-  const exhausted = agent && !options?.modelProvider ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
+  // On a provider the agent's own account is not what it spends; check the provider's plan instead.
+  const exhausted = options?.modelProvider
+    ? exhaustedText(providers.find((each) => each.id === options.modelProvider)?.planUsage, modelText(options.model), now)
+    : agent ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
   const ready = agent !== null && options !== null && !options.loading && !busy
   const go = async (stopRunning: boolean) => {
     if (!agent || !options) return

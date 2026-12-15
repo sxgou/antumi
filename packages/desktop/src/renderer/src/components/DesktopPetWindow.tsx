@@ -18,7 +18,8 @@ import {
   syncDesktopPet
 } from '../desktop-bridge'
 import { t, useLocale } from '../i18n'
-import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests } from '../pet-companion-state'
+import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests, shouldClearFailedNotice } from '../pet-companion-state'
+import { dismissPetFailures, useDismissedPetFailures } from '../pet-dismissed-failures'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import { playPetSound } from '../pet-sound'
 import { setPreference, usePreferences } from '../preferences'
@@ -131,6 +132,7 @@ export function DesktopPetWindow() {
   const squadRuns = useCore((s) => s.squadRuns)
   const agentProfiles = useCore((s) => s.agentProfiles)
   const workFailure = useCore((s) => s.workFailure)
+  const dismissedFailures = useDismissedPetFailures((s) => s.keys)
 
   const skin = usePetSkin(petStyle, petSize, false)
   const [dismissedRequests, setDismissedRequests] = useState<ReadonlySet<string>>(() => new Set())
@@ -166,8 +168,8 @@ export function DesktopPetWindow() {
     [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure]
   )
   const summary = useMemo(
-    () => deriveCompanionState(snapshot, dismissedRequests),
-    [snapshot, dismissedRequests, locale]
+    () => deriveCompanionState(snapshot, dismissedRequests, dismissedFailures),
+    [snapshot, dismissedRequests, dismissedFailures, locale]
   )
   const allPendingSummary = useMemo(
     () => deriveCompanionState(snapshot),
@@ -227,6 +229,11 @@ export function DesktopPetWindow() {
       setNotice(null)
     }
   }, [permissionVisible, notice, activePermissionQueue])
+
+  // Clear a failed toast once its failure has been dismissed or resolved in this or another window.
+  useEffect(() => {
+    if (shouldClearFailedNotice(snapshot, dismissedFailures, notice)) setNotice(null)
+  }, [snapshot, dismissedFailures, notice])
 
   // Gentle idle sit/nap rhythm (paused under DND or reduced motion).
   useEffect(() => {
@@ -512,6 +519,16 @@ export function DesktopPetWindow() {
     if (activePermissionQueue.length <= 1) setPermissionForced(false)
   }, [activePermissionQueue.length])
 
+  const dismissFailureEntry = useCallback((conversationId: string, failureKeys: readonly string[]) => {
+    void dismissPetFailures(failureKeys)
+    setNotice((current) => (
+      current?.kind === 'failed' &&
+      (current.failureKey ? failureKeys.includes(current.failureKey) : current.conversationId === conversationId)
+        ? null
+        : current
+    ))
+  }, [])
+
   const handlePetClick = useCallback(() => {
     setMenuOpen(false)
     if (reopenPendingQueue.length > 0 && petShowPermissionBubble && !petDnd && !permissionVisible) {
@@ -708,6 +725,7 @@ export function DesktopPetWindow() {
               dnd={petDnd}
               miniEdge={miniEdge}
               onOpenTarget={openTarget}
+              onDismissFailure={dismissFailureEntry}
               onOpenPermission={openPendingRequests}
               onOpenMain={openMain}
               onNewConversation={() => newConversation()}

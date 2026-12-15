@@ -3,7 +3,7 @@ import { Download, X } from 'lucide-react-native'
 import { apkUpdatesAvailable, openApkUpdate } from '../apk-update'
 import { t } from '../i18n'
 import { radius, space, type, useTheme } from '../theme'
-import { dismissUpdate, useUpdate } from '../updates'
+import { dismissUpdate, updatesSupported, useUpdate } from '../updates'
 import { tap } from './ui'
 
 // A newer version on the pages the app opens on, until it is dismissed or installed.
@@ -11,7 +11,7 @@ export function UpdateBanner() {
   const theme = useTheme()
   const found = useUpdate((s) => s.found)
   const dismissed = useUpdate((s) => s.dismissed)
-  if (!found || found.version === dismissed) return null
+  if (!updatesSupported || !found || found.version === dismissed) return null
   return (
     <View style={[styles.banner, { backgroundColor: theme.accentSoft }]} accessibilityLiveRegion="polite">
       <Pressable accessibilityRole={apkUpdatesAvailable ? 'button' : 'link'} onPress={() => { tap(); openApkUpdate(found) }} style={styles.body}>

@@ -172,6 +172,10 @@
   color: var(--warning);
 }
 
+.pet-hud-pill[data-tone='danger'] {
+  color: var(--danger);
+}
+
 .pet-hud-pill[data-tone='muted'] {
   color: var(--text-3);
 }
@@ -289,25 +293,70 @@
 .pet-hud-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
-  padding: 7px 8px;
-  border: 0;
   border-radius: var(--radius);
   background: transparent;
   color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
 }
 
 .pet-hud-row:hover {
   background: var(--fill);
 }
 
-.pet-hud-row:focus-visible {
+.pet-hud-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pet-hud-row[data-dismissible='true'] .pet-hud-row-main {
+  padding-right: 4px;
+}
+
+.pet-hud-row-main:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
+}
+
+.pet-hud-row-dismiss {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.pet-hud-row-dismiss:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+
+.pet-hud-row-dismiss:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.pet-hud-row-dismiss svg {
+  width: 12px;
+  height: 12px;
 }
 
 .pet-hud-row[data-state='awaiting_approval'],
@@ -318,6 +367,14 @@
 .pet-hud-row[data-state='awaiting_approval']:hover,
 .pet-hud-row[data-state='awaiting_input']:hover {
   background: color-mix(in oklab, var(--warning) 12%, transparent);
+}
+
+.pet-hud-row[data-state='failed'] {
+  background: color-mix(in oklab, var(--danger) 6%, transparent);
+}
+
+.pet-hud-row[data-state='failed']:hover {
+  background: color-mix(in oklab, var(--danger) 11%, transparent);
 }
 
 .pet-hud-agent-ring {
@@ -580,7 +637,8 @@
 }
 
 .pet-permission-agent .agent-mark,
-.pet-permission-agent svg {
+.pet-permission-agent svg,
+.pet-permission-agent .agent-avatar {
   width: 12px;
   height: 12px;
 }

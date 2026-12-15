@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Patch Antumi 0.22.5-beta.3 to build and run on macOS 12 (Monterey).
+"""Patch Antumi 0.23.3-beta.1 to build and run on macOS 12 (Monterey).
 
-Upstream uses Electron 44.4.3 (macOS 13+). This pins Electron 43.9.1, declares
+Upstream uses Electron 44.12.1 (macOS 13+). This pins Electron 43.9.1, declares
 macOS 12.0 as the minimum, and disables the self-updater on macOS < 13.
 
 Run from the repo root:
@@ -11,6 +11,7 @@ Run from the repo root:
 Idempotent: already-patched files are left alone.
 """
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -31,12 +32,16 @@ def replace(path, old, new, note):
 def main():
     print("Patching Antumi for macOS 12 (Electron 43.9.1, minimum 12.0)")
 
-    replace(
-        "packages/desktop/package.json",
-        '"electron": "44.4.3"',
-        '"electron": "43.9.1"',
-        "pin Electron 43.9.1",
-    )
+    p = ROOT / "packages/desktop/package.json"
+    text = p.read_text()
+    if '"electron": "43.9.1"' in text:
+        print("  skip  packages/desktop/package.json: pin Electron 43.9.1")
+    else:
+        updated, count = re.subn(r'"electron": "[^"]+"', '"electron": "43.9.1"', text, count=1)
+        if count != 1:
+            sys.exit("ERROR: packages/desktop/package.json: electron dependency not found")
+        p.write_text(updated)
+        print("  patch packages/desktop/package.json: pin Electron 43.9.1")
 
     p = ROOT / "packages/desktop/electron-builder.yml"
     text = p.read_text()

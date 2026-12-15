@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Platform } from 'react-native'
 import { AgentCall, AgentProfile, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
 import type { NetworkSnapshot } from './android-connection'
 import type { NotificationTarget } from './conversation-notifications'
+import { t } from './i18n'
 
 type ServiceEvent = { owner: number; type: 'started' | 'stopped' | 'network'; available?: boolean }
 const native = vi.hoisted(() => ({
@@ -56,7 +58,7 @@ const network = vi.hoisted(() => ({
 }))
 const networkNow = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => true))
 const transport = vi.hoisted(() => vi.fn<(options: MobileConnectOptions) => Promise<MobileConnection>>())
-vi.mock('react-native', () => ({ AppState: app, Platform: { OS: 'android' } }))
+vi.mock('react-native', () => ({ AppState: app, Platform: { OS: 'android' }, Appearance: { setColorScheme: vi.fn() } }))
 vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => name === 'AntumiPush' ? pushNative : null }))
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1' }))
 vi.mock('expo-device', () => ({ deviceName: 'Phone' }))
@@ -78,14 +80,21 @@ vi.mock('./android-connection', () => ({
   networkChanges: network
 }))
 vi.mock('@antumi/protocol/mobile', async (importOriginal) => ({ ...await importOriginal<typeof import('@antumi/protocol/mobile')>(), connectMobile: transport }))
+const sshNative = vi.hoisted(() => ({
+  openSshTunnel: vi.fn(), runSshHelper: vi.fn(), closeSshTunnel: vi.fn(async () => {}), listSshKeys: vi.fn(async () => []), sshError: vi.fn((): unknown => null),
+  saveSshPassword: vi.fn(async () => {}), forgetSshPassword: vi.fn(async () => {})
+}))
+vi.mock('./ssh', () => ({ ...sshNative, sshAvailable: false }))
 vi.mock('./storage', () => ({
-  DEFAULT_CONVERSATION_LIST: { view: 'status', sort: 'recent', folded: [] },
   phoneKey: vi.fn(async () => ({})), loadComputers: vi.fn(async () => []), loadSettings: vi.fn(async () => ({ lock: false, backgroundConnection: false, conversationAlerts: false })),
   readCache: vi.fn(async () => ({ conversations: [], chats: {} })), saveComputers: vi.fn(async () => {}), saveSettings: vi.fn(async () => {}),
-  dropCache: vi.fn(), writeCache: vi.fn(async () => {})
+  dropCache: vi.fn(), writeCache: vi.fn(async () => {}),
+  readDrafts: vi.fn(async () => ({})), writeDrafts: vi.fn(async () => {}), dropDrafts: vi.fn(),
+  computerLabel: (computer: { name: string; customName?: string }) => computer.customName?.trim() || computer.name
 }))
 
-import { loadComputers, loadSettings, saveComputers, saveSettings } from './storage'
+import { dropDrafts, loadComputers, loadSettings, readCache, readDrafts, saveComputers, saveSettings, writeDrafts } from './storage'
+import type { StoredDrafts } from './chat-drafts'
 
 const computer = { key: base64Url.encode(new Uint8Array(32)), name: 'Computer', port: 8000, hosts: ['localhost'], bridges: [], deviceId: 'phone', access: 'view' as const, pairedAt: 1, lastOnlineAt: null }
 const pairingCode = encodePairingCode({ v: MOBILE_PROTOCOL_VERSION, ...computer, pairing: 'pair', psk: computer.key })
@@ -122,6 +131,9 @@ beforeEach(async () => {
   vi.resetModules()
   vi.clearAllMocks()
   transport.mockReset()
+  sshNative.openSshTunnel.mockReset()
+  sshNative.runSshHelper.mockReset()
+  sshNative.closeSshTunnel.mockReset()
   pushNative.distributor.mockReset()
   pushNative.registration.mockReset()
   pushNative.failurePayloadVersion.mockReset()
@@ -147,18 +159,118 @@ beforeEach(async () => {
 // A reconnect timer of one test's session must not fire in the next and take its queued links.
 afterEach(async () => { await session.disconnect() })
 
-it('keeps the phone project view and folded paths separate for each paired computer', async () => {
+it('probes an open link on iOS when the app comes back', async () => {
+  ;(Platform as { OS: string }).OS = 'ios'
+  try {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    phone.call.mockClear()
+    foreground('background')
+    foreground('active')
+    expect(phone.call).toHaveBeenCalledWith('system.environment', {})
+  } finally {
+    ;(Platform as { OS: string }).OS = 'android'
+  }
+})
+
+
+it('renames a computer only on this phone', async () => {
   await session.boot()
-  session.useSession.setState({ current: computer.key })
-  await session.setConversationList({ view: 'project' })
-  await session.setConversationList({ sort: 'title', folded: ['project:/one/app'] })
-  session.useSession.setState({ current: otherKey })
-  await session.setConversationList({ view: 'status' })
-  expect(session.useSession.getState().settings.conversationLists).toEqual({
-    [computer.key]: { view: 'project', sort: 'title', folded: ['project:/one/app'] },
-    [otherKey]: { view: 'status', sort: 'recent', folded: [] }
+  session.useSession.setState({ computers: [computer] })
+
+  await session.renameComputer(computer.key, '  Studio  ')
+
+  expect(session.useSession.getState().computers.find((each) => each.key === computer.key))
+    .toMatchObject({ name: 'Computer', customName: 'Studio' })
+  expect(saveComputers).toHaveBeenLastCalledWith([expect.objectContaining({ key: computer.key, customName: 'Studio' })])
+})
+
+it('asks the computer to remove this phone when unpairing with revoke', async () => {
+  await session.boot()
+  session.useSession.setState({ computers: [computer] })
+  const phone = link()
+  phone.connection.welcome.features.push('mobile-self-revoke')
+  transport.mockResolvedValueOnce(phone.connection)
+  await session.connect(computer.key)
+  phone.call.mockClear()
+
+  const removed = await session.forget(computer.key, { revoke: true })
+
+  expect(removed).toBe(true)
+  expect(phone.call).toHaveBeenCalledWith('mobile.revoke', { deviceId: computer.deviceId })
+})
+
+it('does not announce a removal an older computer cannot do', async () => {
+  await session.boot()
+  session.useSession.setState({ computers: [computer] })
+  const phone = link()
+  transport.mockResolvedValueOnce(phone.connection)
+  await session.connect(computer.key)
+  phone.call.mockClear()
+
+  const removed = await session.forget(computer.key, { revoke: true })
+
+  expect(removed).toBe(false)
+  expect(phone.call).not.toHaveBeenCalledWith('mobile.revoke', expect.anything())
+})
+
+it('unpairs locally without touching the computer', async () => {
+  await session.boot()
+  session.useSession.setState({ computers: [computer] })
+  const phone = link()
+  transport.mockResolvedValueOnce(phone.connection)
+  await session.connect(computer.key)
+  phone.call.mockClear()
+
+  const removed = await session.forget(computer.key)
+
+  expect(removed).toBe(true)
+  expect(phone.call).not.toHaveBeenCalledWith('mobile.revoke', expect.anything())
+})
+
+describe('project filters on a paired computer', () => {
+  it('keeps rapid choices, including All, separate across tabs and computers', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer, other], current: computer.key })
+    const writing = deferred<void>()
+    vi.mocked(saveComputers).mockReturnValueOnce(writing.promise)
+    const first = session.rememberProjectFilter(computer.key, 'conversations', '/work/app')
+    const second = session.rememberProjectFilter(computer.key, 'tasks', '/else/app')
+    const all = session.rememberProjectFilter(computer.key, 'conversations', null)
+    session.useSession.setState({ current: other.key })
+    const last = session.rememberProjectFilter(other.key, 'conversations', '/work/other')
+    // A choice delivered by the previous computer's screen cannot change either pairing.
+    await session.rememberProjectFilter(computer.key, 'tasks', null)
+    writing.resolve()
+    await Promise.all([first, second, all, last])
+    expect(saveComputers).toHaveBeenLastCalledWith([
+      { ...computer, projectFilters: { conversations: null, tasks: '/else/app' } },
+      { ...other, projectFilters: { conversations: '/work/other' } }
+    ])
   })
-  expect(saveSettings).toHaveBeenLastCalledWith(session.useSession.getState().settings)
+
+  it('waits for both lists from the new link even if the previous link finishes loading', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer, other] })
+    const a = link(), b = link()
+    const aTasks = deferred<Task[]>(), bTasks = deferred<Task[]>()
+    a.call.mockImplementation(async (method) => method === 'tasks.list' ? aTasks.promise : [])
+    b.call.mockImplementation(async (method) => method === 'tasks.list' ? bTasks.promise : [])
+    transport.mockResolvedValueOnce(a.connection).mockResolvedValueOnce(b.connection)
+    const first = session.connect(computer.key)
+    await vi.waitFor(() => expect(a.call).toHaveBeenCalledWith('tasks.list', {}))
+    const second = session.connect(other.key)
+    await vi.waitFor(() => expect(b.call).toHaveBeenCalledWith('tasks.list', {}))
+    aTasks.resolve([])
+    await first
+    expect(session.useSession.getState()).toMatchObject({ current: other.key, status: 'online', listsReady: false })
+    bTasks.resolve([])
+    await second
+    expect(session.useSession.getState().listsReady).toBe(true)
+  })
 })
 
 describe('conversation search on the phone', () => {
@@ -207,6 +319,145 @@ describe('conversation search on the phone', () => {
   })
 })
 
+describe('waiting squad and group chat members on connect and live updates', () => {
+  const waitingSquad: Conversation = {
+    id: '11111111-1111-4111-8111-111111111111', title: 'Backend Member', titleLocked: false, agent: 'claude',
+    workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-squad',
+    createdAt: 1, updatedAt: 2, squadRunId: '22222222-2222-4222-8222-222222222222',
+    chat: { turn: 'awaiting', request: { requestId: 'req-1', kind: 'approval', tool: 'Bash', title: 'pnpm test', decisions: ['allow', 'deny'], open: 1 } }
+  }
+  const askingDiscussion: Conversation = {
+    id: '33333333-3333-4333-8333-333333333333', title: 'Reviewer', titleLocked: false, agent: 'codex',
+    workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-disc',
+    createdAt: 1, updatedAt: 3, discussionId: '44444444-4444-4444-8444-444444444444',
+    chat: { turn: 'idle', request: { requestId: 'q-1', kind: 'question', tool: null, title: 'Merge now?', decisions: [], open: 1, async: true } }
+  }
+
+  it('requests includeWaitingMembers only when core announces waiting-members', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+
+    const older = link()
+    transport.mockResolvedValueOnce(older.connection)
+    await session.connect(computer.key)
+    expect(older.call).toHaveBeenCalledWith('conversations.list', { includeTasks: true, includeDelegates: true })
+
+    const newer = link()
+    newer.connection.welcome.features.push('waiting-members')
+    newer.call.mockImplementation(async (method) => method === 'conversations.list' ? [waitingSquad, askingDiscussion] : [])
+    transport.mockResolvedValueOnce(newer.connection)
+    await session.connect(computer.key)
+    expect(newer.call).toHaveBeenCalledWith('conversations.list', {
+      includeTasks: true, includeDelegates: true, includeWaitingMembers: true
+    })
+    const listed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(listed.map((each) => each.id).sort()).toEqual([waitingSquad.id, askingDiscussion.id].sort())
+  })
+
+  it('surfaces live waiting members even with conversation alerts off and drops them once answered and refreshed', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push('waiting-members')
+    let snapshot: Conversation[] = []
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'conversations.list' ? snapshot : [] }))
+    })
+    transport.mockResolvedValueOnce({ ...phone.connection, ...rpc })
+    await session.connect(computer.key)
+    expect(session.useSession.getState().settings.conversationAlerts).toBe(false)
+
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'conversations.changed', params: { conversation: waitingSquad } }))
+    expect(notices.show).not.toHaveBeenCalled()
+    expect(isListedMobileConversation(session.useSession.getState().conversations[waitingSquad.id]!)).toBe(true)
+
+    // Once approved, live update transitions the member back out of the main list immediately.
+    const resumed: Conversation = { ...waitingSquad, chat: { turn: 'running' } }
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'conversations.changed', params: { conversation: resumed } }))
+    expect(isListedMobileConversation(session.useSession.getState().conversations[waitingSquad.id]!)).toBe(false)
+
+    // A subsequent reconnect/refresh snapshot omits resolved members and clears them from session state.
+    snapshot = [askingDiscussion]
+    await session.refresh()
+    expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    expect(isListedMobileConversation(session.useSession.getState().conversations[askingDiscussion.id]!)).toBe(true)
+  })
+
+  it('keeps an open member chat when a refresh no longer lists it, and reads it again', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push('waiting-members')
+    const resumed: Conversation = { ...waitingSquad, chat: { turn: 'idle' } }
+    let snapshot: Conversation[] = [waitingSquad]
+    phone.call.mockImplementation(async (method) => method === 'conversations.list' ? snapshot
+      : method === 'conversations.get' ? resumed
+        : method === 'conversations.watchChat' ? { items: [], before: null } : [])
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    try {
+      await session.watch(waitingSquad.id)
+      // Answered, then idle: the snapshot drops it, with no further change to bring it back.
+      snapshot = []
+      await session.refresh()
+      await vi.waitFor(() => expect(session.useSession.getState().conversations[waitingSquad.id]).toEqual(resumed))
+      expect(phone.call).toHaveBeenCalledWith('conversations.get', { id: waitingSquad.id })
+      // Closed, it goes with the next refresh as any member that no longer waits.
+      session.unwatch(waitingSquad.id)
+      await session.refresh()
+      expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('filters cached members offline and replaces stale waiting cache with the authoritative snapshot on reconnect', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    const runningSquad: Conversation = {
+      ...waitingSquad, id: '55555555-5555-4555-8555-555555555555', chat: { turn: 'running' }
+    }
+    const waitingLockedChannel: Conversation = {
+      id: '66666666-6666-4666-8666-666666666666', title: 'Slack ask', titleLocked: false, agent: 'claude',
+      workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-chan',
+      createdAt: 1, updatedAt: 4,
+      channel: { channelId: '77777777-7777-4777-8777-777777777777', platform: 'slack', asker: 'U1', place: 'C1' },
+      chat: waitingSquad.chat
+    }
+    vi.mocked(readCache).mockResolvedValueOnce({
+      conversations: [waitingSquad, askingDiscussion, runningSquad, waitingLockedChannel],
+      chats: {}
+    })
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+
+    // Offline load shows only cached waiting squad/discussion members; non-waiting and locked chats stay hidden.
+    transport.mockRejectedValueOnce(new Error('offline'))
+    await session.connect(computer.key)
+    expect(session.useSession.getState().status).toBe('offline')
+    const offlineListed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(offlineListed.map((each) => each.id).sort()).toEqual([waitingSquad.id, askingDiscussion.id].sort())
+
+    // Once back online, the authoritative snapshot drops already-resolved members from cache/state.
+    const online = link()
+    online.connection.welcome.features.push('waiting-members')
+    online.call.mockImplementation(async (method) => method === 'conversations.list' ? [askingDiscussion] : [])
+    transport.mockResolvedValueOnce(online.connection)
+    await session.connect(computer.key)
+    expect(session.useSession.getState().status).toBe('online')
+    expect(online.call).toHaveBeenCalledWith('conversations.list', {
+      includeTasks: true, includeDelegates: true, includeWaitingMembers: true
+    })
+    expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    expect(session.useSession.getState().conversations[runningSquad.id]).toBeUndefined()
+    expect(session.useSession.getState().conversations[waitingLockedChannel.id]).toBeUndefined()
+    const onlineListed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(onlineListed.map((each) => each.id)).toEqual([askingDiscussion.id])
+  })
+})
+
 describe('mobile routine history', () => {
   const routine: RoutineSummary = {
     id: '11111111-1111-4111-8111-111111111111', title: 'Daily', enabled: true, schedule: { kind: 'daily', time: '09:00' },
@@ -252,6 +503,79 @@ describe('mobile routine history', () => {
     expect(await history).toBeNull()
     expect(session.useSession.getState().routines).toBeNull()
     expect(second.call).not.toHaveBeenCalledWith('mobile.routines', {})
+  })
+})
+
+describe('starting a routine run by hand on the phone', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+
+  async function online(
+    features: string[],
+    access: 'view' | 'operate',
+    call: (method?: string) => Promise<unknown> = async (method) => method === 'routines.runNow' ? { id: 'run' } : []
+  ) {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push(...features)
+    phone.connection.welcome.access = access
+    phone.call.mockImplementation(call)
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    return phone
+  }
+
+  it('starts one run for a phone that operates', async () => {
+    const phone = await online(['mobile-routine-run'], 'operate')
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id })
+    expect(session.useSession.getState().notice).toBeNull()
+  })
+
+  it('starts one run of a paused routine too', async () => {
+    const phone = await online(['mobile-routine-run'], 'operate')
+    session.useSession.setState({ routines: [{ id, title: 'Paused', enabled: false, schedule: { kind: 'manual' }, nextRunAt: null, lastRun: null }] })
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('sends nothing from a phone that only views', async () => {
+    const phone = await online(['mobile-routine-run'], 'view')
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(phone.call).not.toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('offers nothing on a computer from before phones could start a run', async () => {
+    const phone = await online(['mobile-routines'], 'operate')
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(phone.call).not.toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('sends one request while the first is unanswered', async () => {
+    const pending = deferred<{ id: string }>()
+    const phone = await online(['mobile-routine-run'], 'operate', (method) => method === 'routines.runNow' ? pending.promise : Promise.resolve([]))
+    const first = session.runRoutineNow(id)
+    await vi.waitFor(() => expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id }))
+    expect(await session.runRoutineNow(id)).toBe(false)
+    pending.resolve({ id: 'run' })
+    expect(await first).toBe(true)
+    expect(phone.call.mock.calls.filter(([method]) => method === 'routines.runNow')).toHaveLength(1)
+  })
+
+  it('tells why core refused a parallel run and lets a later tap through', async () => {
+    // The session was imported after the module reset above, so its RpcError is that instance too.
+    const { RpcError: CurrentRpcError } = await import('@antumi/protocol')
+    let attempts = 0
+    const phone = await online(['mobile-routine-run'], 'operate', async (method) => {
+      if (method !== 'routines.runNow') return []
+      attempts += 1
+      if (attempts === 1) throw new CurrentRpcError('the last run has not ended', -32000, 'previous-running')
+      return { id: 'run' }
+    })
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(session.useSession.getState().notice).toBe(t('routineAlreadyRunning'))
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(attempts).toBe(2)
   })
 })
 
@@ -436,6 +760,10 @@ describe('saved agents on the phone', () => {
       await session.openAgentHome(profile.id)
       expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'agent', id: profile.id })
       expect(session.useSession.getState().notice).toBeTruthy()
+      const { RpcError: CurrentRpcError } = await import('@antumi/protocol')
+      phone.call.mockRejectedValueOnce(new CurrentRpcError('这个智能体已归档', -32000, 'profile-archived'))
+      await session.openAgentHome(profile.id)
+      expect(session.useSession.getState().notice).toBe(t('agentArchived'))
       await session.replyToCaller(home.id, profile.id, home.id, 'zod')
       expect(phone.call).toHaveBeenCalledWith('agentCalls.reply', { id: home.id, callId: profile.id, questionId: home.id, answer: 'zod', by: 'user' })
       await session.sendTaskBack(home.id, profile.id, '测试没过')
@@ -787,6 +1115,118 @@ describe('task actions from the Android session', () => {
   })
 })
 
+it('adds a computer over SSH and pairs through the tunnel', async () => {
+  await session.boot()
+  const pairing = encodePairingCode({
+    v: MOBILE_PROTOCOL_VERSION, name: 'Server', key: computer.key, pairing: 'pair', psk: computer.key,
+    port: 8000, hosts: []
+  })
+  sshNative.openSshTunnel.mockResolvedValue({ id: 't1', localPort: 4599 })
+  sshNative.runSshHelper.mockResolvedValue({ stdout: `${JSON.stringify({ event: 'pairing', id: 'pair', uri: pairing })}\n`, stderr: '', code: 0 })
+  const phone = link()
+  transport.mockResolvedValueOnce(phone.connection)
+
+  const config = {
+    enabled: true, mode: 'auto' as const, gatewayPort: 7820,
+    endpoint: { host: 'srv', port: 22, username: 'u', auth: { kind: 'key' as const, keyId: 'k1' } }
+  }
+  await session.pairOverSsh(config, 'operate')
+
+  expect(sshNative.openSshTunnel).toHaveBeenCalledWith(config, {})
+  expect(sshNative.runSshHelper).toHaveBeenCalledWith('t1', 'pair', 'operate', 90_000)
+  expect(transport).toHaveBeenCalledWith(expect.objectContaining({
+    urls: ['ws://127.0.0.1:4599/'], mode: 'pair', pairing: { id: 'pair', psk: base64Url.decode(computer.key) }
+  }))
+  expect(session.useSession.getState().computers.find((each) => each.key === computer.key)?.ssh?.endpoint.host).toBe('srv')
+})
+
+it('uses the password typed for an SSH pairing, and saves it when asked', async () => {
+  await session.boot()
+  const pairing = encodePairingCode({
+    v: MOBILE_PROTOCOL_VERSION, name: 'Server', key: computer.key, pairing: 'pair', psk: computer.key,
+    port: 8000, hosts: []
+  })
+  sshNative.openSshTunnel.mockResolvedValue({ id: 't1', localPort: 4599 })
+  sshNative.runSshHelper.mockResolvedValue({ stdout: `${JSON.stringify({ event: 'pairing', id: 'pair', uri: pairing })}\n`, stderr: '', code: 0 })
+  const phone = link()
+  transport.mockResolvedValueOnce(phone.connection)
+
+  const config = {
+    enabled: true, mode: 'auto' as const, gatewayPort: 7820,
+    endpoint: { host: 'srv', port: 22, username: 'u', auth: { kind: 'password' as const, save: true } }
+  }
+  await session.pairOverSsh(config, 'operate', { endpoint: 'secret' })
+
+  expect(sshNative.openSshTunnel).toHaveBeenCalledWith(config, { endpoint: 'secret' })
+  expect(sshNative.saveSshPassword).toHaveBeenCalledWith(config.endpoint, 'secret')
+})
+
+it('starts the backend when an SSH reconnect finds no gateway', async () => {
+  await session.boot()
+  const server = {
+    ...computer,
+    ssh: {
+      enabled: true, mode: 'ssh' as const, gatewayPort: 7820,
+      endpoint: { host: 'srv', port: 22, username: 'u', auth: { kind: 'key' as const, keyId: 'k1' } }
+    }
+  }
+  session.useSession.setState({ computers: [server] })
+  sshNative.openSshTunnel.mockResolvedValue({ id: 't1', localPort: 4599 })
+  sshNative.runSshHelper.mockResolvedValue({ stdout: '', stderr: '', code: 0 })
+  transport.mockRejectedValue(new Error('gateway not listening'))
+
+  await session.connect(server.key)
+
+  expect(sshNative.runSshHelper).toHaveBeenCalledWith('t1', 'start', undefined, 90_000)
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(session.useSession.getState().status).toBe('offline')
+})
+
+it('does not start an SSH backend the helper reports as running', async () => {
+  await session.boot()
+  const server = {
+    ...computer,
+    ssh: {
+      enabled: true, mode: 'ssh' as const, gatewayPort: 7820,
+      endpoint: { host: 'srv', port: 22, username: 'u', auth: { kind: 'key' as const, keyId: 'k1' } }
+    }
+  }
+  session.useSession.setState({ computers: [server] })
+  sshNative.openSshTunnel.mockResolvedValue({ id: 't1', localPort: 4599 })
+  sshNative.runSshHelper.mockResolvedValue({ stdout: '{"event":"status","running":true}\n', stderr: '', code: 0 })
+  transport.mockRejectedValue(new Error('gateway not listening'))
+
+  await session.connect(server.key)
+
+  expect(sshNative.runSshHelper).not.toHaveBeenCalledWith('t1', 'start', undefined, 90_000)
+})
+
+it('stops retrying after a host key changed', async () => {
+  await session.boot()
+  const server = {
+    ...computer,
+    ssh: {
+      enabled: true, mode: 'ssh' as const, gatewayPort: 7820,
+      endpoint: { host: 'srv', port: 22, username: 'u', auth: { kind: 'key' as const, keyId: 'k1' } }
+    }
+  }
+  session.useSession.setState({ computers: [server] })
+  sshNative.openSshTunnel.mockRejectedValue(new Error('host key changed'))
+  sshNative.sshError.mockReturnValue({
+    layer: 'host-key', code: 'ERR_HOST_KEY_CHANGED',
+    hostKey: { host: 'srv', port: 22, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:new', oldFingerprint: 'SHA256:old' }
+  })
+  try {
+    await session.connect(server.key)
+    expect(session.useSession.getState().status).toBe('offline')
+    await new Promise((resolve) => setTimeout(resolve, 1_300))
+    expect(sshNative.openSshTunnel).toHaveBeenCalledTimes(1)
+  } finally {
+    sshNative.sshError.mockReturnValue(null)
+  }
+})
+
+
 describe('phone link ownership', () => {
   describe('offline notice timing', () => {
     it('notices an unresponsive foreground link after turning on offline alerts', async () => {
@@ -883,7 +1323,7 @@ describe('phone link ownership', () => {
 
     it('discards the replaced pairing on another computer without inheriting its notice choice', async () => {
       const { reset, useNavigation } = await import('./navigation')
-      const old = { ...other, offlineAlerts: true, offlineRecovery: true }
+      const old = { ...other, customName: 'Studio', offlineAlerts: true, offlineRecovery: true }
       computerNotices.delivered.set(pairingOf(old), 'prior-process')
       vi.mocked(loadComputers).mockResolvedValueOnce([computer, old])
       transport.mockResolvedValueOnce(link().connection)
@@ -897,7 +1337,7 @@ describe('phone link ownership', () => {
       expect(computerNotices.discard).toHaveBeenCalledWith(pairingOf(old))
       expect(computerNotices.delivered.has(pairingOf(old))).toBe(false)
       const paired = session.useSession.getState().computers[0]!
-      expect(paired).toMatchObject({ key: old.key, offlineAlerts: false, offlineRecovery: false })
+      expect(paired).toMatchObject({ key: old.key, customName: 'Studio', offlineAlerts: false, offlineRecovery: false })
       expect(paired.pairedAt).not.toBe(old.pairedAt)
       await session.disconnect()
     })
@@ -2419,6 +2859,298 @@ const other = { ...computer, key: otherKey, name: 'Other' }
     }
   })
 
+  it('omits agents disabled on the computer and follows live toggles, older computers and switches', async () => {
+    const environment = {
+      checks: [
+        { tool: 'claude', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/claude' },
+        { tool: 'codex', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/codex' },
+        { tool: 'gemini', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/gemini' }
+      ],
+      searchPath: ['/usr/local/bin'],
+      checkedAt: 1
+    }
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      const result = method === 'mobile.chatDefaults'
+        ? { defaultPermissionMode: null, disabledAgents: ['codex', 'gemini'] }
+        : method === 'system.environment'
+          ? environment
+          : []
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+    const base = link()
+    transport.mockResolvedValueOnce({
+      ...base.connection,
+      ...rpc,
+      welcome: { ...base.connection.welcome, features: ['default-permission-mode', 'mobile-disabled-agents'] }
+    })
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+
+    await session.boot()
+    await vi.waitFor(() => expect(session.useSession.getState().disabledAgents).toEqual(['codex', 'gemini']))
+    expect(await session.readyAgents()).toEqual([{ agent: 'claude', backend: null }])
+
+    rpc.receive(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'mobile.chatDefaultsChanged',
+      params: { defaultPermissionMode: null, disabledAgents: ['claude'] }
+    }))
+    expect(session.useSession.getState().disabledAgents).toEqual(['claude'])
+    expect(await session.readyAgents()).toEqual([
+      { agent: 'codex', backend: null },
+      { agent: 'gemini', backend: null }
+    ])
+
+    // Switching to an older computer without mobile-disabled-agents clears the previous computer's toggles.
+    const other = { ...computer, key: otherKey, name: 'Other' }
+    session.useSession.setState({ computers: [computer, other] })
+    const legacy = link()
+    legacy.call.mockImplementation(async (method) => method === 'system.environment' ? environment : [])
+    transport.mockResolvedValueOnce(legacy.connection)
+    await session.connect(other.key)
+    try {
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('online'))
+      expect(session.useSession.getState().disabledAgents).toEqual([])
+      expect(await session.readyAgents()).toEqual([
+        { agent: 'claude', backend: null },
+        { agent: 'codex', backend: null },
+        { agent: 'gemini', backend: null }
+      ])
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('loads disabled agents before listing ready agents when chatDefaults has not settled yet', async () => {
+    const environment = {
+      checks: [
+        { tool: 'claude', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/claude' },
+        { tool: 'codex', status: 'ok', signedIn: true, version: '1.0.0', path: '/usr/local/bin/codex' }
+      ],
+      searchPath: ['/usr/local/bin'],
+      checkedAt: 1
+    }
+    const defaults = deferred<{ defaultPermissionMode: null; disabledAgents: ['codex'] }>()
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      const reply = (result: unknown) => rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result }))
+      if (method === 'mobile.chatDefaults') void defaults.promise.then(reply)
+      else if (method === 'system.environment') reply(environment)
+      else reply([])
+    })
+    const base = link()
+    transport.mockResolvedValueOnce({
+      ...base.connection,
+      ...rpc,
+      welcome: { ...base.connection.welcome, features: ['default-permission-mode', 'mobile-disabled-agents'] }
+    })
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+
+    const booting = session.boot()
+    try {
+      await vi.waitFor(() => expect(session.useSession.getState()).toMatchObject({ status: 'online', disabledAgents: undefined }))
+      const listing = session.readyAgents()
+      defaults.resolve({ defaultPermissionMode: null, disabledAgents: ['codex'] })
+      expect(await listing).toEqual([{ agent: 'claude', backend: null }])
+      await booting
+    } finally {
+      defaults.resolve({ defaultPermissionMode: null, disabledAgents: ['codex'] })
+      await session.disconnect()
+      await booting
+    }
+  })
+
+  it('restores drafts per paired computer on restart and switch, and drops them when unpairing', async () => {
+    const now = Date.now()
+    const savedByComputer = new Map<string, StoredDrafts>([
+      [computer.key, { 'c-a': { text: 'computer A draft', images: [{ id: 'img-a', width: 20, height: 20 }], updatedAt: now } }],
+      [other.key, { 'c-b': { text: 'computer B draft', images: [], updatedAt: now } }]
+    ])
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer, other])
+    vi.mocked(readDrafts).mockImplementation(async (key) => savedByComputer.get(key) ?? {})
+    vi.mocked(writeDrafts).mockImplementation(async (key, drafts) => {
+      savedByComputer.set(key, { ...drafts })
+    })
+    transport.mockResolvedValueOnce(link().connection).mockResolvedValueOnce(link().connection)
+
+    await session.boot()
+    await vi.waitFor(() => expect(session.useSession.getState().drafts['c-a']).toEqual({
+      text: 'computer A draft',
+      images: [{ id: 'img-a', width: 20, height: 20 }]
+    }))
+    expect(session.useSession.getState().drafts['c-b']).toBeUndefined()
+
+    // Edit computer A's draft (debounced), then switch immediately to computer B: A flushes before B loads.
+    session.setDraftText('c-a', 'computer A edited')
+    await session.connect(other.key)
+    await vi.waitFor(() => expect(session.useSession.getState().drafts['c-b']).toEqual({
+      text: 'computer B draft',
+      images: []
+    }))
+    expect(session.useSession.getState().drafts['c-a']).toBeUndefined()
+    expect(savedByComputer.get(computer.key)?.['c-a']?.text).toBe('computer A edited')
+
+    // Unpairing computer B drops its persisted drafts cleanly without affecting computer A.
+    await session.forget(other.key)
+    expect(dropDrafts).toHaveBeenCalledWith(other.key)
+    expect(dropDrafts).not.toHaveBeenCalledWith(computer.key)
+    await session.disconnect()
+  })
+
+  it('does not overwrite persisted drafts when backgrounding before restore finishes, and merges edits/clears on restore', async () => {
+    const now = Date.now()
+    const savedByComputer = new Map<string, StoredDrafts>([
+      [computer.key, {
+        'c-edit': { text: 'disk edit target', images: [], updatedAt: now },
+        'c-clear': { text: 'disk clear target', images: [], updatedAt: now },
+        'c-keep': { text: 'disk untouched', images: [], updatedAt: now }
+      }]
+    ])
+    const readingDrafts = deferred<StoredDrafts>()
+    const readingCache = deferred<Awaited<ReturnType<typeof readCache>>>()
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+    vi.mocked(readCache).mockReturnValueOnce(readingCache.promise)
+    vi.mocked(readDrafts).mockReturnValueOnce(readingDrafts.promise)
+    vi.mocked(writeDrafts).mockImplementation(async (key, drafts) => {
+      if (Object.keys(drafts).length === 0) savedByComputer.delete(key)
+      else savedByComputer.set(key, { ...drafts })
+    })
+    transport.mockResolvedValueOnce(link().connection)
+
+    const booting = session.boot()
+    await vi.waitFor(() => expect(session.useSession.getState().current).toBe(computer.key))
+
+    // Backgrounding during cold start before readDrafts finishes must not wipe disk drafts.
+    foreground('background')
+    await Promise.resolve()
+    expect(writeDrafts).not.toHaveBeenCalled()
+    expect(savedByComputer.get(computer.key)).toHaveProperty('c-keep')
+
+    // Editing one draft and clearing another before restore finishes must also wait for restore.
+    foreground('active')
+    session.setDraftText('c-edit', 'user edited early')
+    session.setDraft('c-clear', () => session.EMPTY_DRAFT)
+    foreground('background')
+    await Promise.resolve()
+    expect(writeDrafts).not.toHaveBeenCalled()
+
+    // Once disk drafts arrive, untouched drafts merge in and the complete snapshot flushes.
+    readingDrafts.resolve(savedByComputer.get(computer.key)!)
+    await vi.waitFor(() => expect(writeDrafts).toHaveBeenCalledTimes(1))
+    expect(session.useSession.getState().drafts).toEqual({
+      'c-edit': { text: 'user edited early', images: [] },
+      'c-keep': { text: 'disk untouched', images: [] }
+    })
+    expect(Object.keys(savedByComputer.get(computer.key) ?? {}).sort()).toEqual(['c-edit', 'c-keep'])
+    expect(savedByComputer.get(computer.key)?.['c-edit']?.text).toBe('user edited early')
+    expect(savedByComputer.get(computer.key)?.['c-keep']?.text).toBe('disk untouched')
+
+    readingCache.resolve({ conversations: [], chats: {} })
+    await booting
+    await session.disconnect()
+  })
+
+  it('preserves pending draft edits and clears across a computer switch during restore', async () => {
+    const now = Date.now()
+    let stored: StoredDrafts = {
+      edit: { text: 'before edit', images: [], updatedAt: now },
+      clear: { text: 'before clear', images: [], updatedAt: now },
+      keep: { text: 'untouched', images: [], updatedAt: now }
+    }
+    const restoring = deferred<StoredDrafts>()
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer, other])
+    vi.mocked(readDrafts).mockImplementation(async (key) => key === computer.key ? stored : {})
+    vi.mocked(readDrafts).mockReturnValueOnce(restoring.promise)
+    vi.mocked(writeDrafts).mockImplementation(async (key, drafts) => {
+      if (key === computer.key) stored = { ...drafts }
+    })
+    transport.mockResolvedValueOnce(link().connection)
+      .mockResolvedValueOnce(link().connection)
+      .mockResolvedValueOnce(link().connection)
+
+    await session.boot()
+    await vi.waitFor(() => expect(readDrafts).toHaveBeenCalledWith(computer.key))
+    session.setDraftText('edit', 'new edit')
+    session.setDraft('clear', () => session.EMPTY_DRAFT)
+    await session.connect(other.key)
+    expect(session.useSession.getState().drafts).toEqual({})
+
+    const returning = session.connect(computer.key)
+    restoring.resolve(stored)
+    await returning
+    expect(session.useSession.getState().drafts).toEqual({
+      edit: { text: 'new edit', images: [] },
+      keep: { text: 'untouched', images: [] }
+    })
+    expect(stored.keep?.updatedAt).toBe(now)
+    expect(stored.clear).toBeUndefined()
+  })
+
+  it('queues draft deletion behind suspended writes on unpair and revocation so the file cannot be recreated', async () => {
+    const files = new Map<string, StoredDrafts>()
+    const firstWriteGate = deferred<void>()
+    let suspendedOnce = false
+    vi.mocked(writeDrafts).mockImplementation(async (key, drafts) => {
+      if (!suspendedOnce) {
+        suspendedOnce = true
+        await firstWriteGate.promise
+      }
+      if (Object.keys(drafts).length === 0) files.delete(key)
+      else files.set(key, { ...drafts })
+    })
+    vi.mocked(dropDrafts).mockImplementation((key) => {
+      files.delete(key)
+    })
+
+    // 1. Unpair while a draft write is in flight.
+    vi.mocked(loadComputers).mockResolvedValueOnce([computer, other])
+    const firstLink = link()
+    const secondLink = link()
+    transport.mockResolvedValueOnce(firstLink.connection).mockResolvedValueOnce(secondLink.connection)
+    await session.boot()
+    await vi.waitFor(() => expect(session.useSession.getState().status).toBe('online'))
+
+    session.setDraft('c-1', () => ({ text: 'in flight', images: [{ id: 'img', width: 10, height: 10 }] }))
+    await vi.waitFor(() => expect(writeDrafts).toHaveBeenCalledTimes(1))
+
+    const unpairing = session.forget(computer.key)
+    // Releasing the suspended write must still end with no persisted drafts file.
+    firstWriteGate.resolve()
+    await unpairing
+    expect(files.has(computer.key)).toBe(false)
+    expect(dropDrafts).toHaveBeenCalledWith(computer.key)
+
+    // 2. Revocation while one write is suspended and a second write is queued behind it.
+    const revokeWriteGate = deferred<void>()
+    let revokeSuspended = false
+    vi.mocked(writeDrafts).mockImplementation(async (key, drafts) => {
+      if (!revokeSuspended) {
+        revokeSuspended = true
+        await revokeWriteGate.promise
+      }
+      if (Object.keys(drafts).length === 0) files.delete(key)
+      else files.set(key, { ...drafts })
+    })
+    vi.mocked(writeDrafts).mockClear()
+    vi.mocked(dropDrafts).mockClear()
+
+    await session.connect(other.key)
+    await vi.waitFor(() => expect(session.useSession.getState().status).toBe('online'))
+
+    session.setDraft('c-2', () => ({ text: 'write one', images: [{ id: 'img-1', width: 10, height: 10 }] }))
+    await vi.waitFor(() => expect(writeDrafts).toHaveBeenCalledTimes(1))
+    session.setDraft('c-2', () => ({ text: 'write two queued', images: [{ id: 'img-2', width: 10, height: 10 }] }))
+
+    secondLink.ended.resolve('revoked')
+    await vi.waitFor(() => expect(session.useSession.getState().status).toBe('revoked'))
+    revokeWriteGate.resolve()
+    await vi.waitFor(() => expect(dropDrafts).toHaveBeenCalledWith(other.key))
+    expect(writeDrafts).toHaveBeenCalledTimes(1)
+    expect(files.has(other.key)).toBe(false)
+
+    await session.disconnect()
+  })
+
   it('opens ntfy and local notification taps through the App entry point', async () => {
     const { reset, useNavigation } = await import('./navigation')
     const localId = '21d98f36-e912-44ca-b990-bbac0f48895b'
@@ -2436,10 +3168,12 @@ const other = { ...computer, key: otherKey, name: 'Other' }
       'expo-status-bar': 'StatusBar', 'react-native-safe-area-context': 'SafeAreaProvider',
       'react-native-keyboard-controller': 'KeyboardProvider', 'lucide-react-native': 'Fingerprint',
       './components/quota': 'QuotaScreen', './components/ui': 'Button', './components/apk-update-sheet': 'ApkUpdateSheet', './screens/ChatScreen': 'ChatScreen',
+      './native-navigation': 'NativeNavigator',
       './screens/ComputersScreen': 'ComputersScreen', './screens/ConversationsScreen': 'ConversationsScreen',
       './screens/DelegationsScreen': 'DelegationsScreen', './screens/HandoffScreen': 'HandoffScreen', './screens/NewConversationScreen': 'NewConversationScreen',
       './screens/PairScreen': 'PairScreen', './screens/RoutineScreen': 'RoutineScreen', './screens/SettingsScreen': 'SettingsScreen',
       './screens/NewTaskScreen': 'NewTaskScreen', './screens/TaskScreen': 'TaskScreen', './screens/TasksScreen': 'TasksScreen',
+      './screens/SshScreen': 'SshScreen', './screens/SshPairScreen': 'SshPairScreen', './screens/SshKeysScreen': 'SshKeysScreen',
       'expo-local-authentication': 'authenticateAsync', './status-bar': 'restoreStatusBar', './updates': 'checkDaily'
     }
     for (const [path, name] of Object.entries(mocks)) vi.doMock(path, () => ({ [name]: () => null }))

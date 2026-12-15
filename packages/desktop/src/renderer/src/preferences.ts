@@ -17,7 +17,7 @@ export const MIN_FILE_TREE_WIDTH = 120
 export const MAX_FILE_TREE_WIDTH = 600
 export const DEFAULT_FILE_TREE_WIDTH = 220
 export const CONVERSATION_GROUPS = ['none', 'project', 'agent', 'status'] as const
-export const CONVERSATION_SORTS = ['recent', 'created', 'title'] as const
+export const CONVERSATION_SORTS = ['recent', 'created', 'title', 'manual'] as const
 export const CONVERSATION_DENSITIES = ['comfortable', 'compact'] as const
 // auto: the project's own icon, else its letters; folder: the folder in its colour, as before letters.
 export const PROJECT_ICON_STYLES = ['auto', 'letters', 'folder'] as const
@@ -106,6 +106,9 @@ const Preferences = z.object({
   hiddenUsageProviders: z.array(z.string()).catch([]),
   // Off, nothing is said when the window is not in front; the dock count stays.
   notifications: z.boolean().catch(true),
+  pauseBackgroundAnimations: z.boolean().catch(true),
+  // Ask before switching a runtime location; the dialog's「不再提醒」turns this off.
+  backendSwitchConfirm: z.boolean().catch(true),
   // Where an agent held up on the user shows outside the window: on a card at the top of the
   // screen when its request comes while they are in another app; on macOS always, as an island at
   // the notch that also shows the agents at work (components/RequestPopup.tsx); or nowhere.
@@ -166,6 +169,7 @@ const Preferences = z.object({
   showAbandonedTasks: z.boolean().catch(false),
   // Creation order preserves the task list's original behavior.
   taskSort: z.enum(TASK_SORTS).catch('created'),
+  taskBoardView: z.enum(['board', 'list', 'table', 'swimlanes']).catch('board'),
   // How the Git page takes in a remote that rejected a push before pushing again; ask leaves it to the user.
   gitLastProject: z.string().catch(''),
   gitBranchWidth: z.number().min(160).max(480).catch(240),
@@ -190,6 +194,11 @@ const Preferences = z.object({
   // user, by their root row's id; the rest stay folded.
   expandedConversationFamilies: z.array(z.string()).catch([]),
   conversationSort: z.enum(CONVERSATION_SORTS).catch('recent'),
+  conversationSidebarOrder: z.object({
+    projects: z.array(z.string()).catch([]),
+    rows: z.record(z.string(), z.array(z.string())).catch({}),
+    children: z.record(z.string(), z.array(z.string())).catch({}),
+  }).catch({ projects: [], rows: {}, children: {} }),
   // Compact, a conversation's row is its title alone; the rest is in the details its row shows on hover.
   conversationDensity: z.enum(CONVERSATION_DENSITIES).catch('comfortable'),
   // Which the conversation list shows: conversations, group chats and started tasks, or one kind of them.

@@ -2,9 +2,9 @@
 
 # Antumi（安图米）
 
-### 你的 Agent，替你值班。
+### 把你的 Agent 变成替你值班的智能体。
 
-Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在群里问代码它来答，额度用完换号接着跑。<br>用的还是你已经装好的 Claude Code、Codex，不用重新登录。
+给 Claude Code、Codex 起个名字，交代好职责、记忆和权限，它就是一个能独立干活的智能体：<br>有自己的常驻会话，接 Bug、做任务、按点巡视、在群里答同事的问题，把要你点头的事收到一处。<br>用的还是你已经装好的 CLI 和登录，二十三种 Agent 都能当底座。
 
 [![Release](https://img.shields.io/github/v/release/flyhero/antumi?include_prereleases&label=release&color=blue)](https://github.com/flyhero/antumi/releases)
 [![Downloads](https://img.shields.io/github/downloads/flyhero/antumi/total?color=blue)](https://github.com/flyhero/antumi/releases)
@@ -14,7 +14,7 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
 [![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=white)](docs/MOBILE.md)
 [![HarmonyOS](https://img.shields.io/badge/HarmonyOS-000000?logo=harmonyos&logoColor=white)](https://github.com/flyhero/antumi/releases?q=tag:harmony-v0&expanded=true)
 
-**[下载最新版](#下载) · [三分钟开始](#三分钟开始)** · [它做什么](#它做什么) · [支持的 Agent](#支持的-agent) · [还能做什么](#还能做什么) · [常见问题](#常见问题)
+**[下载最新版](#下载) · [三分钟开始](#三分钟开始)** · [智能体](#智能体一个会自己干活的-bot) · [它替你做什么](#它替你做什么) · [支持的 Agent](#支持的-agent) · [还能做什么](#还能做什么) · [常见问题](#常见问题)
 
 **简体中文** · [English](README.en.md)
 
@@ -38,7 +38,10 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
   <a href="#支持的-agent" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="Qoder（国际版）"><img src="docs/assets/agents/qoder.svg" alt="Qoder（国际版）" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="Qoder CN（国内版）"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN（国内版）" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#支持的-agent" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>
+  <a href="#支持的-agent" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="豆包"><img src="packages/desktop/src/renderer/src/assets/doubao.png" alt="豆包" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="小浣熊"><img src="packages/desktop/src/renderer/src/assets/raccoon.png" alt="小浣熊" width="32" height="32" /></a>
+  <a href="#支持的-agent" title="OpenClaw"><img src="docs/assets/agents/openclaw.svg" alt="OpenClaw" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi 桌面端，同一个会话在手机上接着做，同事在 Slack、飞书、钉钉群里 @ 智能体" />
@@ -49,16 +52,33 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 </div>
 
-## 它做什么
+## 智能体：一个会自己干活的 Bot
 
-你已经在终端里用 Claude Code、Codex 或别的 Agent CLI。Antumi 站在它们前面：把活接进来，分给合适的 Agent，把要你点头的事收到一处。
+终端里的 Agent CLI 是你问一句它答一句。Antumi 里的智能体有名字、有职责、有记忆，没人看着时也知道该做什么、能做到哪一步。
+
+在侧栏「智能体」点「新建智能体」，从代码审查员、故障根因分析员这些模板起步，或者把聊得顺手的会话右键「保存为智能体」。选好底座 Agent、模型和工作指令，它就上岗了。每个智能体都有：
+
+| | |
+|---|---|
+| **常驻会话** | 找它的固定入口。固定到会话列表顶部的「智能体」栏，点开就聊；改了指令和权限，下一条消息就生效。微信远程也能直接连到这里。 |
+| **工作** | 看板任务、定时任务和事项自动化都能交给它，带着它的指令、记忆和权限去做。它手上的任务、委派和定时运行都列在智能体页的「工作」里。 |
+| **定时任务** | 按每天、工作日、每周或 Cron 表达式运行，可以每次新开会话，也可以都跑在常驻会话里。打开「定时巡视」，它默认每个工作日 10:00 只读看一圈，把待验收、在等你、失败的事记成待办。 |
+| **平台接入** | 接到飞书、Lark、钉钉、企业微信或 Slack，同事 @ 它提问。默认只读答疑；把接入设成「放开」，同事提的要求它直接去做，要确认的步骤留给你。 |
+| **记忆** | 聊天里看得到它「记住了」什么，在「记忆」里可以查看、修改、清空，也能让它自动整理出条目等你确认。不读写 CLI 自带的记忆。 |
+| **权限** | 从逐项确认到全部放行，按智能体由你来定。设成只读，它只分析不改文件；工作方式选「只协调」，它只派活不动手。 |
+
+**几个智能体搭班子。** 「只协调」的智能体像个组长：代码活派成看板任务，成员在独立分支上做完先交回给它验收；成员拿不准的问题先问它，它答不了再问你。权限确认不会被代答，最后都送到你面前。智能体也能被 `@` 委派、组成团队，或者进群聊一起讨论方案。
+
+每个智能体还有一个小角色头像，干活、等你、出错时会动起来，可以分组整理。
+
+## 它替你做什么
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/overview-dark.png" />
-  <img src="docs/assets/readme/overview-light.png" alt="Antumi 的位置：来源里的任务和 Bug、同事在群里的提问、你交代的事、手机上发来的消息进来；Antumi 在你的电脑上自动接手新事项并按你的提示词给结论或建任务、给每个任务一个 worktree、让多个 Agent 协作、额度用完不断档；交给你已经装好的十三种 Agent，沿用它们自己的登录；要你批准、验收的事收在总览并发通知，答案回在群里那条消息下，进展写回原事项" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/overview-dark.svg" />
+  <img src="docs/assets/readme/overview-light.svg" alt="活怎么流转：任务和 Bug、同事在群里的提问、你在常驻会话或手机、微信上交代的事、到点的定时任务和巡视进来；你的智能体带着它的指令、记忆和权限接住，自动接手新事项、在群里读代码答疑、每个任务一个 worktree 并能派给别的智能体、到点就跑且额度用完换号；交给你已经装好的二十三种 Agent，沿用它们自己的登录；进展写回原事项，答案回在群里那条消息下，要你批准和验收的事收在总览并发通知，巡视结果记成待办" width="100%" />
 </picture>
 
-下面四件事是主打，点图看大图。其余的见[还能做什么](#还能做什么)，配置步骤都在[使用指南](docs/GETTING-STARTED.md)。
+下面四件事最常用，交给智能体或直接交给 Agent 都行，点图看大图。其余的见[还能做什么](#还能做什么)，配置步骤都在[使用指南](docs/GETTING-STARTED.md)。
 
 <table>
 <tr>
@@ -66,7 +86,7 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 ### 任务、Bug 进来，自动接手
 
-来源里新来的任务或缺陷，先交给你选的 Agent 看一遍。只给结论还是建任务去修、要不要写回原事项，都由你定。
+GitHub、Jira、Linear、禅道等来源里新来的任务或缺陷，先交给你选的智能体看一遍。只给结论还是建任务去修、要不要写回原事项，都由你定。
 
 [接入来源](docs/GETTING-STARTED.md#任务来源) · [事项自动化](docs/SOURCE-AUTO-INVESTIGATION.md) · [回写](docs/SOURCE-WRITEBACK.md)
 
@@ -80,7 +100,7 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 ### 同事在群里问，它替你答
 
-同事在飞书、Lark、钉钉或 Slack 里 @ 智能体，它读代码来回答。只读不改，只看你选的项目，谁问了什么都有记录。
+同事在飞书、Lark、钉钉、企业微信或 Slack 里 @ 智能体，它读代码来回答。默认只读、只看你选的项目，谁问了什么都有记录；放开的接入上，它能直接接活。
 
 [怎么接](docs/GETTING-STARTED.md#让同事在-slack飞书或钉钉上提问) · [它能碰到什么](docs/CHANNELS.md#信任模型)
 
@@ -92,9 +112,9 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 <tr>
 <td width="38%" valign="middle">
 
-### 几个 Agent 一起干
+### 几个智能体一起干
 
-打 `@` 把一块活交给另一个 Agent，结果自动回到主会话。活大了交给团队，方案没想清就先开个群聊。
+打 `@` 把一块活交给另一个智能体，结果自动回到主会话；成员拿不准时先问主会话。活大了交给团队，方案没想清就先开个群聊。
 
 [委派](docs/ARCHITECTURE.md#智能体与委派) · [团队](docs/ARCHITECTURE.md#团队) · [群聊](docs/ARCHITECTURE.md#群聊) · [移交](docs/GETTING-STARTED.md#无缝移交)
 
@@ -125,7 +145,7 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 | | 委派 | 团队 | 群聊 |
 |---|---|---|---|
 | **适合** | 交出一块独立的活：审查、补测试、查根因 | 一件要拆开做的事 | 动手之前，先把方案聊清楚 |
-| **开始** | 输入框打 `@`，选一个已就绪的 Agent 或存好的智能体 | 把任务交给一个团队 | 新建群聊，选 2–5 个成员 |
+| **开始** | 输入框打 `@`，选一个已就绪的 Agent 或存好的智能体 | 把任务交给一个团队 | 新建群聊，选 2–5 个 Agent 或智能体 |
 | **改代码** | 只读分析，或在独立 worktree 里开发，可以同时进行 | 开发成员改，队长拆分、评审把关 | 都不改，只讨论 |
 | **结果** | 自动回到主会话 | 都在同一个 worktree 里，等你验收 | 主持人总结，可以从结论新建任务 |
 
@@ -178,17 +198,20 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 先装好并登录至少一个 Agent CLI。第一次打开时，Antumi 会检查它们装没装、能不能用。
 
-1. **交一个小任务。** 侧栏「任务」点 +，选项目和 Agent，写一句要改什么，点「开始执行」。Antumi 建好独立的 worktree，Agent 先出计划，你批准后它才改代码。
-2. **去忙别的。** 做完或在等你时会发系统通知，等你处理的事都在「总览」里。
-3. **验收。** 在右侧检查器看整条分支的 diff，跑项目检查，让 Agent 在内置浏览器里打开页面看一眼。满意了再合并。
+1. **建一个智能体。** 侧栏「智能体」点「新建智能体」，挑个模板，选底座 Agent 和权限模式，保存后在它的卡片上右键「固定到智能体栏目」。
+2. **交一个小任务。** 侧栏「任务」点 +，选项目，执行者选刚建的智能体，写一句要改什么，点「开始执行」。Antumi 建好独立的 worktree，先出计划，你批准后它才改代码。
+3. **去忙别的。** 做完或在等你时会发系统通知，等你处理的事都在「总览」里。也可以在它的常驻会话里接着交代别的事。
+4. **验收。** 在右侧检查器看整条分支的 diff，跑项目检查，让它在内置浏览器里打开页面看一眼。满意了再合并。
 
-接下来想做的事，各看一节：[接 issue 来源](docs/GETTING-STARTED.md#任务来源) · [配多个账号](docs/GETTING-STARTED.md#多个账号) · [接聊天平台](docs/GETTING-STARTED.md#让同事在-slack飞书或钉钉上提问) · [连手机](docs/GETTING-STARTED.md#在手机上使用) · [接编程套餐或自定义接口](docs/GETTING-STARTED.md#模型服务商)。应用里也能从「帮助 → 使用指南」打开。
+再往下，让智能体自己值班：[智能体的配置项](docs/ARCHITECTURE.md#智能体与委派) · [接 issue 来源](docs/GETTING-STARTED.md#任务来源) · [接聊天平台](docs/GETTING-STARTED.md#让同事在-slack飞书或钉钉上提问) · [微信远程](docs/MOBILE.md#个人微信远程)。
+
+其他配置：[配多个账号](docs/GETTING-STARTED.md#多个账号) · [连手机](docs/GETTING-STARTED.md#在手机上使用) · [接编程套餐或自定义接口](docs/GETTING-STARTED.md#模型服务商) · [连接本机 OpenClaw](docs/OPENCLAW.md)。应用里也能从「帮助 → 使用指南」打开。
 
 定时、预约、事项自动化和群里答疑都要电脑醒着才会跑，状态栏的咖啡杯可以保持唤醒。
 
 ## 支持的 Agent
 
-二十种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent、WorkBuddy、MiniMax Code、Qoder（国际版）、Qoder CN（国内版）、Kiro CLI。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
+二十三种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent、WorkBuddy、MiniMax Code、Qoder（国际版）、Qoder CN（国内版）、Kiro CLI、豆包、小浣熊、OpenClaw。装了哪个用哪个，都能当智能体的底座，彼此能相互移交，也都能被 `@` 委派。
 
 <details>
 <summary><b>各 Agent 的权限模式和支持的功能</b></summary>
@@ -215,6 +238,9 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**Qoder（国际版）**](docs/QODER.md) | 询问 · 自动接受编辑 · 自动审查 | — | — | ✓ | ✓ |
 | [**Qoder CN（国内版）**](docs/QODER.md) | 询问 · 自动接受编辑 · 自动审查 | — | — | ✓ | ✓ |
 | [**Kiro CLI**](docs/KIRO.md)（3.0+） | 监督确认 · 自动执行 | — | ✓ | ✓ | — |
+| **豆包** | 始终询问 · 有风险时询问 · 全部放行 | — | — | — | — |
+| **小浣熊** | 默认 · 不限文件 · 完全访问 | — | — | — | — |
+| [**OpenClaw**](docs/OPENCLAW.md) | Gateway 默认 | — | — | — | — |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。
 - 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行一律「全部放行」：什么都不问，能一口气做完。
@@ -229,9 +255,9 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 | | |
 |---|---|
-| **手机端** | 在 Android 或鸿蒙手机上看会话、回答确认、发消息和图片、新建和开始任务。Agent 仍在电脑上运行。不在同一个 Wi‑Fi 时可以走 Tailscale 或自己的服务器。[说明](docs/GETTING-STARTED.md#在手机上使用) |
-| **定时与预约** | 按每天、工作日或每周跑；也可以把一条消息预约到指定时间。Cursor 与 Antigravity 暂不支持。[说明](docs/GETTING-STARTED.md#预约额度恢复后或到点再发) |
-| **智能体** | 把角色、模型、技能和 MCP 存成「我的智能体」，直接聊天、被 `@` 委派或加入团队，还能固定在侧栏。[说明](docs/ARCHITECTURE.md#智能体与委派) |
+| **手机端** | 在 Android 或鸿蒙手机上看会话、回答确认、发消息和文件、新建和开始任务；Android 还能在「智能体」页处理派出去的活。Agent 仍在电脑上运行。不在同一个 Wi‑Fi 时可以走 Tailscale 或自己的服务器。[说明](docs/GETTING-STARTED.md#在手机上使用) |
+| **微信远程** | 用个人微信给智能体发消息，直接进它的常驻会话，它的回复和定时运行的结果也发回微信。[说明](docs/MOBILE.md#个人微信远程) |
+| **预约** | 把一条消息、一个任务或一次计划批准预约到额度恢复后或指定时间。[说明](docs/GETTING-STARTED.md#预约额度恢复后或到点再发) |
 | **分屏** | 按住 ⌘ 点另一个会话，一边实现，一边看另一个 Agent 的建议。[说明](docs/GETTING-STARTED.md#分屏两个会话并排) |
 | **文件、终端、浏览器** | 在工作台里改文件、看开发服务、验证页面。Agent 也能自己打开页面、读控制台。三个面板都能拖成独立窗口。 |
 | **小助手与翻译** | 选中一段交给小助手解释，或把回复翻成你的语言。用轻量模型，不占主会话上下文。[说明](docs/GETTING-STARTED.md#小助手与翻译) |
@@ -248,11 +274,26 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 - **都在你的电脑上。** 任务、会话和设置存在 `~/.antumi/`。后端只监听 `127.0.0.1`，连它要带本机的 token；打开手机连接后，才另开一个给已配对手机用的端口。
 - **密钥单独放。** 任务来源的 token 存在权限 600 的文件里，只交给对应的来源，不会返回给界面，也不会交给 Agent。
 - **手机和电脑之间端到端加密。** 经自己的服务器中转时，服务器只转发它看不懂的密文。
-- **群里的智能体只读。** 它只能读你选的项目里没被 `.gitignore` 忽略的文件，碰不到这台电脑上别的东西。
+- **群里的智能体默认只读。** 它只能读你选的项目里没被 `.gitignore` 忽略的文件，碰不到这台电脑上别的东西。只有你把某个接入设成「放开」，它才按自己的权限去做事。
+- **智能体能做到哪一步，你来定。** 权限模式按智能体设，要你确认的事只有你能答，委派出去的成员也一样。
 
 细节见[技术架构](docs/ARCHITECTURE.md)、[手机端](docs/MOBILE.md)和[聊天平台接入](docs/CHANNELS.md#信任模型)。
 
 ## 常见问题
+
+<details>
+<summary><b>智能体和直接开一个 Claude Code 会话有什么不同？</b></summary>
+
+底下跑的还是同一个 CLI。智能体多了一层固定的身份：工作指令、模型、技能、MCP、权限和记忆存在一起，每次启动都带上；它有常驻会话可以随时找，能接任务、定时运行、上聊天平台。只是临时问一句，直接开普通会话就行。
+
+</details>
+
+<details>
+<summary><b>没人看着时让它干活，会不会乱来？</b></summary>
+
+它能做到哪一步由你给它设的权限模式决定。没设模式时，定时任务这类没人看着的运行一律全部放行；设了别的模式，要确认的步骤会停下来等你，不会有人替你点头。只读和「只协调」靠工作指令约束；聊天平台的接入默认锁死，只能读你选的项目。
+
+</details>
 
 <details>
 <summary><b>要另外买 API 或注册账号吗？</b></summary>
@@ -326,6 +367,11 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 
 Antumi 免费开源。如果它帮到了你，欢迎赞助支持。赞助会用于 Antumi 的持续开发，包括中继服务，以及全端研发与证书。
 
+### 感谢赞助
+
+- **经费支持**　[聚天地之灵气](https://github.com/dashangxue)、[侯明汕](https://aircompressor.work)、云、深山鹧鸪、铭川Milo、小纽扣、[Bone](https://github.com/Bone111)
+- **中转服务支持**　[urzeye](https://github.com/urzeye)
+
 <table>
   <tr>
     <th>微信赞赏</th>
@@ -349,4 +395,13 @@ Antumi 免费开源。如果它帮到了你，欢迎赞助支持。赞助会用�
 
 <a href="https://github.com/flyhero/antumi/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=flyhero/antumi" alt="Antumi 的贡献者" />
+</a>
+
+## Star 趋势
+
+<a href="https://www.star-history.com/?repos=flyhero%2Fantumi&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date" alt="Antumi 在 GitHub 上的 Star 数量随时间的变化" />
+  </picture>
 </a>

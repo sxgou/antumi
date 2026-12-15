@@ -94,6 +94,29 @@ describe('AttachmentStore', () => {
     await expect(store.putText('../antumi.db', text)).rejects.toMatchObject({ reason: 'conversation-not-found' })
   })
 
+  it('keeps a picked file under its conversation, without letting its name choose the path', async () => {
+    const conversation = '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30'
+    const contents = Buffer.from('%PDF-1.7\nreport\n')
+    const [first, second] = await Promise.all([
+      store.putFile(conversation, '../../季度报告.pdf', contents),
+      new AttachmentStore(dir).putFile(conversation, '../../季度报告.pdf', contents)
+    ])
+    expect(first).toEqual(second)
+    expect(first.size).toBe(contents.byteLength)
+    expect(path.dirname(first.path)).toBe(path.join(store.pastedTextDir(conversation), 'uploads'))
+    expect(path.basename(first.path)).toMatch(/^[0-9a-f]{16}-季度报告\.pdf$/)
+    expect(readFileSync(first.path)).toEqual(contents)
+    if (process.platform !== 'win32') {
+      expect(statSync(first.path).mode & 0o777).toBe(0o600)
+    }
+    const long = await store.putFile(conversation, `${'很'.repeat(120)}.pdf`, contents)
+    expect(path.basename(long.path).endsWith('.pdf')).toBe(true)
+    expect(Buffer.byteLength(path.basename(long.path))).toBeLessThanOrEqual(117)
+    const dotted = await store.putFile(conversation, `notes.${'x'.repeat(40)}`, contents)
+    expect(path.basename(dotted.path)).toMatch(/^[0-9a-f]{16}-notes\.x+$/)
+    await expect(store.putFile('../antumi.db', 'report.pdf', contents)).rejects.toMatchObject({ reason: 'conversation-not-found' })
+  })
+
   it('does not mistake a failed rename to a non-file for a second writer', async () => {
     const info = await store.hold(pngBytes(4, 3))
     mkdirSync(path.join(dir, info.id))

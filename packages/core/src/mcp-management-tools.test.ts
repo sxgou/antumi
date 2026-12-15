@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
-  CORE_FEATURES, MANAGEMENT_EDIT_TOOLS, MANAGEMENT_READ_TOOLS, MANAGEMENT_TOOLS, SquadRun, Task, createRpcClient, rpcSchemas,
+  CORE_FEATURES, MANAGEMENT_EDIT_TOOLS, MANAGEMENT_READ_TOOLS, MANAGEMENT_TOOLS, RequestedTarget, RoutineSchedule, RoutineTarget, SquadRun, Task, createRpcClient, rpcSchemas,
   type Conversation, type RpcConnection, type SkillRepo
 } from '@antumi/protocol'
 import { antumiReadTools } from './agent-command'
@@ -230,6 +230,15 @@ describe('Antumi management MCP', () => {
     expect(squads.list()[0]).toMatchObject({ name: 'Delivery team', description: 'Ships work', leaderId: team.leaderId, members: [{ name: 'Lead' }, { name: 'Developer' }] })
     expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, leaderId: id(2) })).isError).toBe(true)
     expect(squads.list()[0]?.leaderId).toBe(team.leaderId)
+    // A member's permission mode is the user's too: it goes before the team's, so an agent could have a member allow everything.
+    const loose = { ...team, name: 'Loose team', members: team.members.map((member) => ({ ...member, permissionMode: 'bypass' })) }
+    expect((await use(MANAGEMENT_TOOLS.squadCreate, loose)).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, members: loose.members })).isError).toBe(true)
+    const picked = squads.list()[0]!
+    squads.update(picked.id, { ...picked, members: picked.members.map((member) => (member.capability === 'develop' ? { ...member, permissionMode: 'acceptEdits' } : member)) })
+    const renamed = picked.members.map(({ permissionMode: _mode, ...member }) => ({ ...member, role: `${member.role} (edited)` }))
+    expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, members: renamed })).isError).toBe(false)
+    expect(squads.list()[0]?.members.map((member) => [member.capability, member.permissionMode ?? null])).toEqual(picked.members.map((member) => [member.capability, member.capability === 'develop' ? 'acceptEdits' : null]))
 
     expect((await use(MANAGEMENT_TOOLS.commandCreate, command)).isError).toBe(false)
     const saved = commands.list()[0]!
@@ -328,8 +337,15 @@ describe('Antumi management MCP', () => {
     [MANAGEMENT_TOOLS.profileCreate, { name: '', agent: 'claude' }],
     [MANAGEMENT_TOOLS.squadCreate, { ...team, leaderId: id(2) }],
     [MANAGEMENT_TOOLS.squadCreate, { ...team, members: [team.members[0], team.members[0]] }],
+    [MANAGEMENT_TOOLS.squadCreate, { ...team, members: [{ ...team.members[0], profile: { id: id(1) } }, team.members[1]] }],
     [MANAGEMENT_TOOLS.scheduleCreate, { target: { kind: 'resume', conversationId: id(3) }, notBefore: null }],
+    [MANAGEMENT_TOOLS.scheduleCreate, { target: { kind: 'conversation', conversationId: id(3), text: 'Later', plan: 'req-1' }, notBefore: null }],
+    [MANAGEMENT_TOOLS.scheduleCreate, { target: { kind: 'conversation', conversationId: id(3), text: 'Later', resumes: { stageId: 's', itemId: 'i' } }, notBefore: null }],
+    [MANAGEMENT_TOOLS.scheduleCreate, { target: { kind: 'conversation', conversationId: id(3), text: 'Later', references: [] }, notBefore: null }],
     [MANAGEMENT_TOOLS.routineCreate, { ...routine, schedule: { kind: 'daily', time: '25:00' } }],
+    [MANAGEMENT_TOOLS.routineCreate, { ...routine, schedule: { kind: 'daily' } }],
+    [MANAGEMENT_TOOLS.routineCreate, { ...routine, schedule: { kind: 'cron' } }],
+    [MANAGEMENT_TOOLS.routineCreate, { ...routine, target: { kind: 'profile', projectPaths: [], text: 'Run' } }],
     [MANAGEMENT_TOOLS.skillSearch, { query: ' ' }],
     [MANAGEMENT_TOOLS.skillInstall, { url: '' }],
     [MANAGEMENT_TOOLS.skillSetActivation, { id: 'repo', activation: { mode: 'selected', skills: ['INVALID!'], agents: null } }],
@@ -339,6 +355,28 @@ describe('Antumi management MCP', () => {
     expect(result.isError).toBe(true)
     expect(output(result)).toContain('参数不对')
     expect(calls).toEqual([])
+  })
+
+  it('omits internal-only fields and flattens routine schemas while accepting cron schedules', async () => {
+    for (const name of [MANAGEMENT_TOOLS.squadCreate, MANAGEMENT_TOOLS.squadUpdate]) {
+      const text = JSON.stringify(tools.find((entry) => entry.spec.name === name)!.spec.inputSchema)
+      expect(text).not.toContain('"profile":')
+    }
+    const scheduleText = JSON.stringify(tools.find((entry) => entry.spec.name === MANAGEMENT_TOOLS.scheduleCreate)!.spec.inputSchema)
+    expect(scheduleText).not.toContain('"references"')
+    expect(scheduleText).not.toContain('"resumes"')
+    expect(scheduleText).not.toContain('"plan"')
+    // A kind protocol adds must not be refused over MCP.
+    for (const option of RequestedTarget.options) expect(scheduleText).toContain(`"${option.shape.kind.value}"`)
+    for (const name of [MANAGEMENT_TOOLS.routineCreate, MANAGEMENT_TOOLS.routineUpdate]) {
+      const text = JSON.stringify(tools.find((entry) => entry.spec.name === name)!.spec.inputSchema)
+      expect(text).not.toContain('"oneOf"')
+      expect(text).toContain('"expression"')
+      for (const option of [...RoutineSchedule.options, ...RoutineTarget.options]) expect(text).toContain(`"${option.shape.kind.value}"`)
+    }
+    const cron = await use(MANAGEMENT_TOOLS.routineCreate, { ...routine, schedule: { kind: 'cron', expression: '0 9 1 * *' } })
+    expect(cron.isError).toBe(false)
+    expect(calls.at(-1)).toMatchObject({ method: 'routines.create', params: { schedule: { kind: 'cron', expression: '0 9 1 * *' } } })
   })
 
   it.each<Partial<Conversation>>([

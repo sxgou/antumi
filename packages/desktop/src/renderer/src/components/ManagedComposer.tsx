@@ -11,6 +11,7 @@ import { usePreferences } from '../preferences'
 import { useVoiceInput } from '../voice/use-voice-input'
 import { sendsMessage, steersMessage } from './ChatComposer'
 import { ChatAddMenu, ChatImageStrip, composerImageInput } from './ChatImages'
+import { ChatOptionsBar, squadMemberModeSwitchable, type StateItem } from './ChatOptionsBar'
 import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 // Why the message did not go, in words for someone who still holds it.
@@ -40,8 +41,10 @@ function updateInput(id: string, update: (current: PendingInput) => Partial<Pend
 // turn it runs, or, where its agent takes none, an interruption it goes on from with what they
 // wrote. Either send key does it, as there is no other way for it to go. Refused (the turn just
 // ended, say), the draft stays in the input with the reason under it.
-export function ManagedComposer({ conversation, way }: { conversation: Conversation; way: ManagedInput }) {
+export function ManagedComposer({ conversation, way, state = null }: { conversation: Conversation; way: ManagedInput; state?: StateItem | null }) {
   const { id } = conversation
+  // A team member's mode is the user's to switch while it works (squad-member-mode-switch).
+  const memberMode = useCore((s) => s.rpc?.features.includes('squad-member-mode-switch') ?? false) && squadMemberModeSwitchable(conversation)
   const draftKey = `managed:${id}`
   const { text, images } = useComposerDraft(draftKey)
   const { busy, uploading, failed } = usePendingInput((state) => state[id] ?? IDLE)
@@ -103,6 +106,7 @@ export function ManagedComposer({ conversation, way }: { conversation: Conversat
       <VoiceErrorNotice voice={voice} />
       <div className="chat-options">
         {imagesSupported && <ChatAddMenu disabled={busy} onAdd={attached.add} />}
+        {memberMode && <ChatOptionsBar conversation={conversation} state={state} permissionOnly />}
         <span className="chat-options-note managed-composer-note" role="status" data-failed={failed || imagesBlocked ? true : undefined}>
           {failed ?? t(busy && hasImages ? 'ChatDelivery.sending' : imagesBlocked ? 'ManagedComposer.imagesNeedSteer' : way === 'redirect' ? 'ManagedComposer.redirectHint' : 'ManagedComposer.steerHint')}
         </span>

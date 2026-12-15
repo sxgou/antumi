@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { ALL_TABS, useBrowserPanelTabs, useDockScope, useWatchAllBrowser } from '../browser-state'
 import { setBrowserMaximized, toggleBrowserPanel, useCore } from '../core-store'
 import { hideThisPanel } from '../panel-window-page'
 import { BrowserPanel, BrowserTabStrip } from './BrowserPanel'
@@ -6,15 +7,18 @@ import { CloseIcon, MaximizeIcon, RestoreIcon } from './icons'
 import { PanelWindowButton } from './PanelWindowButton'
 import { usePanelShortcut } from '../panel-shortcuts'
 
-// Every hosted tab, the agents' and the user's own. The dock decides whether this sits above the
-// terminal or fills the available tool area. Hiding it leaves the browser running.
+// The dock follows the selected chat. The independent window can browse every hosted tab.
 export function BrowserSidePanel({ windowed = false }: { windowed?: boolean }) {
   const shortcut = usePanelShortcut('toggle-browser')
   const maximized = useCore((s) => s.browserMaximized)
+  const docked = useDockScope()
+  const scope = windowed ? ALL_TABS : docked
+  useWatchAllBrowser()
+  const tabs = useBrowserPanelTabs(scope)
   return (
     <aside className="side-panel browser-side-panel" aria-label={t('BrowserSidePanel.browser')} data-maximized={maximized || undefined}>
       <header className="terminal-panel-header browser-side-header">
-        <BrowserTabStrip />
+        <BrowserTabStrip scope={scope} {...tabs} />
         <PanelWindowButton kind="browser" windowed={windowed} />
         {!windowed && (
           <button
@@ -31,7 +35,7 @@ export function BrowserSidePanel({ windowed = false }: { windowed?: boolean }) {
           <CloseIcon />
         </button>
       </header>
-      <BrowserPanel />
+      <BrowserPanel scope={scope} {...tabs} />
     </aside>
   )
 }

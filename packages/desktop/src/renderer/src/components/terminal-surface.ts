@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
-import { onThemeChange } from '../appearance'
+import { isTransparentTerminalSurface, onThemeChange } from '../appearance'
 import { BUNDLED_CODE_FONT, codeFontStack } from '../code-font'
 import { usePreferences } from '../preferences'
 import { pastedCommand } from '../terminal-commands'
@@ -65,6 +65,9 @@ let webglWarmed = false
 // Activates hardware-accelerated WebGL2 rendering when available and falls back seamlessly to
 // xterm's DOM renderer if WebGL2 is unavailable or loses its context.
 export function attachWebglRenderer(term: Terminal): WebglHandle {
+  // xterm's transparent WebGL glyphs lose contrast at small sizes. The DOM
+  // renderer keeps the backdrop visible and renders those glyphs clearly.
+  if (term.options.allowTransparency) return { active: () => false, dispose: () => {} }
   let addon: WebglAddon | null = null
   let lossDisposable: { dispose(): void } | null = null
   let disposed = false
@@ -121,7 +124,7 @@ export function attachWebglRenderer(term: Terminal): WebglHandle {
 export function createTerminalInstance(sessionId: string | null) {
   const preferences = usePreferences.getState()
   const term = new Terminal({
-    allowTransparency: true,
+    allowTransparency: isTransparentTerminalSurface(),
     fontSize: preferences.terminalFontSize,
     fontFamily: codeFontStack(preferences.codeFontFamily, preferences.codeCjkFontFamily),
     lineHeight: preferences.terminalLineHeight,
@@ -161,8 +164,20 @@ export function createTerminalInstance(sessionId: string | null) {
   return { term, fit }
 }
 
-export function followTerminalAppearance({ term, onLayoutChange }: { term: Terminal; onLayoutChange: () => void }) {
-  const stopTheming = onThemeChange(() => { term.options.theme = terminalTheme() })
+export function followTerminalAppearance({ term, onLayoutChange, onRendererChange }: {
+  term: Terminal
+  onLayoutChange: () => void
+  onRendererChange: () => void
+}) {
+  const stopTheming = onThemeChange(() => {
+    const transparent = isTransparentTerminalSurface()
+    const rendererChanged = term.options.allowTransparency !== transparent
+    if (rendererChanged) {
+      term.options.allowTransparency = transparent
+      onRendererChange()
+    }
+    term.options.theme = terminalTheme()
+  })
   let disposed = false
 
   // Only the bundled webfont loads asynchronously; checking the full fallback stack returns false

@@ -36,7 +36,9 @@ describe('ensureManagedNode', () => {
   it('sends the archive this app fetched when the machine could not download it', async () => {
     const archive = Buffer.from('archive')
     const { linux, runs } = target((run) => (run.argv.at(-1) === '-' ? { stdout: `${NODE}\n` } : { code: 11 }))
-    expect(await ensureManagedNode(linux, '/home/dev', 'arm64', async (arch) => (arch === 'arm64' ? archive : null))).toEqual({ ok: true, node: NODE })
+    const stages: string[] = []
+    expect(await ensureManagedNode(linux, '/home/dev', 'arm64', async (arch) => (arch === 'arm64' ? archive : null), (stage) => stages.push(stage))).toEqual({ ok: true, node: NODE })
+    expect(stages).toEqual(['managed-node', 'local-node', 'send-node'])
     expect(runs[1]?.options?.input).toBe(archive)
   })
 

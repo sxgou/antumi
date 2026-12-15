@@ -42,6 +42,8 @@ import {
   workModeLabel
 } from '../coding-rules-presentation'
 import { askConfirm } from '../confirm-dialog'
+import { canTrashNativeRuleFile, trashNativeRuleFile } from '../desktop-bridge'
+import type { NativeRuleTrashReason } from '../../../shared/native-rule-trash'
 import { t, tr } from '../i18n'
 import { useInstalledAgents } from '../installed-agents'
 import { isShortcut, useShortcutLabel } from '../keyboard-shortcuts'
@@ -545,37 +547,63 @@ function RuleRow({
   )
 }
 
+function trashNativeErrorText(reason: NativeRuleTrashReason, detail?: string): string {
+  switch (reason) {
+    case 'remote-backend': return t('CodingRules.trashNativeRemoteUnsupported')
+    case 'not-found': return t('CodingRules.trashNativeNotFound')
+    case 'core-unavailable': return t('CodingRules.trashNativeCoreUnavailable')
+    case 'trash-failed':
+      return detail
+        ? t('CodingRules.trashNativeFailed', { detail })
+        : t('CodingRules.trashNativeFailedGeneric')
+    case 'invalid-sender':
+    case 'invalid-request':
+      return t('CodingRules.trashNativeFailedGeneric')
+  }
+}
+
 function RulePreviewSection({
   rules,
   projects,
+  initialProjectPath,
   onImportNative
 }: {
   rules: readonly CodingRule[]
   projects: readonly string[]
+  initialProjectPath: string | null
   onImportNative: (file: NativeRuleFile, selectedProject: string | null) => Promise<void>
 }) {
   const installed = useInstalledAgents()
-  const [projectPath, setProjectPath] = useState('')
+  const [projectPath, setProjectPath] = useState(initialProjectPath ?? '')
   const [agent, setAgent] = useState<AgentKind>(() => installed[0] ?? 'claude')
   const [workMode, setWorkMode] = useState<'develop' | 'readOnly'>('develop')
   const [nativeScopeFilter, setNativeScopeFilter] = useState<'all' | 'current'>('all')
   const [preview, setPreview] = useState<CodingRulesPreview | null>(null)
   const [loading, setLoading] = useState(false)
   const [importingPath, setImportingPath] = useState<string | null>(null)
+  const [trashingPath, setTrashingPath] = useState<string | null>(null)
+  const [nativeRefreshKey, setNativeRefreshKey] = useState(0)
+  const [trashedNotice, setTrashedNotice] = useState<string | null>(null)
   const previewWorkModeId = useId()
   const nativeFilterId = useId()
+  const canTrashNative = canTrashNativeRuleFile()
 
   const projectOptions = useMemo(() => {
     const all = new Set<string>(projects)
+    if (initialProjectPath) all.add(initialProjectPath)
     for (const rule of rules) if (rule.projectPath) all.add(rule.projectPath)
     return [...all]
-  }, [projects, rules])
+  }, [initialProjectPath, projects, rules])
 
   const agentOptions = useMemo(() => {
     const ordered: AgentKind[] = [...installed]
     for (const kind of AGENT_KINDS) if (!ordered.includes(kind)) ordered.push(kind)
     return ordered
   }, [installed])
+
+  useEffect(() => {
+    setTrashedNotice(null)
+  }, [projectPath])
 
   useEffect(() => {
     let active = true
@@ -591,19 +619,51 @@ function RulePreviewSection({
       setLoading(false)
     })
     return () => { active = false }
-  }, [agent, projectPath, workMode, rules])
+  }, [agent, projectPath, workMode, rules, nativeRefreshKey])
 
   const allNative = preview?.nativeFiles ?? []
   const currentNative = allNative.filter((file) => file.agents.includes(agent))
   const shownNative = nativeScopeFilter === 'current' ? currentNative : allNative
+  const nativeActionBusy = importingPath !== null || trashingPath !== null
 
   const importNative = async (file: NativeRuleFile) => {
-    if (importingPath) return
+    if (nativeActionBusy) return
     setImportingPath(file.path)
     try {
       await onImportNative(file, projectPath || null)
     } finally {
       setImportingPath(null)
+    }
+  }
+
+  const trashNative = async (file: NativeRuleFile) => {
+    if (nativeActionBusy) return
+    const confirmed = await askConfirm({
+      title: t('CodingRules.trashNativeConfirmTitle'),
+      message: t(
+        file.scope === 'project'
+          ? 'CodingRules.trashNativeConfirmProject'
+          : 'CodingRules.trashNativeConfirmUser',
+        { path: file.path }
+      ),
+      confirm: t('CodingRules.trashNativeConfirmButton'),
+      danger: true
+    })
+    if (!confirmed) return
+    setTrashingPath(file.path)
+    try {
+      const result = await trashNativeRuleFile({
+        path: file.path,
+        projectPaths: projectPath ? [projectPath] : []
+      })
+      if (result.ok) {
+        setTrashedNotice(t('CodingRules.trashNativeSuccess', { path: result.displayPath }))
+        setNativeRefreshKey((count) => count + 1)
+      } else {
+        showError(trashNativeErrorText(result.reason, result.detail))
+      }
+    } finally {
+      setTrashingPath(null)
     }
   }
 
@@ -736,6 +796,9 @@ function RulePreviewSection({
                   </>
                 )}
               </div>
+              {trashedNotice && (
+                <p className="coding-rules-native-notice" role="status">{trashedNotice}</p>
+              )}
               {shownNative.length === 0 ? (
                 <p className="muted" style={{ marginTop: 8 }}>{t('CodingRules.nativeEmpty')}</p>
               ) : (
@@ -761,18 +824,28 @@ function RulePreviewSection({
                             )}
                           </span>
                         </div>
-                        <span className="chat-stage-rules-item-left">
+                        <span className="coding-rules-native-actions">
                           <span className="coding-rules-tag">
                             {file.scope === 'project' ? t('CodingRules.nativeProject') : t('CodingRules.nativeGlobal')}
                           </span>
                           <button
                             type="button"
                             className="link-button"
-                            disabled={importingPath !== null}
+                            disabled={nativeActionBusy}
                             onClick={() => void importNative(file)}
                           >
                             {t('CodingRules.importFromNative')}
                           </button>
+                          {canTrashNative && (
+                            <button
+                              type="button"
+                              className="link-button coding-rules-trash-link"
+                              disabled={nativeActionBusy}
+                              onClick={() => void trashNative(file)}
+                            >
+                              {trashingPath === file.path ? t('CodingRules.trashingNative') : t('CodingRules.trashNative')}
+                            </button>
+                          )}
                         </span>
                       </li>
                     )
@@ -787,7 +860,7 @@ function RulePreviewSection({
   )
 }
 
-export function CodingRulesSettings() {
+export function CodingRulesSettings({ initialProjectPath = null }: { initialProjectPath?: string | null }) {
   const connected = useCore((s) => s.connection === 'connected')
   const enabled = useCodingRulesEnabled()
   const rules = useCore((s) => s.codingRules)
@@ -796,6 +869,7 @@ export function CodingRulesSettings() {
   const [projects, setProjects] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [scopeFilter, setScopeFilter] = useState<'all' | CodingRuleScope>('all')
+  const [projectFilter, setProjectFilter] = useState(initialProjectPath)
   const [togglingMaster, setTogglingMaster] = useState(false)
   const scopeFilterId = useId()
 
@@ -815,12 +889,20 @@ export function CodingRulesSettings() {
   const budget = useMemo(() => rulesBudgetStatus(rules), [rules])
   const needle = query.trim().toLocaleLowerCase()
   const filtered = rules.filter((rule) => {
+    if (projectFilter && rule.projectPath !== projectFilter) return false
     if (scopeFilter !== 'all' && rule.scope !== scopeFilter) return false
     if (!needle) return true
     return [rule.name, rule.description, rule.content, rule.projectPath]
       .some((value) => value?.toLocaleLowerCase().includes(needle))
   })
-  const canReorder = scopeFilter === 'all' && needle === '' && rules.length > 1
+  const canReorder = !projectFilter && scopeFilter === 'all' && needle === '' && rules.length > 1
+  const newRule = () => setDraft(projectFilter ? { ...NEW_DRAFT, scope: 'project', projectPath: projectFilter } : NEW_DRAFT)
+
+  const clearFilters = () => {
+    setQuery('')
+    setScopeFilter('all')
+    setProjectFilter(null)
+  }
 
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta
@@ -871,7 +953,7 @@ export function CodingRulesSettings() {
   }
 
   return (
-    <>
+    <div className="coding-rules-settings">
       <SettingsGroup>
         <SettingsRow
           label={t('CodingRules.masterToggle')}
@@ -916,13 +998,19 @@ export function CodingRulesSettings() {
             )}
           </div>
 
+          {projectFilter && (
+            <div className="settings-list-toolbar">
+              <span className="mono">{projectFilter}</span>
+              <button type="button" className="button ghost" onClick={clearFilters}>{t('CodingRules.scopeAll')}</button>
+            </div>
+          )}
           {rules.length === 0 ? (
             <SettingsEmptyState
               icon={<RulesIcon />}
               title={t('CodingRules.emptyTitle')}
               actions={
                 <>
-                  <button type="button" className="button primary" onClick={() => setDraft(NEW_DRAFT)}>
+                  <button type="button" className="button primary" onClick={newRule}>
                     {t('CodingRules.newRule')}
                   </button>
                   <button type="button" className="button" onClick={() => setImportOpen(true)}>
@@ -959,7 +1047,7 @@ export function CodingRulesSettings() {
                   <button type="button" className="button" onClick={() => setImportOpen(true)}>
                     <DocumentIcon />{t('CodingRules.importRules')}
                   </button>
-                  <button type="button" className="button primary" onClick={() => setDraft(NEW_DRAFT)}>
+                  <button type="button" className="button primary" onClick={newRule}>
                     {t('CodingRules.newRule')}
                   </button>
                 </div>
@@ -967,7 +1055,7 @@ export function CodingRulesSettings() {
               <p className="settings-list-count" role="status">
                 {t('CodingRules.count', { count: filtered.length, total: rules.length })}
               </p>
-              <ul className="settings-project-list">
+              <ul className="settings-project-list coding-rules-list">
                 {filtered.map((rule, index) => (
                   <RuleRow
                     key={rule.id}
@@ -984,7 +1072,7 @@ export function CodingRulesSettings() {
               {filtered.length === 0 && (
                 <div className="settings-filter-empty">
                   <p>{t('CodingRules.noMatches')}</p>
-                  <button type="button" className="button ghost" onClick={() => { setQuery(''); setScopeFilter('all') }}>
+                  <button type="button" className="button ghost" onClick={clearFilters}>
                     {t('SidebarSearch.clear')}
                   </button>
                 </div>
@@ -992,7 +1080,7 @@ export function CodingRulesSettings() {
             </>
           )}
 
-          <RulePreviewSection rules={rules} projects={projects} onImportNative={importNativeFile} />
+          <RulePreviewSection rules={rules} projects={projects} initialProjectPath={projectFilter} onImportNative={importNativeFile} />
         </>
       )}
 
@@ -1008,6 +1096,6 @@ export function CodingRulesSettings() {
           onClose={() => setImportOpen(false)}
         />
       )}
-    </>
+    </div>
   )
 }

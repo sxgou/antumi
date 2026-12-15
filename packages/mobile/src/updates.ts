@@ -1,6 +1,7 @@
 import * as Application from 'expo-application'
 import * as Device from 'expo-device'
 import { fetch } from 'expo/fetch'
+import { Platform } from 'react-native'
 import { PROJECT_GITHUB_REPOSITORY } from '@antumi/protocol'
 import { z } from 'zod'
 import { create } from 'zustand'
@@ -9,7 +10,8 @@ import { loadUpdateCheck, saveUpdateCheck, type UpdateCheck } from './storage'
 import { GitHubResponseError } from './update-failure'
 
 // The app is not in a store: a newer APK is a GitHub release tagged mobile-v<version>, one APK per
-// architecture (release-apk.ts).
+// architecture (release-apk.ts). Only Android installs those packages; iOS updates through Xcode.
+export const updatesSupported = Platform.OS === 'android'
 
 const Release = z.object({
   tag_name: z.string(),
@@ -34,6 +36,7 @@ export function currentVersion(): string {
 
 // null when this is the newest; throws when GitHub cannot be asked.
 export async function checkForUpdate(): Promise<Update | null> {
+  if (!updatesSupported) return null
   const response = await fetch(`https://api.github.com/repos/${PROJECT_GITHUB_REPOSITORY}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } })
   if (!response.ok) {
     const rateLimited = response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))
@@ -66,6 +69,7 @@ async function keep(change: Partial<UpdateCheck>): Promise<void> {
 // On opening the app, at most once a day: GitHub lets an address ask 60 times an hour without
 // signing in. A version found earlier stays shown until this one is as new; failing says nothing.
 export async function checkDaily(now = Date.now()): Promise<void> {
+  if (!updatesSupported) return
   saved = await loadUpdateCheck()
   const found = saved.found && newer(saved.found.version, currentVersion()) ? saved.found : null
   await keep({ found })
@@ -79,6 +83,7 @@ export async function checkDaily(now = Date.now()): Promise<void> {
 
 // By hand from settings: what it finds shows everywhere, as the daily check's does.
 export async function checkNow(): Promise<Update | null> {
+  if (!updatesSupported) return null
   const found = await checkForUpdate()
   await keep({ found, checkedAt: Date.now() })
   return found

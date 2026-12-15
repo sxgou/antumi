@@ -4,10 +4,21 @@ import { readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MODEL_PROVIDER_PRESETS, ModelProviderInput } from '@antumi/protocol'
+import { MODEL_PROVIDER_PRESETS, ModelProviderInput, connectRpc } from '@antumi/protocol'
+import { AttachmentStore } from './attachment-store'
+import { ConversationService } from './conversation-service'
+import { ConversationStore } from './conversation-store'
 import { CredentialStore } from './credential-store'
+import { fakeChatDaemon } from './fake-chat-agent'
+import { ProjectRegistry } from './project-registry'
 import { QuotaAlerts } from './quota-alerts'
 import { ModelProviderStore } from './model-providers'
+import { createRpcHandlers } from './rpc-handlers'
+import { startRpcServer, type RpcHandlers } from './rpc-server'
+import { SourceService } from './source-service'
+import { TaskService } from './task-service'
+import { TaskStore } from './task-store'
+import { WorktreeService } from './worktree-service'
 
 const KEY = 'sk-ark-secret-key-1234'
 const models = [{ id: 'ark-code-latest', label: null, contextWindow: null, maxOutput: null, efforts: [] }]
@@ -104,6 +115,24 @@ describe('ModelProviderStore', () => {
     }
   })
 
+  it('neither polls nor shows a New API threshold saved on a preset', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const alert = vi.fn()
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      const saved = await store.save(preset({ newApiThreshold: 10 }))
+      expect(saved.newApiThreshold).toBeUndefined()
+      expect(store.list()[0]?.newApiThreshold).toBeUndefined()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(fetch).not.toHaveBeenCalled()
+      expect(store.get(saved.id)?.newApiQuota).toBeUndefined()
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('checks a shared New API site again on the five-minute timer', async () => {
     const paths: string[] = []
     let balance = 12
@@ -176,6 +205,68 @@ describe('ModelProviderStore', () => {
     await reloaded.load()
     expect(credentials.instances('model-provider')).toEqual([`${saved.id}.1`])
     expect(reloaded.resolve(saved.id)?.apiKey).toBe(KEY)
+  })
+
+  it('drops orphan keys when the providers file does not exist', async () => {
+    await credentials.set('model-provider', 'orphan-1.1', { kind: 'model-provider', payload: { apiKey: 'orphan' }, account: null, updatedAt: 0 })
+    const reloaded = new ModelProviderStore(file, credentials)
+    await reloaded.load()
+    expect(reloaded.list()).toEqual([])
+    expect(credentials.instances('model-provider')).toEqual([])
+  })
+
+  it.each([
+    ['malformed JSON', () => '{not json'],
+    ['a JSON null payload', () => 'null'],
+    ['an unrecognized file schema', () => JSON.stringify({ version: 2, providers: [] })],
+    ['an unknown preset id', (original: string) => original.replace('"volcengine-agent-plan"', '"future-preset"')]
+  ])('keeps saved provider keys when loading %s fails', async (_label, corrupt) => {
+    const first = await store.save(preset())
+    const second = await store.save(custom({ apiKey: 'sk-second-secret-5678' }))
+    const original = await readFile(file, 'utf8')
+    await writeFile(file, corrupt(original))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const reloaded = new ModelProviderStore(file, credentials)
+      await reloaded.load()
+      expect(reloaded.list()).toEqual([])
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(credentials.instances('model-provider').sort()).toEqual([`${first.id}.1`, `${second.id}.1`].sort())
+      expect(credentials.get('model-provider', `${first.id}.1`)?.payload.apiKey).toBe(KEY)
+      expect(credentials.get('model-provider', `${second.id}.1`)?.payload.apiKey).toBe('sk-second-secret-5678')
+      // Nor does a save write the file over with nothing of what it held.
+      const unreadable = await readFile(file, 'utf8')
+      await expect(reloaded.save(custom({ apiKey: 'sk-third-0000' }))).rejects.toMatchObject({ reason: 'model-providers-unreadable' })
+      expect(await readFile(file, 'utf8')).toBe(unreadable)
+      expect(credentials.instances('model-provider')).toHaveLength(2)
+
+      await writeFile(file, original)
+      await reloaded.load()
+      expect(reloaded.resolve(first.id)?.apiKey).toBe(KEY)
+      expect(reloaded.resolve(second.id)?.apiKey).toBe('sk-second-secret-5678')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('keeps saved provider keys when reading the file fails with an I/O error', async () => {
+    const first = await store.save(preset())
+    const second = await store.save(custom({ apiKey: 'sk-second-secret-5678' }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const unreadable = new ModelProviderStore(dir, credentials)
+      await unreadable.load()
+      expect(unreadable.list()).toEqual([])
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(credentials.instances('model-provider').sort()).toEqual([`${first.id}.1`, `${second.id}.1`].sort())
+
+      const recovered = new ModelProviderStore(file, credentials)
+      await recovered.load()
+      expect(recovered.resolve(first.id)?.apiKey).toBe(KEY)
+      expect(recovered.resolve(second.id)?.apiKey).toBe('sk-second-secret-5678')
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('removes a provider with its key', async () => {
@@ -274,6 +365,269 @@ describe('ModelProviderStore', () => {
     expect(store.resolve(saved.id)?.apiKey).toBe(KEY)
     expect(store.get(saved.id)?.gemini).toEqual(input.gemini)
     await expect(store.save({ ...input, id: saved.id, apiKey: null, gemini: { baseUrl: 'http://127.0.0.1:4001' } })).rejects.toThrow('重新填 API Key')
+  })
+
+  it('refreshes a monitored custom provider on demand, syncs alerts, and converges when unchanged or retried', async () => {
+    const ok = (key: number, balance: number | null = null) => Response.json({
+      code: true,
+      data: { unlimited_quota: false, total_available: key, ...(balance === null ? {} : { user_quota: { total_available: balance } }) }
+    })
+    const fail = () => new Response('upstream error', { status: 500 })
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(ok(5))
+      .mockResolvedValueOnce(ok(5))
+      .mockResolvedValueOnce(fail())
+      .mockResolvedValueOnce(fail())
+      .mockResolvedValueOnce(ok(500, 1000))
+    vi.stubGlobal('fetch', fetch)
+    const changed = vi.fn()
+    const alert = vi.fn()
+    store = new ModelProviderStore(file, credentials, changed, (kind) => `${kind}-${++seq}`)
+    await store.load()
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      const saved = await store.save(custom({ newApiThreshold: 10 }))
+      await vi.waitFor(() => expect(store.get(saved.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null }))
+      expect(alert).toHaveBeenCalledWith(expect.objectContaining({ level: 'low', window: 'key', target: { kind: 'provider', id: saved.id } }))
+      changed.mockClear()
+
+      // Same reading: returns latest provider without redundant changed broadcast.
+      const same = await store.refreshQuota(saved.id)
+      expect(same.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null })
+      expect(changed).not.toHaveBeenCalled()
+
+      // Failure updates state once; repeated failure converges without extra broadcast.
+      const failed = await store.refreshQuota(saved.id)
+      expect(failed.newApiQuota).toEqual({ status: 'failed' })
+      expect(changed).toHaveBeenCalledTimes(1)
+      changed.mockClear()
+      const stillFailed = await store.refreshQuota(saved.id)
+      expect(stillFailed.newApiQuota).toEqual({ status: 'failed' })
+      expect(changed).not.toHaveBeenCalled()
+
+      // Retry after top-up restores quota, broadcasts change, and emits restored alert.
+      const restored = await store.refreshQuota(saved.id)
+      expect(restored.newApiQuota).toEqual({ status: 'ok', key: 500, balance: 1000 })
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(alert).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'restored', window: 'key', target: { kind: 'provider', id: saved.id } }))
+      expect(fetch).toHaveBeenCalledTimes(5)
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('skips network requests for presets, unmonitored custom providers, and unknown ids', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const savedPreset = await store.save(preset({ newApiThreshold: 10 }))
+      const unmonitored = await store.save(custom())
+      const presetRefreshed = await store.refreshQuota(savedPreset.id)
+      expect(presetRefreshed.id).toBe(savedPreset.id)
+      expect(presetRefreshed.newApiThreshold).toBeUndefined()
+      expect(presetRefreshed.newApiQuota).toBeUndefined()
+      const unmonitoredRefreshed = await store.refreshQuota(unmonitored.id)
+      expect(unmonitoredRefreshed.id).toBe(unmonitored.id)
+      expect(unmonitoredRefreshed.newApiQuota).toBeUndefined()
+      await expect(store.refreshQuota('missing-provider')).rejects.toMatchObject({ reason: 'model-provider-unknown' })
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('deduplicates concurrent manual and scheduled refreshes for the same saved provider and allows subsequent refreshes', async () => {
+    const ok = (key: number) => Response.json({ code: true, data: { unlimited_quota: false, total_available: key } })
+    let releaseInitial!: (value: Response) => void
+    let releaseManual!: (value: Response) => void
+    const fetch = vi.fn()
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { releaseInitial = resolve }))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { releaseManual = resolve }))
+      .mockResolvedValueOnce(ok(900))
+    vi.stubGlobal('fetch', fetch)
+    store.startQuotaMonitoring(new QuotaAlerts(() => {}))
+    try {
+      const saved = await store.save(custom({ newApiThreshold: 10 }))
+      // A manual refresh arriving while the initial monitoring poll is in flight shares that request.
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+      const joined = store.refreshQuota(saved.id)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      releaseInitial(ok(120))
+      expect((await joined).newApiQuota).toEqual({ status: 'ok', key: 120, balance: null })
+
+      // Concurrent manual refreshes also share one request.
+      const pending = Promise.all([store.refreshQuota(saved.id), store.refreshQuota(saved.id)])
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      releaseManual(ok(250))
+      const [a, b] = await pending
+      expect(a.newApiQuota).toEqual({ status: 'ok', key: 250, balance: null })
+      expect(b.newApiQuota).toEqual({ status: 'ok', key: 250, balance: null })
+      expect(fetch).toHaveBeenCalledTimes(2)
+
+      const next = await store.refreshQuota(saved.id)
+      expect(next.newApiQuota).toEqual({ status: 'ok', key: 900, balance: null })
+      expect(fetch).toHaveBeenCalledTimes(3)
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('ignores stale manual refresh replies when edited, removed, or monitoring stops in flight', async () => {
+    const ok = (key: number) => Response.json({ code: true, data: { unlimited_quota: false, total_available: key } })
+    let finishEdit!: (value: Response) => void
+    let finishRemove!: (value: Response) => void
+    let finishStop!: (value: Response) => void
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(ok(5))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { finishEdit = resolve }))
+      .mockResolvedValueOnce(ok(5))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { finishRemove = resolve }))
+      .mockResolvedValueOnce(ok(5))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { finishStop = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    const changed = vi.fn()
+    const alert = vi.fn()
+    store = new ModelProviderStore(file, credentials, changed, (kind) => `${kind}-${++seq}`)
+    await store.load()
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      // Edit in flight (disabling monitoring): stale reply must not write back or emit restored.
+      const edited = await store.save(custom({ newApiThreshold: 10 }))
+      await vi.waitFor(() => expect(store.get(edited.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null }))
+      alert.mockClear()
+      const editRefresh = store.refreshQuota(edited.id)
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      await store.save(custom({ id: edited.id, apiKey: null, newApiThreshold: null }))
+      finishEdit(ok(999))
+      const afterEdit = await editRefresh
+      expect(afterEdit).toMatchObject({ id: edited.id, newApiThreshold: null })
+      expect(afterEdit.newApiQuota).toBeUndefined()
+      expect(store.get(edited.id)?.newApiQuota).toBeUndefined()
+      expect(alert).not.toHaveBeenCalled()
+
+      // Removal in flight: stale reply ignored, the caller still gets an answer.
+      const removed = await store.save(custom({ newApiThreshold: 10 }))
+      await vi.waitFor(() => expect(store.get(removed.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null }))
+      alert.mockClear()
+      const removeRefresh = store.refreshQuota(removed.id)
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+      await store.remove(removed.id)
+      finishRemove(ok(999))
+      await expect(removeRefresh).resolves.toMatchObject({ id: removed.id })
+      expect(store.get(removed.id)).toBeNull()
+      expect(alert).not.toHaveBeenCalled()
+
+      // Monitoring stopped in flight: stale reply must not mutate quota, broadcast, or emit alerts.
+      const stopped = await store.save(custom({ newApiThreshold: 10 }))
+      await vi.waitFor(() => expect(store.get(stopped.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null }))
+      changed.mockClear()
+      alert.mockClear()
+      const stopRefresh = store.refreshQuota(stopped.id)
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(6))
+      store.stopQuotaMonitoring()
+      finishStop(ok(999))
+      const afterStop = await stopRefresh
+      expect(afterStop.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null })
+      expect(store.get(stopped.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null })
+      expect(changed).not.toHaveBeenCalled()
+      expect(alert).not.toHaveBeenCalled()
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('gates new-api-quota-refresh feature and routes modelProviders.refreshQuota over RPC', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+      code: true,
+      data: { unlimited_quota: false, total_available: 1234, user_quota: { total_available: 5678 } }
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const dbFile = path.join(dir, 'core.db')
+    const tasks = new TaskStore(dbFile)
+    const conversationsStore = new ConversationStore(dbFile)
+    const projects = new ProjectRegistry(dbFile)
+    const attachments = new AttachmentStore(path.join(dir, 'attachments'))
+    const conversations = new ConversationService(conversationsStore, fakeChatDaemon(), path.join(dir, 'sessions'), () => {}, projects, attachments)
+    const worktreesRoot = path.join(dir, 'worktrees')
+    const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments, conversations)
+    const worktrees = new WorktreeService(worktreesRoot, taskService, () => {})
+    const sources = new SourceService([], undefined!, undefined!, undefined!, taskService, tasks, attachments, undefined!)
+    const makeHandlers = (providers?: ModelProviderStore): RpcHandlers => createRpcHandlers(
+      taskService, conversations, projects, undefined!, undefined!, undefined!, sources,
+      { store: attachments, uploads: undefined! }, undefined!, worktrees, undefined!, undefined!,
+      undefined!, undefined!, undefined!, undefined!, undefined!, undefined!, undefined!, undefined!,
+      undefined!, undefined!, undefined!, () => {}, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, providers
+    )
+    let activeServer: Awaited<ReturnType<typeof startRpcServer>> | undefined
+    const disabledServer = await startRpcServer({ port: 0, token: 'disabled', handlers: makeHandlers(undefined) })
+    try {
+      const disabledClient = await connectRpc(`ws://127.0.0.1:${disabledServer.port}/?token=disabled`)
+      try {
+        expect(disabledClient.features).not.toContain('new-api-quota-refresh')
+        await expect(disabledClient.call('modelProviders.refreshQuota', { id: 'custom-1' })).rejects.toMatchObject({ reason: 'model-providers-unavailable' })
+      } finally {
+        disabledClient.close()
+        await disabledClient.closed
+      }
+
+      const rpcStore = new ModelProviderStore(file, credentials, (providers) => activeServer?.broadcast('modelProviders.changed', { providers }), (kind) => `${kind}-${++seq}`)
+      await rpcStore.load()
+      const saved = await rpcStore.save(custom({ newApiThreshold: 100 }))
+      activeServer = await startRpcServer({ port: 0, token: 'active', handlers: makeHandlers(rpcStore) })
+      const client = await connectRpc(`ws://127.0.0.1:${activeServer.port}/?token=active`)
+      try {
+        expect(client.features).toContain('new-api-quota-refresh')
+        const changed = new Promise<void>((resolve) => {
+          const stop = client.on('modelProviders.changed', ({ providers }) => {
+            if (providers[0]?.newApiQuota?.status === 'ok') { stop(); resolve() }
+          })
+        })
+        const refreshed = await client.call('modelProviders.refreshQuota', { id: saved.id })
+        expect(refreshed.newApiQuota).toEqual({ status: 'ok', key: 1234, balance: 5678 })
+        await changed
+      } finally {
+        client.close()
+        await client.closed
+      }
+    } finally {
+      await disabledServer.close()
+      await activeServer?.close()
+      tasks.close()
+      conversationsStore.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('tells whoever asked when a key is written or dropped, and only then', async () => {
+    const seen: string[] = []
+    store = new ModelProviderStore(file, credentials, () => {}, (kind) => `${kind}-${++seq}`, async (id) => { seen.push(id) })
+    await store.load()
+    const saved = await store.save(custom())
+    // A key written is a key the conversations running on the old one no longer have.
+    expect(seen).toEqual([saved.id])
+    // An edit that leaves the key alone stops nothing: they still run on the key they started on.
+    await store.save(custom({ id: saved.id, apiKey: null, name: 'Renamed' }))
+    expect(seen).toEqual([saved.id])
+    await store.save(custom({ id: saved.id, apiKey: 'sk-rotated-key-4321' }))
+    expect(seen).toEqual([saved.id, saved.id])
+    await store.remove(saved.id)
+    expect(seen).toEqual([saved.id, saved.id, saved.id])
+    expect(store.list()).toEqual([])
+  })
+
+  it('saves a provider even when the stop it asked for throws', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    store = new ModelProviderStore(file, credentials, () => {}, (kind) => `${kind}-${++seq}`, async () => {
+      throw new Error('gateway will not come down')
+    })
+    await store.load()
+    await expect(store.save(custom())).resolves.toMatchObject({ hasKey: true })
+    expect(logged).toHaveBeenCalledWith("[antumi-core] stopping what ran on custom-1's old key failed:", 'gateway will not come down')
+    expect(store.resolve('custom-1')?.apiKey).toBe(KEY)
   })
 
 })

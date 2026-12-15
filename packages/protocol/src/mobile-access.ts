@@ -21,6 +21,9 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'tasks.list': 'view',
   'mobile.routines': 'view',
   'routines.runs': 'view',
+  // One run started by hand, as from the computer, even while the routine is paused; core refuses it
+  // while the previous run is still at work.
+  'routines.runNow': 'operate',
   'usage.list': 'view',
   'projects.recent': 'view',
   'system.environment': 'view',
@@ -35,6 +38,8 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // A phone that only views is told of conversations too.
   'mobile.pushKey': 'view',
   'mobile.setPush': 'view',
+  // A phone may remove its own pairing; core refuses another device's id.
+  'mobile.revoke': 'view',
   'mobile.setOfflineAlerts': 'view',
   'mobile.chatDefaults': 'view',
   'conversations.respond': 'operate',
@@ -59,6 +64,7 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // A free conversation only, as on the computer (core refuses a task's chat).
   'conversations.handoff': 'operate',
   'conversations.setArchived': 'operate',
+  'conversations.setPinned': 'operate',
   'conversations.delete': 'operate',
   // A reply put into the user's language by the conversation's agent: it runs a model, so not
   // on a phone that only views.
@@ -85,7 +91,8 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'tasks.cancel': 'operate',
   'attachments.begin': 'operate',
   'attachments.append': 'operate',
-  'attachments.commit': 'operate'
+  'attachments.commit': 'operate',
+  'attachments.commitFile': 'operate'
 }
 
 export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<RpcNotificationName>([

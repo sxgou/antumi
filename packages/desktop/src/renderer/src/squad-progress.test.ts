@@ -1,3 +1,4 @@
+import { noticesBetween } from './attention'
 import { describe, expect, it } from 'vitest'
 import { Squad, SquadRun, type Conversation } from '@antumi/protocol'
 import { clockText, memberProgress, membersOffMode, orderedWorks, workHeadline } from './squad-progress'
@@ -31,6 +32,11 @@ describe('a squad run at a glance', () => {
     ])
   })
 
+  it('shows the leader as waiting while an async question survives the turn', () => {
+    const leader = conversation(20, { turn: 'idle', request: { requestId: 'r', kind: 'question', tool: null, decisions: [], title: 'Continue?', async: true, open: 1 } })
+    expect(memberProgress(run, { [leader.id]: leader })[0]).toMatchObject({ state: 'awaiting', detail: 'Continue?' })
+  })
+
   it('falls back on the work itself before its conversation says anything, and waits on members as leader', () => {
     const [leader, developer] = memberProgress(run, {})
     expect(leader).toMatchObject({ state: 'idle', detail: '等成员交付' })
@@ -46,6 +52,10 @@ describe('a squad run at a glance', () => {
     // A plan the agent entered on its own is no mode of the team's.
     expect(membersOffMode(run, { [id(22)]: options(22, 'plan') })).toEqual([])
     expect(membersOffMode({ ...run, state: 'review' }, { [id(22)]: options(22, 'acceptEdits') })).toEqual([])
+    // A developer held to a mode of its own is off only outside that one.
+    const own = { ...run, memberModes: { [id(3)]: 'acceptEdits' as const } }
+    expect(membersOffMode(own, { [id(22)]: options(22, 'acceptEdits') })).toEqual([])
+    expect(membersOffMode(own, { [id(22)]: options(22, 'ask') })).toEqual([{ member: squad.members[1], mode: 'ask' }])
   })
   it('puts what goes on first, then what ended, the latest first', () => {
     const { open, ended } = orderedWorks(run.works)
@@ -63,4 +73,15 @@ describe('a squad run at a glance', () => {
     expect(clockText(3_725_000)).toBe('1:02:05')
     expect(clockText(-5)).toBe('0:00')
   })
+})
+
+it('notifies once for exhausted leader retries even without an approval popup', () => {
+  const snapshot = (value: SquadRun) => ({ tasks: {}, conversations: {}, unseen: {}, squadRuns: { [run.id]: value } })
+  const paused = { ...run, state: 'paused' as const }
+  const failed = { ...paused, delivery: { id: 'batch', workIds: [id(30)], text: 'result', wakeRetry: { failures: 3, retryAt: null } } }
+  expect(noticesBetween(snapshot(run), snapshot(failed), false, false)).toMatchObject([
+    { title: squad.name, target: { kind: 'task', id: run.taskId } }
+  ])
+  expect(noticesBetween(snapshot(failed), snapshot(failed))).toEqual([])
+  expect(noticesBetween(snapshot(run), snapshot(paused))).toEqual([])
 })

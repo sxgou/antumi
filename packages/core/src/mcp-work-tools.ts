@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { handedOutItems, WORK_LIST_TOOL, type AgentWork, type HandedOutItem, type RpcConnection } from '@antumi/protocol'
+import { mcpInputSchema } from './mcp-schema'
 
 // Ended ones beyond this many, newest first, are left out: the list is for what is on hand.
 const ENDED_SHOWN = 10
@@ -8,7 +9,7 @@ const description = '查看这条会话派出去的活：委派（kind agent）�
 // What the caller has on hand, read as the user sees it: nothing here marks a result as handed back.
 export function workToolsOverCore(withCore: <T>(action: (rpc: RpcConnection) => Promise<T>) => Promise<T>, id: string) {
   return [{
-    spec: { name: WORK_LIST_TOOL, description, inputSchema: z.toJSONSchema(z.object({})),
+    spec: { name: WORK_LIST_TOOL, description, inputSchema: mcpInputSchema(z.object({})),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
     run: async (_raw: Record<string, unknown>) => {
       try {

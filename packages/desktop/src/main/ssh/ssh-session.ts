@@ -1,4 +1,4 @@
-import type { RemoteBackend, SshBackendProblem } from '../../shared/backend-location'
+import type { RemoteBackend, SshBackendProblem, SshStartupStage } from '../../shared/backend-location'
 import type { BackendElsewhere, BackendFiles } from '../linux-backend/backend-elsewhere'
 import { BackendLink } from '../linux-backend/backend-link'
 import type { LinuxArch } from '../linux-backend/bundled-archive'
@@ -20,16 +20,25 @@ export type SshSessionOptions = {
   fetchNode?: FetchNode | null
   allowSharedStorage?: boolean
   log?: (line: string) => void
+  report?: (stage: SshStartupStage) => void
+  reportProblem?: (problem: SshBackendProblem) => void
+  reportTunnelError?: (detail: string | null) => void
 }
 
 export type SshSessionParts = BackendSessionParts<SshSessionOptions, SshBackendPlace, SshBackendProblem>
 
-function realParts(host: SshHost): SshSessionParts {
+function realParts({ host, reportTunnelError }: SshSessionOptions): SshSessionParts {
   return {
-    ensure: (options) => ensureSshBackend(options),
+    async ensure(options) {
+      const result = await ensureSshBackend(options).catch((error: unknown) => ({
+        ok: false as const, problem: { kind: 'start' as const, detail: String(error) }
+      }))
+      if (!result.ok) options.reportProblem?.(result.problem)
+      return result
+    },
     coreEndpoint: (place) => sshCoreEndpoint(host, place),
     replaceDaemon: (place, version) => replaceOldSshDaemon(host, place, version),
-    link: (place, log) => new BackendLink(sshTarget(host, place.destination), place, { label: 'ssh', connects: true, ...(log ? { log } : {}) }),
+    link: (place, log) => new BackendLink(sshTarget(host, place.destination), place, { label: 'ssh', connects: true, ...(log ? { log } : {}), ...(reportTunnelError ? { onError: reportTunnelError } : {}) }),
     now: () => Date.now()
   }
 }
@@ -37,7 +46,7 @@ function realParts(host: SshHost): SshSessionParts {
 export class SshSession extends BackendSession<SshSessionOptions, SshBackendPlace, SshBackendProblem> implements BackendElsewhere {
   private readonly serverFiles: BackendFiles
 
-  constructor(options: SshSessionOptions, parts: SshSessionParts = realParts(options.host)) {
+  constructor(options: SshSessionOptions, parts: SshSessionParts = realParts(options)) {
     super(options, parts)
     this.serverFiles = sshFiles(options.host, options.destination, () => this.place?.home ?? null)
   }

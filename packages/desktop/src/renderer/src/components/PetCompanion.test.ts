@@ -152,6 +152,54 @@ describe('PetHud', () => {
     expect(html).toContain('Do not disturb')
     expect(html).not.toContain('Open Antumi')
   })
+
+  it('shows failure count pill and a dismiss button on failed session rows', () => {
+    const summary = baseSummary({
+      state: 'failed',
+      mood: 'failed',
+      failedCount: 1,
+      sessions: [
+        {
+          conversationId: 'c-fail',
+          title: 'WorkBuddy 临时对话',
+          target: { kind: 'conversation', id: 'c-fail' },
+          agent: 'workbuddy',
+          agentName: 'WorkBuddy',
+          profileId: null,
+          projectPath: null,
+          projectName: null,
+          isTask: false,
+          isSquad: false,
+          squadName: null,
+          state: 'failed',
+          activityText: null,
+          toolName: null,
+          pendingCount: 0,
+          updatedAt: 100,
+          unread: false,
+          failureKeys: ['crash:c-fail:100:1']
+        }
+      ]
+    })
+    const html = renderToStaticMarkup(createElement(PetHud, {
+      summary,
+      mode: 'in-app',
+      dnd: false,
+      miniEdge: null,
+      onOpenTarget: () => {},
+      onDismissFailure: () => {},
+      onOpenPermission: () => {},
+      onOpenMain: () => {},
+      onNewConversation: () => {},
+      onToggleDnd: () => {},
+      onOpenSettings: () => {},
+      onClose: () => {}
+    }))
+    expect(html).toContain('1 异常')
+    expect(html).toContain('执行失败')
+    expect(html).toContain('class="pet-hud-row-dismiss"')
+    expect(html).toContain('aria-label="忽略「WorkBuddy 临时对话」的异常提醒"')
+  })
 })
 
 describe('PetEventToast', () => {
@@ -245,9 +293,11 @@ describe('desktop pet appearance isolation', () => {
 })
 
 describe('pet companion CSS and visible conversation guards', () => {
-  it('explicitly constrains dismiss icon SVG dimensions in pet-stage.css', () => {
-    const css = readFileSync(fileURLToPath(new URL('./pet-stage.css', import.meta.url)), 'utf8')
-    expect(css).toMatch(/\.pet-bubble-dismiss\s+svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/)
+  it('explicitly constrains dismiss icon SVG dimensions in pet CSS', () => {
+    const stageCss = readFileSync(fileURLToPath(new URL('./pet-stage.css', import.meta.url)), 'utf8')
+    expect(stageCss).toMatch(/\.pet-bubble-dismiss\s+svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/)
+    const companionCss = readFileSync(fileURLToPath(new URL('./pet-companion.css', import.meta.url)), 'utf8')
+    expect(companionCss).toMatch(/\.pet-hud-row-dismiss\s+svg\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/)
   })
 
   const conv = (id: string) => ({

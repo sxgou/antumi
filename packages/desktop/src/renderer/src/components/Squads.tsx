@@ -1,27 +1,53 @@
-import { SupportActions } from './ContactAuthor'
+import { z } from 'zod'
 import { t, tr } from '../i18n'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { forChannels, takesWork, AgentKind, SquadFields, SquadMember, type Squad, MAX_SQUAD_MEMBERS } from '@antumi/protocol'
-import { openConversationDraft, perform, selectSquad, useCore, useDiscussionPresetsSupported, useReadsByInstruction, useSquadsSupported } from '../core-store'
+import { agentMode, forChannels, takesWork, AgentKind, SquadFields, SquadMember, squadMemberMode, squadTeamModes, type Squad, MAX_SQUAD_MEMBERS } from '@antumi/protocol'
+import { openConversationDraft, perform, selectSquad, useCore, useDiscussionPresetsSupported, useReadsByInstruction, useSquadMemberModesSupported, useSquadsSupported } from '../core-store'
 import { squadCopySeed } from '../configuration-copy'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel, reasonText } from '../labels'
-import { defaultAddedMember, defaultSquadMembers, readOnlySeat, resolveSquadRoster, saveSquad, squadReadOnlyIssueText, squadSeatIssues } from '../squads'
+import { defaultAddedMember, defaultSquadMembers, readOnlySeat, resolveSquadRoster, saveSquad, squadModeLabel, squadReadOnlyIssueText, squadSeatIssues } from '../squads'
 import { timeAgo } from '../conversation-state'
 import { AgentIcon, AgentsIcon, ChevronRightIcon, CopyIcon, PencilIcon, PlusIcon, SquadIcon } from './icons'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentsPageHeader } from './AgentsPageHeader'
 import { usePreferences } from '../preferences'
 import { ProviderPicker } from './ProviderPicker'
-import { useProviderCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useProviderCatalogState } from '../agent-models'
+import { providerFor } from '../model-provider-choice'
 import { AgentModelPicker } from './AgentModelPicker'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatPicker } from './ChatPicker'
+import { MemberModePicker } from './MemberModePicker'
 import { Segmented } from './SettingsControls'
 import { ListSearch } from './ListSearch'
 import { narrowList, searchNeedle } from '../list-search'
 import { withGroupSections } from '../agent-groups'
+import { askConfirm } from '../confirm-dialog'
 
 const LEADER_DUTY = () => t('Squads.readOnlyLeaderBreaksDownWorkAssignsMembers')
+
+const SaveIssues = z.array(z.object({ message: z.string(), params: z.object({ reason: z.string().optional() }).optional() }))
+
+function saveIssueText(message: string, reason?: string): string {
+  if (reason === 'squad-developer-required') return t('Squads.chooseEditableMember')
+  return reason ? reasonText(reason, message) : message
+}
+
+function showSaveError(message: string) {
+  let detail = message
+  try {
+    // Older backends send the validation issues as JSON in the RPC error message.
+    const parsed = SaveIssues.safeParse(JSON.parse(message))
+    if (parsed.success) {
+      const issue = parsed.data[0]
+      detail = issue ? saveIssueText(issue.message, issue.params?.reason) : t('Squads.checkSquadConfiguration')
+    }
+  } catch {
+    // Transport and application errors already have a text message.
+  }
+  void askConfirm({ title: t('Squads.saveFailed'), message: detail, confirm: t('Updates.gotIt'), cancel: false })
+}
 
 // The squads live on a page of their own, opened from here like the routines; the sidebar keeps
 // no list of them.
@@ -125,7 +151,7 @@ function SquadCard({ squad, now }: { squad: Squad; now: number }) {
         <span className="squad-card-members">
           {members.map((member) => (
             <span key={member.id} className="squad-card-member" data-lead={member === leader || undefined} title={`${member.name} · ${engineText(member)}`}>
-              <AgentIcon agent={member.agent} />{member.name}
+              {member.profileId ? <ProfileAvatar profile={{ id: member.profileId, agent: member.agent }} /> : <AgentIcon agent={member.agent} />}{member.name}
             </span>
           ))}
         </span>
@@ -141,7 +167,7 @@ function SquadCard({ squad, now }: { squad: Squad; now: number }) {
 function MemberLine({ member, leader, readOnlyUnsupported }: { member: SquadMember; leader: boolean; readOnlyUnsupported: boolean }) {
   return (
     <li className="squad-member-line">
-      <span className="squad-member-icon"><AgentIcon agent={member.agent} /></span>
+      <span className="squad-member-icon">{member.profileId ? <ProfileAvatar profile={{ id: member.profileId, agent: member.agent }} /> : <AgentIcon agent={member.agent} />}</span>
       <span className="squad-member-main">
         <span className="squad-member-title">
           <strong>{member.name}</strong>
@@ -209,13 +235,16 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
 }) {
   const profiles = useCore((state) => state.agentProfiles)
   const groups = useCore((state) => state.agentGroups)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   const providersSupported = useCore((state) => state.rpc?.features.includes('provider-selection-v2') ?? false)
   const profile = member.profileId ? profiles[member.profileId] : null
   const effectiveAgent = profile ? profile.agent : member.agent
   const effectiveModel = profile ? profile.model : member.model
   const effectiveEffort = profile ? profile.effort : member.effort
   const modelProvider = profile ? profile.modelProvider : member.modelProvider ?? null
-  const catalog = useProviderCatalog(effectiveAgent, modelProvider, open)
+  const { catalog, refreshing, refreshFailed, refresh } = useProviderCatalogState(effectiveAgent, modelProvider, open)
+  const provider = useCore((state) => providerFor(state.modelProviders, modelProvider, effectiveAgent))
+  const modesSupported = useSquadMemberModesSupported()
   const byInstruction = useReadsByInstruction()
   const supportsReadOnly = readOnlySeat(effectiveAgent, byInstruction)
   const readOnlyUnsupported = (leader || member.capability === 'readOnly') && !supportsReadOnly
@@ -231,7 +260,7 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
     <li className="squad-member-edit" data-open={open || undefined}>
       <div className="squad-member-line">
         <button type="button" className="squad-member-toggle" aria-expanded={open} aria-label={open ? t('Squads.collapse', { value1: member.name }) : t('Squads.expand', { value1: member.name })} onClick={onToggle}><ChevronRightIcon /></button>
-        <span className="squad-member-icon"><AgentIcon agent={effectiveAgent} /></span>
+        <span className="squad-member-icon">{profile ? <ProfileAvatar profile={profile} /> : <AgentIcon agent={effectiveAgent} />}</span>
         <button type="button" className="squad-member-main" onClick={onToggle}>
           <span className="squad-member-title">
             <strong>{member.name || t('Squads.untitled')}</strong>
@@ -277,7 +306,8 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
                 }} />
             </div>
             {providersSupported && <div className="squad-field">{t('ProviderPicker.provider')}<ProviderPicker agent={effectiveAgent} value={modelProvider} disabled={Boolean(profile)} size="field" placement="below" onChange={(value) => onChange({ ...member, modelProvider: value, model: null, effort: null })} /></div>}
-            <div className="squad-field">{tr('Squads.model', { value1: <AgentModelPicker catalog={catalog} choice={{ model: effectiveModel ?? undefined, effort: effectiveEffort ?? undefined }} size="field" disabled={Boolean(profile)}
+            <div className="squad-field">{tr('Squads.model', { value1: <AgentModelPicker catalog={catalog} choice={{ model: effectiveModel ?? undefined, effort: effectiveEffort ?? undefined }} defaultSelection={agentDefaultModelChoice(effectiveAgent, modelProvider, agentDefaultModels, catalog)} size="field" disabled={Boolean(profile) || disabled}
+                onRefresh={profile || disabled ? undefined : refresh} refreshing={refreshing} refreshFailed={refreshFailed}
                 onChange={(next) => onChange({ ...member, model: next.model ?? null, effort: next.effort ?? null })} /> })}</div>
             {!leader && <div className="squad-field">{tr('Squads.capability', { value1: <ChatPicker label={t('Squads.capability_1905')} disabled={Boolean(profile && profile.capability !== 'develop')} value={member.capability} placeholder={t('Squads.readOnlyAnalysisReview')} size="field" placement="below"
                 options={[
@@ -286,6 +316,14 @@ function MemberEditor({ member, leader, open, agents, disabled, onToggle, onChan
                   { value: 'develop', label: t('Squads.developmentTesting'), description: t('Squads.editCodeAndRunTestsSequentiallyWithOther') }
                 ]}
                 onChange={(value) => onChange({ ...member, capability: value === 'develop' ? 'develop' : 'readOnly' })} /> })}</div>}
+            {/* A developer's own; its pick goes back to the agent's default where a new agent lacks it. */}
+            {modesSupported && !leader && member.capability === 'develop' && <div className="squad-field">{tr('Squads.permissionMode', { value1: <MemberModePicker
+                agent={effectiveAgent} model={resolveModel(catalog, resolveEffectiveModelChoice({ model: effectiveModel ?? undefined }, agentDefaultModelChoice(effectiveAgent, modelProvider, agentDefaultModels, catalog))).model} onProvider={Boolean(provider)} loading={catalog === undefined}
+                value={member.permissionMode ?? undefined} size="field" placement="below" disabled={disabled}
+                offer={(modes) => modes.filter((mode) => squadTeamModes(true).includes(mode))}
+                settle={(offered) => squadMemberMode({ agent: effectiveAgent, profile: profile ?? undefined, permissionMode: member.permissionMode && offered.includes(member.permissionMode) ? member.permissionMode : null }, offered)}
+                held={profile && agentMode(profile) ? (mode) => t('Squads.followsAgent', { mode: squadModeLabel(mode) }) : null}
+                onChange={(permissionMode) => onChange({ ...member, permissionMode })} /> })}</div>}
           </div>
           {readOnlyUnsupported && <p className="modal-error" role="alert">{t(leader ? 'Squads.leaderReadOnlyUnsupportedHint' : 'Squads.capabilityReadOnlyUnsupported', { agent: agentLabel(effectiveAgent) })}</p>}
           <label className="squad-field">{tr('Squads.roleDescription', { value1: <textarea className="input" value={member.role} maxLength={2000} rows={2} placeholder={t('Squads.responsibilitiesExpertiseAndDeliveryRequirements')} onChange={(event) => onChange({ ...member, role: event.target.value })} /> })}</label>
@@ -313,21 +351,16 @@ function SquadEditor({ squad, seed, onDone }: { squad: Squad | null; seed?: Squa
   const saving = useRef(false)
   const [opened, setOpened] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const leader = members.find((member) => member.id === leaderId) ?? null
   const others = members.filter((member) => member.id !== leaderId)
   const readOnlyIssue = squadSeatIssues({ members: resolveSquadRoster({ members, leaderId }, profiles), leaderId }, useReadsByInstruction())[0] ?? null
-  const saveError = error ?? (readOnlyIssue ? squadReadOnlyIssueText(readOnlyIssue) : null)
-  const change = (next: SquadMember) => {
-    setMembers(members.map((each) => each.id === next.id ? next : each))
-    setError(null)
-  }
+  const change = (next: SquadMember) => setMembers(members.map((each) => each.id === next.id ? next : each))
   const editor = (member: SquadMember) => (
     <MemberEditor key={member.id} member={member} leader={member.id === leaderId} agents={installed} disabled={busy}
       open={opened === member.id} onToggle={() => setOpened(opened === member.id ? null : member.id)} onChange={change}
       // A leader only coordinates, so it reads; the one it replaces keeps what it had.
       onLead={() => { setLeaderId(member.id); change({ ...member, capability: 'readOnly' }) }}
-      onRemove={() => { setError(null); setMembers(members.filter((each) => each.id !== member.id)); if (opened === member.id) setOpened(null) }} />
+      onRemove={() => { setMembers(members.filter((each) => each.id !== member.id)); if (opened === member.id) setOpened(null) }} />
   )
   const add = () => {
     const member = defaultAddedMember(installed, defaultProvider, t('Squads.member', { value1: members.length }))
@@ -338,25 +371,25 @@ function SquadEditor({ squad, seed, onDone }: { squad: Squad | null; seed?: Squa
     if (saving.current) return
     if (readOnlyIssue) {
       setOpened(readOnlyIssue.memberId)
-      setError(squadReadOnlyIssueText(readOnlyIssue))
+      showSaveError(squadReadOnlyIssueText(readOnlyIssue))
       return
     }
     const parsed = SquadFields.safeParse({ name, description, instructions, members, leaderId })
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
       const reason: unknown = issue?.code === 'custom' ? issue.params?.reason : undefined
-      setError(typeof reason === 'string' ? reasonText(reason, issue?.message ?? '') : issue?.message ?? t('Squads.checkSquadConfiguration'))
+      showSaveError(saveIssueText(issue?.message ?? t('Squads.checkSquadConfiguration'), typeof reason === 'string' ? reason : undefined))
       return
     }
     saving.current = true
     setBusy(true)
-    setError(null)
-    const saved = await saveSquad(parsed.data, squad?.id, () => form.current !== null)
+    const saved = await saveSquad(parsed.data, squad?.id, () => form.current !== null, (message) => {
+      if (form.current) showSaveError(message)
+    })
     saving.current = false
     if (!form.current) return
     setBusy(false)
     if (saved) onDone(true)
-    else setError(useCore.getState().error)
   }
   return (
     <form ref={form} className="squad-page-body squad-editor-form" onSubmit={(event) => { event.preventDefault(); void save() }}>
@@ -383,7 +416,7 @@ function SquadEditor({ squad, seed, onDone }: { squad: Squad | null; seed?: Squa
           <textarea className="input" value={instructions} maxLength={10000} rows={3} disabled={busy} placeholder={t('Squads.assignmentRulesCollaborationAndAcceptanceCriteriaReadBy')} onChange={(event) => setInstructions(event.target.value)} />
         </label>
       </section>
-      {saveError && <p className="modal-error" role="alert">{saveError}{error && <SupportActions error={error} />}</p>}
+      {readOnlyIssue && <p className="modal-error" role="alert">{squadReadOnlyIssueText(readOnlyIssue)}</p>}
       <footer className="squad-editor-footer">
         <button type="button" className="button ghost" disabled={busy} onClick={() => onDone(false)}>{t('ChatCommandSettings.cancel')}</button>
         <button className="button primary" type="submit" disabled={busy || Boolean(readOnlyIssue)}>{busy ? t('SourceSettingsSection.saving') : squad ? t('FileEditor.save') : t('Squads.createSquad')}</button>

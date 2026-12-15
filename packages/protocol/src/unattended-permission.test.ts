@@ -15,7 +15,8 @@ describe('unattendedPermission', () => {
     expect(careful('zcode')).toBe('acceptEdits')
     // Kimi has no accepting of edits; its auto needs nothing of the model.
     expect(careful('kimi')).toBe('auto')
-    for (const agent of ['codex', 'opencode', 'pi', 'dsh', 'gemini'] as const) expect(careful(agent)).toBe('acceptEdits')
+    for (const agent of ['codex', 'opencode', 'pi', 'gemini'] as const) expect(careful(agent)).toBe('acceptEdits')
+    expect(careful('dsh')).toBe('workspace-write')
   })
 
   it.each(['agy-cli', 'managed-acp'])('uses the configured unattended permission on Antigravity %s', (backend) => {
@@ -57,7 +58,7 @@ describe('resolveDefaultPermissionMode', () => {
     expect(resolveDefaultPermissionMode('codex', 'auto', startModes('codex', model()))).toEqual({ mode: 'acceptEdits', fallback: true })
     expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(true)))).toEqual({ mode: 'auto', fallback: false })
     expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(false)))).toEqual({ mode: 'ask', fallback: true })
-    expect(resolveDefaultPermissionMode('cursor', 'bypass', startModes('cursor', model()))).toEqual({ mode: 'ask', fallback: true })
+    expect(resolveDefaultPermissionMode('cursor', 'bypass', startModes('cursor', model()))).toEqual({ mode: 'bypass', fallback: false })
   })
 
   it('reports when offering auto mode waits on the agent\'s model catalog', () => {

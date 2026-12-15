@@ -188,6 +188,13 @@ export function acquirePooledTerminal(rpc: RpcConnection, sessionId: string, slo
     }
     created.stopAppearance = followTerminalAppearance({
       term,
+      onRendererChange: () => {
+        created.webgl.dispose()
+        if (created.active) {
+          created.webgl = attachWebglRenderer(term)
+          trimWebglContexts()
+        }
+      },
       onLayoutChange: () => {
         created.needsRefit = true
         created.onActiveLayoutChange?.()

@@ -4,6 +4,7 @@ import { updateFailure } from './update-failure'
 import { checkForUpdate } from './updates'
 
 const { fetch } = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }))
 vi.mock('expo/fetch', () => ({ fetch }))
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '1.2.0' }))
 vi.mock('expo-device', () => ({ supportedCpuArchitectures: ['arm64-v8a'] }))

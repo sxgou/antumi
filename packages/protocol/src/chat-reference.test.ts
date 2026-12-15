@@ -14,4 +14,9 @@ describe('chat reference offsets', () => {
     expect(chatReferencesIn('a a.ts path', 'path', [reference])).toEqual([])
     expect(chatReferencesIn('a a.ts path', '', [reference])).toEqual([])
   })
+
+  it('keeps the name and size of a file uploaded from a phone', () => {
+    const uploaded = { ...reference, target: { ...reference.target, uploaded: { name: 'a.pdf', size: 12 } } }
+    expect(ChatReference.parse(uploaded)).toEqual(uploaded)
+  })
 })

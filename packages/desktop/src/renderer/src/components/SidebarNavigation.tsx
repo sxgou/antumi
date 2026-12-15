@@ -5,6 +5,7 @@ import { t } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
 import { isListedConversation } from '../search-palette'
 import { ChatIcon, ConversationListIcon } from './icons'
+import { BackendLocationMenu } from './BackendLocationMenu'
 import { CountBadge } from './CountBadge'
 import { InboxEntry } from './InboxEntry'
 import { OverviewEntry } from './OverviewEntry'
@@ -53,8 +54,10 @@ export function SidebarNavigation() {
   })
   const conversationLabel = unread > 0 ? t('sidebar.conversationsUnread', { count: unread }) : t('sidebar.conversations')
   const listLabel = t(hidden ? 'Sidebar.showConversations' : 'Sidebar.hideConversations')
+  const collapsed = usePreferences((s) => s.sidebarMenuCollapsed)
   return <nav id="sidebar-navigation" className="sidebar-navigation" aria-label={t('Sidebar.mainMenu')}>
     <div className="sidebar-navigation-items">
+      <BackendLocationMenu compact={collapsed} />
       <OverviewEntry />
       <InboxEntry />
       <RoutinesEntry />

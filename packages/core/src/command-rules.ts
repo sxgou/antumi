@@ -23,7 +23,7 @@ const NEVER = new Set([
   'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'nc', 'ncat', 'telnet',
   'kill', 'killall', 'pkill', 'launchctl', 'shutdown', 'reboot', 'halt',
   'eval', 'exec', 'source', '.', 'xargs', 'env', 'nohup', 'time', 'watch', 'osascript', 'open',
-  'sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'pwsh', 'powershell',
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'pwsh', 'powershell', 'cmd',
   'crontab', 'security', 'defaults'
 ])
 // Subcommands that rewrite history, publish, or tear down: asked about every time.
@@ -126,17 +126,18 @@ function prefixOf(words: readonly string[]): string[] | null {
     const target = /^\d?>>?(.+)$/.exec(arg)?.[1] ?? args[index + 1] ?? ''
     if (!/^(&\d|\/dev\/null)$/.test(target)) return null
   }
-  if (NEVER.has(tool)) return null
-  const inline = INLINE_CODE[tool]
+  const base = tool.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase()
+  if (NEVER.has(base)) return null
+  const inline = INLINE_CODE[base]
   if (inline && args.some((arg) => inline.has(arg))) return null
-  if (!SUBCOMMAND_TOOLS.has(tool)) return [tool]
+  if (!SUBCOMMAND_TOOLS.has(tool) && !SUBCOMMAND_TOOLS.has(base)) return [tool]
   const sub = args[0]
   if (!sub) return [tool]
-  if (NEVER_SUBCOMMANDS[tool]?.has(sub)) return null
+  if (NEVER_SUBCOMMANDS[base]?.has(sub)) return null
   // A flag first (git -c k=v push, npm --prefix dir publish): kept, it would let any subcommand
   // after it through, so it is asked about each time.
   if (sub.startsWith('-')) return null
-  const script = SCRIPT_RUNNERS[tool]?.has(sub) ? args[1] : undefined
+  const script = SCRIPT_RUNNERS[base]?.has(sub) ? args[1] : undefined
   return script && !script.startsWith('-') ? [tool, sub, script] : [tool, sub]
 }
 
@@ -163,6 +164,28 @@ export function commandPrefixes(command: string): string[][] | null {
     if (!prefixes.some((known) => known.join(' ') === prefix.join(' '))) prefixes.push(prefix)
   }
   return prefixes.length ? prefixes : null
+}
+
+const POSIX_SHELL = /(?:^|[\\/])(?:bash|zsh|sh)(?:\.exe)?$/i
+// Read with POSIX quoting, an unquoted C:\x\cmd.exe loses its backslashes; the name still ends it.
+const POWERSHELL = /(?:^|[^a-z])(?:pwsh|powershell)(?:\.exe)?$/i
+const CMD = /(?:^|[^a-z])cmd(?:\.exe)?$/i
+
+// The script inside a shell wrapper (`/bin/zsh -lc <script>`, `powershell.exe -Command <script>`,
+// `cmd.exe /c <script>`), or null when the argv is not one of those wrappers.
+export function wrappedShellScript(words: readonly string[]): string | null {
+  if (words.length < 3) return null
+  const [shell = '', ...rest] = words
+  const script = rest.at(-1)
+  if (!script) return null
+  const flags = rest.slice(0, -1).map((flag) => flag.toLowerCase())
+  const last = flags.at(-1)
+  const wrapped = POSIX_SHELL.test(shell)
+    ? (flags.length === 1 && (last === '-lc' || last === '-c')) || (flags.length === 2 && flags[0] === '-l' && last === '-c')
+    : POWERSHELL.test(shell) ? (last === '-command' || last === '-c') && flags.slice(0, -1).every((flag) => /^-(?:nologo|noprofile|noninteractive)$/.test(flag))
+      : CMD.test(shell) ? last === '/c' && flags.every((flag) => /^\/[dsc]$/.test(flag))
+        : false
+  return wrapped ? script : null
 }
 
 // What only reads, run with nobody there to ask (an automatic investigation): plain reading and

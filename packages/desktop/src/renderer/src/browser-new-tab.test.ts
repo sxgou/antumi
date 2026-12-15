@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRpcClient, type RpcConnection } from '@antumi/protocol'
-import { ALL_TABS, openUserBrowserTab, receiveAllBrowserTabs, useBrowserTabs } from './browser-state'
+import { openUserBrowserTab, receiveAllBrowserTabs, useBrowserTabs, USER_TABS } from './browser-state'
 import { useCore } from './core-store'
 
 beforeEach(() => {
@@ -31,7 +31,7 @@ describe('a new browser tab started by the user', () => {
     client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: tab }))
     await operation
     receiveAllBrowserTabs([tab])
-    expect(useBrowserTabs.getState()[ALL_TABS]?.selectedId).toBe(tab.id)
+    expect(useBrowserTabs.getState()[USER_TABS]?.selectedId).toBe(tab.id)
     expect(useCore.getState().error).toBeNull()
   })
 })

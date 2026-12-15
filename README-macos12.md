@@ -1,13 +1,14 @@
-# Antumi 0.22.5-beta.3 on macOS 12 (Monterey)
+# Antumi 0.23.3-beta.1 on macOS 12 (Monterey)
 
 This is a locally patched build of Antumi for an Intel Mac on macOS 12.7.6
-(MacPro6,1). Upstream uses Electron 44.4.3, which requires macOS 13. This build
+(MacPro6,1). Upstream uses Electron 44.12.1, which requires macOS 13. This build
 keeps Monterey by pinning Electron 43.9.1 and disabling the self-updater on
-macOS < 13.
+macOS < 13. It is based on upstream 0.23.3-beta.1 with the macOS 12 patches
+re-applied.
 
 ## Why the official build does not run on macOS 12
 
-- `packages/desktop/package.json` uses `electron 44.4.3`; Electron 44 dropped
+- `packages/desktop/package.json` uses `electron 44.12.1`; Electron 44 dropped
   macOS 12.
 - The Electron framework's `minos` is 13.0, and the app declares the same
   minimum.
@@ -18,7 +19,7 @@ macOS < 13.
 
 | File | Change |
 |---|---|
-| `packages/desktop/package.json` | `electron 44.4.3` → `43.9.1` |
+| `packages/desktop/package.json` | `electron 44.12.1` → `43.9.1` |
 | `packages/desktop/electron-builder.yml` | `mac.minimumSystemVersion: "12.0"` |
 | `packages/desktop/src/main/index.ts` | Do not construct `AppUpdater` on macOS < 13 (official releases cannot run here) |
 | `packages/desktop/scripts/bundle-backend.mjs` | Skip the redundant `build-plugins` run when `packages/dsh-runtime/dist/runtime.tgz` already exists (local build convenience) |
@@ -45,7 +46,7 @@ Prerequisites: Node 22.13+, pnpm 12.5.1, Xcode command line tools, network acces
 to npm and GitHub releases.
 
 ```sh
-cd /Users/mac/Documents/软件开发/antumi
+cd /Users/mac/Documents/软件开发/antumi-macos12
 
 python3 scripts/patch-macos12.py
 
@@ -73,7 +74,7 @@ Or run `scripts/build-install-macos12.sh`.
 The x64 DMG is written to:
 
 ```text
-packages/desktop/dist/Antumi-0.22.5-beta.3-macos-x64.dmg
+packages/desktop/dist/Antumi-0.23.3-beta.1-macos-x64.dmg
 ```
 
 `electron-builder` may also build an arm64 DMG because the config lists both
@@ -92,7 +93,7 @@ open -a /Applications/Antumi.app
 
 - **No official updates on macOS 12**: `AppUpdater` is disabled there. Official
   releases are Electron 44+ and will not launch on Monterey.
-- This is upstream **0.22.5-beta.3**; expect beta behavior.
+- This is upstream **0.23.3-beta.1**; expect beta behavior.
 - The app is **ad-hoc signed and not notarized** (same as upstream's macOS
   builds). Locally built copies have no quarantine; if you distribute the DMG,
   users must allow it in Gatekeeper.
@@ -105,9 +106,9 @@ open -a /Applications/Antumi.app
 
 | What | Path |
 |---|---|
-| Source / build workspace | `/Users/mac/Documents/软件开发/antumi` |
+| Source / build workspace | `/Users/mac/Documents/软件开发/antumi-macos12` |
 | Installed app | `/Applications/Antumi.app` |
 | App data | `~/.antumi`, `~/Library/Application Support/Antumi` |
 | Patch script | `scripts/patch-macos12.py` |
 | Build/install script | `scripts/build-install-macos12.sh` |
-| x64 DMG | `packages/desktop/dist/Antumi-0.22.5-beta.3-macos-x64.dmg` |
+| x64 DMG | `packages/desktop/dist/Antumi-0.23.3-beta.1-macos-x64.dmg` |

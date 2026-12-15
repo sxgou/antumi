@@ -1,7 +1,8 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { MOBILE_METHODS, MOBILE_NOTIFICATIONS, mobileMayCall } from './mobile-access'
-import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileExtraHost } from './mobile'
-import { isRpcMethod, isRpcNotificationName, rpcSchemas, type RpcMethod } from './rpc'
+import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileBridgeCode, MobileBridgeToken, MobileExtraHost, splitBridgeAddress } from './mobile'
+import { CORE_FEATURES, isRpcMethod, isRpcNotificationName, rpcNotificationSchemas, rpcSchemas, type RpcMethod } from './rpc'
 
 describe('the phone allowlist', () => {
   it('names only methods and notifications that exist', () => {
@@ -16,13 +17,27 @@ describe('the phone allowlist', () => {
     expect(MOBILE_NOTIFICATIONS.has('wechatRemote.changed')).toBe(false)
   })
 
+  it('keeps the bridge settings off every phone', () => {
+    for (const method of ['mobile.setBridge', 'mobile.removeBridge', 'mobile.setBridgeNodes'] as const) expect(mobileMayCall(method, 'operate'), method).toBe(false)
+  })
+
+  it('lets a phone remove its own pairing', () => {
+    expect(mobileMayCall('mobile.revoke', 'view')).toBe(true)
+    expect(mobileMayCall('mobile.revoke', 'operate')).toBe(true)
+  })
+
   it('lets phones read routine summaries and history with view access', () => {
     expect(mobileMayCall('mobile.routines', 'view')).toBe(true)
     expect(mobileMayCall('routines.runs', 'view')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('mobile.routinesChanged')).toBe(true)
-    for (const method of ['routines.list', 'routines.create', 'routines.update', 'routines.runNow', 'routines.delete', 'routines.markConversationSeen'] as const) {
+    for (const method of ['routines.list', 'routines.create', 'routines.update', 'routines.delete', 'routines.markConversationSeen'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
+  })
+
+  it('lets a phone that operates start one run of a routine now, and only that phone', () => {
+    expect(mobileMayCall('routines.runNow', 'view')).toBe(false)
+    expect(mobileMayCall('routines.runNow', 'operate')).toBe(true)
   })
 
   it('lets a viewing phone read and nothing more, and keeps settings and terminals off every phone', () => {
@@ -33,6 +48,12 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('mobile.chatDefaults', 'view')).toBe(true)
     expect(mobileMayCall('mobile.chatDefaults', 'operate')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('mobile.chatDefaultsChanged')).toBe(true)
+    expect(CORE_FEATURES).toContain('mobile-disabled-agents')
+    expect(rpcSchemas['mobile.chatDefaults'].result.parse({ defaultPermissionMode: null, disabledAgents: ['codex'] }).disabledAgents).toEqual(['codex'])
+    expect(rpcNotificationSchemas['mobile.chatDefaultsChanged'].parse({ defaultPermissionMode: null, disabledAgents: ['claude'] }).disabledAgents).toEqual(['claude'])
+    // An agent a newer computer added, turned off there, never costs an older phone its defaults.
+    expect(rpcSchemas['mobile.chatDefaults'].result.parse({ defaultPermissionMode: 'ask', disabledAgents: ['codex', 'agent-of-tomorrow'] })).toMatchObject({ defaultPermissionMode: 'ask', disabledAgents: ['codex'] })
+    expect(rpcNotificationSchemas['mobile.chatDefaultsChanged'].parse({ defaultPermissionMode: null, disabledAgents: ['agent-of-tomorrow'] }).disabledAgents).toEqual([])
     expect(mobileMayCall('system.chatSettings', 'operate')).toBe(false)
     expect(mobileMayCall('system.setChatSettings', 'operate')).toBe(false)
     for (const method of ['agentCalls.cancel', 'agentCalls.resume', 'agentCalls.redirect', 'agentCalls.steer'] as const) {
@@ -57,7 +78,7 @@ describe('the phone allowlist', () => {
     for (const method of ['projects.searchFiles', 'chatCommands.save', 'chatCommands.delete', 'agentCalls.dispatch', 'squadCalls.dispatch'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
-    for (const method of ['conversations.setArchived', 'conversations.delete', 'mobile.projectFolders'] as const) {
+    for (const method of ['conversations.setArchived', 'conversations.setPinned', 'conversations.delete', 'mobile.projectFolders'] as const) {
       expect(mobileMayCall(method, 'view'), method).toBe(false)
       expect(mobileMayCall(method, 'operate'), method).toBe(true)
     }
@@ -74,9 +95,14 @@ describe('the phone allowlist', () => {
     expect(MOBILE_NOTIFICATIONS.has('agentProfiles.changed')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('agentProfiles.deleted')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('taskCalls.changed')).toBe(true)
-    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.revoke', 'mobile.setProjectRoot', 'accounts.list', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch'] as const) {
+    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.setProjectRoot', 'accounts.list', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch', 'modelProviders.refreshQuota', 'todos.checkMany'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
+    expect(CORE_FEATURES).toContain('todo-batch-check')
+    expect(rpcSchemas['todos.checkMany'].params.parse({ items: [{ conversationId: 'c1', groupId: 'g1', itemId: 'i1' }], done: true })).toEqual({
+      items: [{ conversationId: 'c1', groupId: 'g1', itemId: 'i1' }],
+      done: true
+    })
   })
 })
 
@@ -102,6 +128,34 @@ describe('pairing codes', () => {
   it('takes a bridge as a host, with a port when not the default, and nothing more', () => {
     for (const address of ['8.159.153.95', 'relay.example.com:443', 'my-box:7830']) expect(MobileBridgeAddress.safeParse(address).success, address).toBe(true)
     for (const address of ['ws://8.8.8.8', '8.8.8.8:99999', 'fd00::2', 'host:', '']) expect(MobileBridgeAddress.safeParse(address).success, address).toBe(false)
+  })
+
+  // Signed as core's bridge-pass.ts signs one.
+  function invitation(name = 'studio'): string {
+    const b64u = (bytes: Buffer) => bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const iat = Math.floor(Date.now() / 1000)
+    const encoded = b64u(Buffer.from(JSON.stringify({ v: 1, id: 'Invitation_1', name, iat, exp: iat + 7 * 86_400 })))
+    return `${encoded}.${b64u(sign(null, Buffer.from(`antumi-invite/1\n${encoded}`), generateKeyPairSync('ed25519').privateKey))}`
+  }
+
+  it('splits an invitation pasted after a bridge\'s address', () => {
+    const token = invitation()
+    expect(splitBridgeAddress(` relay.example.com:7830#${token} `)).toEqual({ address: 'relay.example.com:7830', token })
+    expect(splitBridgeAddress(`relay.example.com#${token}`)).toEqual({ address: 'relay.example.com', token })
+    expect(splitBridgeAddress('8.8.8.8:7830')).toEqual({ address: '8.8.8.8:7830' })
+    expect(splitBridgeAddress('8.8.8.8#')).toEqual({ address: '8.8.8.8' })
+    expect(splitBridgeAddress(' relay.example.com:7830#code.AbCdEfGhIjKlMnOp_- ')).toEqual({ address: 'relay.example.com:7830', code: 'AbCdEfGhIjKlMnOp_-' })
+    expect(MobileBridgeCode.safeParse('AbCdEfGhIjKlMnOp_-').success).toBe(true)
+    for (const code of ['short', 'a'.repeat(129), 'a.'.repeat(10)]) expect(MobileBridgeCode.safeParse(code).success, code).toBe(false)
+    // An invitation starts with the base64url of `{"v":1`, never with `code.`.
+    expect(token.startsWith('eyJ2Ijox')).toBe(true)
+    expect(MobileBridgeToken.safeParse(token).success).toBe(true)
+    expect(MobileBridgeToken.safeParse(invitation('n'.repeat(64))).success).toBe(true)
+    expect(MobileBridgeToken.safeParse('code.AbCdEfGhIjKlMnOp').success).toBe(false)
+    const [payload = '', signature = ''] = token.split('.')
+    for (const bad of ['', 'a'.repeat(32), payload, `${payload}.${signature.slice(1)}`, `${payload}.${signature}.x`, `a b.${signature}`, `${'a'.repeat(514)}.${signature}`]) {
+      expect(MobileBridgeToken.safeParse(bad).success, bad).toBe(false)
+    }
   })
 })
 

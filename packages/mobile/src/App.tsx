@@ -6,49 +6,15 @@ import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Fingerprint } from 'lucide-react-native'
 import * as LocalAuthentication from 'expo-local-authentication'
 import { ApkUpdateSheet } from './components/apk-update-sheet'
-import { QuotaScreen } from './components/quota'
 import { Button } from './components/ui'
 import { t } from './i18n'
 import { decodeChatLink, decodePairingCode } from '@antumi/protocol'
-import { pop, push, reset, useNavigation } from './navigation'
+import { push, reset } from './navigation'
+import { NativeNavigator } from './native-navigation'
 import { boot, openComputer, startNotificationRouting, unlock, useSession } from './session'
 import { restoreStatusBar } from './status-bar'
 import { checkDaily } from './updates'
 import { useTheme } from './theme'
-import { DelegationsScreen } from './screens/DelegationsScreen'
-import { AgentScreen, AgentsScreen } from './screens/AgentsScreen'
-import { ChatScreen } from './screens/ChatScreen'
-import { ComputersScreen } from './screens/ComputersScreen'
-import { ConversationsScreen } from './screens/ConversationsScreen'
-import { HandoffScreen } from './screens/HandoffScreen'
-import { NewConversationScreen } from './screens/NewConversationScreen'
-import { PairScreen } from './screens/PairScreen'
-import { RoutineScreen } from './screens/RoutineScreen'
-import { SettingsScreen } from './screens/SettingsScreen'
-import { NewTaskScreen } from './screens/NewTaskScreen'
-import { TaskScreen } from './screens/TaskScreen'
-import { TasksScreen } from './screens/TasksScreen'
-
-function CurrentScreen() {
-  const route = useNavigation((state) => state.stack.at(-1)!)
-  switch (route.name) {
-    case 'computers': return <ComputersScreen />
-    case 'pair': return <PairScreen key={route.link ?? ''} route={route} />
-    case 'conversations': return <ConversationsScreen />
-    case 'routine': return <RoutineScreen key={route.id} id={route.id} />
-    case 'delegations': return <DelegationsScreen id={route.id} />
-    case 'agents': return <AgentsScreen />
-    case 'agent': return <AgentScreen id={route.id} />
-    case 'chat': return <ChatScreen id={route.id} />
-    case 'handoff': return <HandoffScreen id={route.id} />
-    case 'new': return <NewConversationScreen />
-    case 'quota': return <QuotaScreen target={route.target} />
-    case 'tasks': return <TasksScreen />
-    case 'task': return <TaskScreen id={route.id} />
-    case 'newTask': return <NewTaskScreen />
-    case 'settings': return <SettingsScreen app={route.app ?? false} />
-  }
-}
 
 function LockScreen() {
   const theme = useTheme()
@@ -60,6 +26,14 @@ function LockScreen() {
     else setFailed(true)
   }
   useEffect(() => { void ask() }, [])
+  // The navigator stays mounted under the lock screen, so Android's back button leaves the app.
+  useEffect(() => {
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      BackHandler.exitApp()
+      return true
+    })
+    return () => back.remove()
+  }, [])
   return (
     <View style={[styles.lock, { backgroundColor: theme.bg }]}>
       <View style={[styles.lockIcon, { backgroundColor: theme.accentSoft }]}><Fingerprint size={34} color={theme.accent} strokeWidth={1.6} /></View>
@@ -91,13 +65,11 @@ export function App() {
       if (mounted) stopRouting = startNotificationRouting()
     })
     void checkDaily()
-    const back = BackHandler.addEventListener('hardwareBackPress', pop)
     const links = Linking.addEventListener('url', ({ url }) => opened(url))
     const returned = AppState.addEventListener('change', (state) => { if (state === 'active') restoreStatusBar() })
     return () => {
       mounted = false
       stopRouting?.()
-      back.remove()
       links.remove()
       returned.remove()
     }
@@ -107,7 +79,18 @@ export function App() {
       <KeyboardProvider>
         <StatusBar style="auto" />
         <View style={[styles.app, { backgroundColor: theme.bg }]}>
-          {!ready ? null : locked ? <LockScreen /> : <CurrentScreen />}
+          {/* Unmounting the navigator on lock would lose the stack; shade it instead. */}
+          {ready ? (
+            <View
+              style={styles.fill}
+              accessibilityElementsHidden={locked}
+              importantForAccessibility={locked ? 'no-hide-descendants' : 'auto'}
+              pointerEvents={locked ? 'none' : 'auto'}
+            >
+              <NativeNavigator />
+            </View>
+          ) : null}
+          {ready && locked ? <View style={styles.lockShade}><LockScreen /></View> : null}
           {ready && !locked ? <ApkUpdateSheet /> : null}
         </View>
       </KeyboardProvider>
@@ -117,6 +100,8 @@ export function App() {
 
 const styles = StyleSheet.create({
   app: { flex: 1 },
+  fill: { flex: 1 },
+  lockShade: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 1 },
   lock: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 20 },
   lockIcon: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
   lockTitle: { fontSize: 22, fontWeight: '600' }

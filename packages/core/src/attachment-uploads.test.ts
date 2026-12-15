@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -40,6 +40,19 @@ describe('AttachmentUploads', () => {
     const file = await uploads.commitText(owner, id, '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30')
     expect(file.startsWith(path.join(dir, 'pasted', '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30'))).toBe(true)
     await expect(uploads.commitText(owner, id, '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30')).rejects.toMatchObject({ reason: 'attachment-upload-not-found' })
+  })
+
+  it('commits an upload as a conversation\'s file', async () => {
+    const owner = fakeConnection()
+    const bytes = Buffer.from('%PDF-1.7\nreport\n')
+    const id = uploads.begin(owner, bytes.byteLength)
+    uploads.append(owner, id, 0, b64(bytes))
+    const conversation = '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30'
+    const file = await uploads.commitFile(owner, id, conversation, 'report.pdf')
+    expect(file.size).toBe(bytes.byteLength)
+    expect(file.path.startsWith(path.join(dir, 'pasted', conversation, 'uploads'))).toBe(true)
+    expect(readFileSync(file.path)).toEqual(bytes)
+    await expect(uploads.commitFile(owner, id, conversation, 'report.pdf')).rejects.toMatchObject({ reason: 'attachment-upload-not-found' })
   })
 
   it('commits group text uploads with the original name, including empty text', async () => {

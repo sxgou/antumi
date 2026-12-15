@@ -7,15 +7,16 @@ import { dshDialect } from './dsh-dialect'
 
 const Request = z.looseObject({ id: z.union([z.string(), z.number()]).optional(), method: z.string().optional(), params: z.unknown().optional() })
 const model = JSON.stringify(['test-provider', 'test-model'])
-const configs = [
+const reasoning = { id: 'reasoning_effort', category: 'thought_level', name: 'Reasoning', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }
+const configs = (effortConfig = reasoning) => [
   { id: 'model', category: 'model', name: 'Model', currentValue: model, options: [{ value: model, name: 'Test model' }] },
-  { id: 'reasoning_effort', category: 'thought_level', name: 'Reasoning', currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
-  { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'ask', options: DSH_MODES.map((value) => ({ value, name: value })) }
+  effortConfig,
+  { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'workspace-write', options: DSH_MODES.map((value) => ({ value, name: value })) }
 ]
 const initialized = { protocolVersion: 1, _meta: { antumiDshRuntime: DSH_RUNTIME_VERSION }, agentCapabilities: { sessionCapabilities: { resume: {}, additionalDirectories: {} } } }
 const items = <K extends ChatItem['kind']>(driver: AcpDriver, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
 
-function start(options: Partial<ChatStageOptions> = {}) {
+function start(options: Partial<ChatStageOptions> = {}, effortConfig = reasoning) {
   const stage = { cwd: '/project', extraDirs: [], resume: null, ...options }
   const driver = new AcpDriver(dshDialect, 'stage', stage)
   const records: ChatRecord[] = []
@@ -25,9 +26,9 @@ function start(options: Partial<ChatStageOptions> = {}) {
   due()
   receive({ id: 'dsh-init', result: initialized })
   const opening = due()
-  receive({ id: 'dsh-session', result: { sessionId: 'session', configOptions: configs } })
+  receive({ id: 'dsh-session', result: { sessionId: 'session', configOptions: configs(effortConfig) } })
   due()
-  receive({ id: 'dsh-models', result: { models: [{ value: model, name: 'Test model', configOptions: [configs[1]] }] } })
+  receive({ id: 'dsh-models', result: { models: [{ value: model, name: 'Test model', configOptions: [effortConfig] }] } })
   due()
   return { driver, records, receive, apply, due, opening, stage }
 }
@@ -43,7 +44,49 @@ describe('DeepSeek Harness ACP', () => {
     expect(driver.catalogComplete()).toBe(false)
     driver.apply({ dir: 'in', at: 3, frame: { id: 'dsh-models', result: { models: [] } } })
     expect(driver.catalogComplete()).toBe(true)
+    expect(driver.failure()).toBeNull()
     expect(driver.due()).toEqual([])
+  })
+
+  it.each([
+    [{ error: { code: -32602, message: 'Invalid params', data: { message: 'No API key' } } }, 'No API key'],
+    [{ result: {} }, 'DeepSeek Harness 返回了无效的模型列表']
+  ])('distinguishes a failed catalog response %j from an empty list', (response, message) => {
+    const driver = new AcpDriver(dshDialect, 'catalog', { cwd: '/project', extraDirs: [], resume: null }, true)
+    for (const frame of driver.due()) driver.apply({ dir: 'out', at: 0, frame })
+    driver.apply({ dir: 'in', at: 1, frame: { id: 'dsh-init', result: initialized } })
+    for (const frame of driver.due()) driver.apply({ dir: 'out', at: 2, frame })
+    driver.apply({ dir: 'in', at: 3, frame: { id: 'dsh-models', ...response } })
+    expect(driver.catalogComplete()).toBe(true)
+    expect(driver.failure()).toBe(message)
+  })
+
+  it('offers provider default as a selectable effort and sends its native empty value', () => {
+    const offered = { ...reasoning, options: [{ value: '', name: 'Provider default' }, ...reasoning.options] }
+    const { driver, apply, receive } = start({}, offered)
+    const state = () => items(driver, 'state').at(-1)
+    expect(state()).toMatchObject({ effort: 'high', models: [{ efforts: ['default', 'low', 'high'] }] })
+
+    const [wire] = driver.setOption('effort', 'default')
+    const request = Request.parse(wire)
+    expect(request).toMatchObject({ method: 'session/set_config_option', params: { configId: 'reasoning_effort', value: '' } })
+    apply({ dir: 'out', at: 20, frame: wire })
+    const selected = { ...offered, currentValue: '' }
+    receive({ id: request.id, result: { configOptions: [selected] } })
+    expect(state()?.effort).toBe('default')
+    expect(driver.setOption('effort', 'low')).toMatchObject([{ params: { configId: 'reasoning_effort', value: 'low' } }])
+
+    const resumed = start({ resume: 'session', preferred: { effort: 'default' } }, selected)
+    expect(resumed.driver.ready()).toBe(true)
+  })
+
+  it('hides and rejects provider default if only the catalog still advertises it', () => {
+    const offered = { ...reasoning, options: [{ value: '', name: 'Provider default' }, ...reasoning.options] }
+    const { driver, receive } = start({}, offered)
+    receive({ method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'config_option_update', configOptions: [reasoning] } } })
+    expect(items(driver, 'state').at(-1)).toMatchObject({ effort: 'high', models: [{ efforts: ['low', 'high'] }] })
+    expect(() => driver.setOption('effort', 'default')).toThrow(/没有提供 effort/)
+    expect(driver.setOption('effort', 'low')).toMatchObject([{ params: { configId: 'reasoning_effort', value: 'low' } }])
   })
 
   it('negotiates resume and preserves the original id when the response has none', () => {
@@ -54,7 +97,7 @@ describe('DeepSeek Harness ACP', () => {
     for (const frame of restoring.due()) restoring.apply({ dir: 'out', at: 0, frame })
     restoring.apply({ dir: 'in', at: 1, frame: { id: 'dsh-init', result: initialized } })
     for (const frame of restoring.due()) restoring.apply({ dir: 'out', at: 2, frame })
-    restoring.apply({ dir: 'in', at: 3, frame: { id: 'dsh-session', result: { configOptions: configs } } })
+    restoring.apply({ dir: 'in', at: 3, frame: { id: 'dsh-session', result: { configOptions: configs() } } })
     expect(restoring.providerSessionId()).toBe('persisted')
     receive({ method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'usage_update', used: 100, size: 32000 } } })
     expect(items(driver, 'state').at(-1)?.models[0]?.id).toBe(model)
@@ -92,14 +135,14 @@ describe('DeepSeek Harness ACP', () => {
     receive({ id: 'plan', method: '_antumi/plan', params: { sessionId: 'session', toolCallId: 'p', plan: '# Plan' } })
     expect(items(driver, 'approval').some(isPlanApproval)).toBe(true)
     const [switchMode] = driver.respond('string:plan', { decision: 'allow' })
-    expect(switchMode).toMatchObject({ method: 'session/set_config_option', params: { configId: 'antumi.permissionMode', value: 'acceptEdits' } })
+    expect(switchMode).toMatchObject({ method: 'session/set_config_option', params: { configId: 'antumi.permissionMode', value: 'workspace-write' } })
   })
 
   it('cannot approve a plan in a stage that is only allowed to plan', () => {
     const { driver, receive, apply } = start({ planOnly: true })
     // The initial policy change is acknowledged before the first prompt.
     for (const frame of driver.due()) apply({ dir: 'out', at: 20, frame })
-    receive({ id: 'dsh-initial-permissionMode', result: { configOptions: configs.map((entry) => entry.category === 'mode' ? { ...entry, currentValue: 'plan' } : entry) } })
+    receive({ id: 'dsh-initial-permissionMode', result: { configOptions: configs().map((entry) => entry.category === 'mode' ? { ...entry, currentValue: 'plan' } : entry) } })
     apply({ dir: 'out', at: 21, frame: driver.send('plan').logged })
     receive({ id: 'plan', method: '_antumi/plan', params: { sessionId: 'session', toolCallId: 'p', plan: '# Plan' } })
     expect(() => driver.respond('string:plan', { decision: 'allow' })).toThrow(/只能规划/)

@@ -105,6 +105,7 @@ export type FindNodeOptions = {
   arch?: LinuxArch
   // This app's way to that Node when the machine cannot download it.
   fetchNode?: FetchNode | null
+  report?: (stage: 'managed-node' | 'local-node' | 'send-node') => void
 }
 
 // The machine's login shell, and a Node new enough to run the backend from `folder`: the one on
@@ -119,7 +120,7 @@ export async function findLinuxBackendPlace(target: LinuxTarget, folder: string,
   const place = (found: string) => ({ ok: true as const, place: { node: found, dir: `${login.home}/.antumi/backend/${folder}`, home: login.home, path: login.path } })
   if (node.status === 'found' && version !== null && nodeIsNewEnough(version)) return place(node.path)
   if (options.arch) {
-    const managed = await ensureManagedNode(target, login.home, options.arch, options.fetchNode ?? null)
+    const managed = await ensureManagedNode(target, login.home, options.arch, options.fetchNode ?? null, options.report)
     return managed.ok ? place(managed.node) : problem({ kind: 'node-download', detail: managed.detail })
   }
   return problem(node.status === 'found' ? { kind: 'node-old', version: version ?? '', path: node.path } : { kind: 'node-missing' })
@@ -128,10 +129,11 @@ export async function findLinuxBackendPlace(target: LinuxTarget, folder: string,
 // A rebuilt archive of the same version is another folder, so it is installed too.
 export const backendFolder = (version: string, archive: LinuxBackendArchive) => `${version}-${archive.sha256.slice(0, 12)}`
 
-async function install(target: LinuxTarget, place: LinuxBackendPlace, folder: string, archive: LinuxBackendArchive): Promise<LinuxBackendProblem | null> {
+async function install(target: LinuxTarget, place: LinuxBackendPlace, folder: string, archive: LinuxBackendArchive, report?: LinuxBackendOptions['report']): Promise<LinuxBackendProblem | null> {
   const ready = await target.run(['/bin/sh', '-c', 'test -f "$1"', 'sh', `${place.dir}/.ready`])
   if (ready.code === 0) return null
   if (ready.code !== 1) return { kind: 'install', detail: said(ready) }
+  report?.('install')
   let bytes: Buffer
   try {
     bytes = await readFile(archive.file)
@@ -174,6 +176,7 @@ export type LinuxBackendOptions = {
   keepNewer?: boolean
   startWaitMs?: number
   exitGraceMs?: number
+  report?: (stage: 'backend' | 'install' | 'core') => void
 }
 
 // ensureBackend() for that machine: installs this build's backend if it is not there, asks an
@@ -181,13 +184,15 @@ export type LinuxBackendOptions = {
 export async function ensureLinuxBackend(options: LinuxBackendOptions): Promise<{ ok: true; endpoint: CoreEndpoint } | { ok: false; problem: LinuxBackendProblem }> {
   const { target, place } = options
   const folder = backendFolder(options.version, options.archive)
-  const failed = await install(target, place, folder, options.archive)
+  options.report?.('backend')
+  const failed = await install(target, place, folder, options.archive, options.report)
   if (failed) return { ok: false, problem: failed }
 
   const check = await control(target, place, Check, ['check'])
   if (!check.answer) return { ok: false, problem: { kind: 'start', detail: said(check.result) } }
   if (check.answer.pty !== true) return { ok: false, problem: { kind: 'pty', detail: check.answer.pty } }
 
+  options.report?.('core')
   const prepared = await control(target, place, Started, ['prepare', options.version, ...(options.keepNewer ? ['--keep-newer'] : [])])
   if (!prepared.answer) return { ok: false, problem: { kind: 'start', detail: said(prepared.result) } }
   try {

@@ -60,6 +60,8 @@ export function scheduleText(schedule: RoutineSchedule): string {
       const days = [...schedule.days].sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b)).map((day) => WEEKDAY_LABEL[day] ?? '')
       return t('routines.weeklyOnAt', { value1: days.join('、'), value2: schedule.time })
     }
+    case 'cron':
+      return `Cron · ${schedule.expression}`
     case 'manual':
       return t('RoutineEditor.manual')
   }
@@ -69,7 +71,7 @@ export function scheduleText(schedule: RoutineSchedule): string {
 export function nextRunText(routine: Pick<Routine, 'enabled' | 'schedule' | 'nextRunAt'>, now: number): string {
   if (!routine.enabled) return t('SquadWorkPanel.paused')
   if (routine.schedule.kind === 'manual') return t('routines.runsOnlyWhenStartedManually')
-  const next = routine.nextRunAt ?? nextOccurrence(routine.schedule, now)
+  const next = routine.nextRunAt ?? (routine.schedule.kind === 'cron' ? null : nextOccurrence(routine.schedule, now))
   return next === null ? t('routines.noNextRun') : t('overview.next', { value1: scheduleTime(next, now) })
 }
 

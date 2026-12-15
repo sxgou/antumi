@@ -32,6 +32,13 @@ describe('saved servers', () => {
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(servers)
   })
 
+  it('keeps the name the user gave a server', async () => {
+    const path = await file()
+    const servers = [{ host: 'dev@box', name: '生产机', allowSharedStorage: true }, { host: 'other@box' }]
+    await writeSavedServers(path, servers)
+    expect(await readSavedServers(path)).toEqual(servers)
+  })
+
   it('drops entries ssh cannot take', async () => {
     const path = await file()
     await writeFile(path, JSON.stringify([{ host: 'ok' }, { host: 'ok', allowSharedStorage: true }, { host: '-option' }, { host: 'two words' }]))

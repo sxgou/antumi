@@ -1,7 +1,8 @@
 import { ChildProcess } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
-import { connectionProblem, findSshBackendPlace, parseProbe } from './ssh-backend'
+import type { SshStartupStage } from '../../shared/backend-location'
+import { connectionProblem, ensureSshBackend, findSshBackendPlace, parseProbe } from './ssh-backend'
 import type { SshHost } from './ssh-command'
 
 class FakeChild extends ChildProcess {
@@ -163,6 +164,31 @@ describe('parseProbe', () => {
     // No systemd to ask: nothing ends the backend with the session.
     expect(parseProbe('os=Linux\narch=x86_64\n')?.endsSessions).toBe(false)
     expect(parseProbe('Welcome!\n')).toBeNull()
+  })
+})
+
+describe('SSH startup progress', () => {
+  const start = (host: SshHost, report: (stage: SshStartupStage) => void) =>
+    ensureSshBackend({ destination: 'dev@box', version: '0.22.0', archive: async () => ARCHIVE, host, report })
+
+  it('skips installation stages when the server is already ready', async () => {
+    const endpoint = { port: 12345, pid: 42, token: 'test', protocolVersion: 1 }
+    const { host } = ready((script) => {
+      if (script.includes("'check'")) return { code: 0, stdout: '{"node":"v24.3.0","arch":"x64","pty":true}' }
+      if (script.includes("'prepare'")) return { code: 0, stdout: '{"start":[]}' }
+      if (script.includes("'endpoint'")) return { code: 0, stdout: JSON.stringify({ endpoint }) }
+      return undefined
+    })
+    const stages: SshStartupStage[] = []
+    expect(await start(host, (stage) => stages.push(stage))).toMatchObject({ ok: true, endpoint })
+    expect(stages).toEqual(['probe', 'node', 'backend', 'core', 'tunnel'])
+  })
+
+  it('leaves a failed login at the SSH probe', async () => {
+    const { host } = server(() => ({ code: 255, stderr: 'dev@box: Permission denied (publickey).' }))
+    const stages: SshStartupStage[] = []
+    expect(await start(host, (stage) => stages.push(stage))).toMatchObject({ ok: false, problem: { kind: 'ssh-auth' } })
+    expect(stages).toEqual(['probe'])
   })
 })
 

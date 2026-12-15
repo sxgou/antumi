@@ -11,7 +11,7 @@ import { ConversationStore } from './conversation-store'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { ProjectRegistry } from './project-registry'
 import { Rejection } from './rejection'
-import { RoutineService } from './routine-service'
+import { RoutineService, routineSummary } from './routine-service'
 import { ScheduleService } from './schedule-service'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { TaskStore } from './task-store'
@@ -173,6 +173,31 @@ describe('RoutineService', () => {
     store.close()
     tasks.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it('previews, persists, and runs a monthly Cron routine at the same time', async () => {
+    clock = new Date(2026, 11, 2, 12).getTime()
+    const schedule = { kind: 'cron', expression: '0 9 1 * *' } as const
+    const dueAt = new Date(2027, 0, 1, 9).getTime()
+    const times = Array.from({ length: 5 }, (_, month) => new Date(2027, month, 1, 9).getTime())
+    expect(routines.previewCron(schedule.expression)).toEqual({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, checkedAt: clock, times })
+
+    const routine = routines.create({ title: '月报', schedule, target: { kind: 'new', agent: 'claude', projectPaths: [], text: '写月报' } })
+    expect(routine).toMatchObject({ schedule, nextRunAt: dueAt })
+    expect(routineSummary(routine)).toMatchObject({ id: routine.id, schedule: { kind: 'manual' }, nextRunAt: dueAt })
+    // A phone is told which saved agent a routine runs as, not what it is told to do.
+    expect(routineSummary(routine)).toMatchObject({ profileId: null })
+    expect(routineSummary({ ...routine, target: { kind: 'profile', profileId: '6f1f8a3e-58a2-4d0c-9a57-1f0a3a4f6b11', into: 'new', projectPaths: [], text: '看一圈' } })).toMatchObject({ profileId: '6f1f8a3e-58a2-4d0c-9a57-1f0a3a4f6b11' })
+    expect(routineSummary(routine)).not.toHaveProperty('target')
+    clock = dueAt
+    await tick()
+    expect(runs(routine.id)).toMatchObject([{ dueAt }])
+    expect(routines.get(routine.id)?.nextRunAt).toBe(times[1])
+
+    expect(routines.previewCron('0 9 31 FEB *').times).toEqual([])
+    expect(() => routines.update(routine.id, { schedule: { kind: 'cron', expression: '0 9 31 FEB *' } })).toThrow('the schedule names no time')
+    expect(routines.get(routine.id)?.schedule).toEqual(schedule)
+    expect(routines.update(routine.id, { enabled: false }).schedule).toEqual(schedule)
   })
 
   it('queues a due routine for the selected Antigravity agent', async () => {
@@ -476,6 +501,29 @@ describe('RoutineService', () => {
     expect(routines.get(routine.id)?.unread).toBe(1)
   })
 
+  it('settles a run that hits a rate limit instead of waiting for a quota resume', async () => {
+    daemon.reply = () => {}
+    const { routine, dueAt } = dailySoon()
+    clock = dueAt
+    await tick()
+    const [run] = runs(routine.id)
+    const id = run!.conversationId!
+    const ref = conversations.activeTurnRef(id)
+    expect(ref).toMatch(/^schedule:/)
+    const stage = conversations.stages(id).at(-1)!
+    const base = { stageId: stage.id, revision: 0, at: clock }
+    const error = 'Quota exceeded: 429'
+    const events = [
+      { ...base, kind: 'turn', id: `turn:${ref}`, state: 'failed', error, durationMs: 1 },
+      { ...base, kind: 'usageLimit', id: `limit:${ref}`, rateLimited: true, resetsAt: clock + HOUR,
+        message: error, autoContinue: false, status: 'waiting', continueAt: null, continuedAt: null, error: null }
+    ] as const
+    limits.observe(id, events)
+    routines.observe(id, events)
+    expect(schedules.openFor(id)).toEqual([])
+    expect(runs(routine.id)[0]).toMatchObject({ outcome: 'failed', finishedAt: clock, error })
+  })
+
   it('answers what the agent asks in a run nobody watches, so it never waits on the user', async () => {
     daemon.reply = (id) => daemon.emit(id, {
       type: 'control_request', request_id: 'ask-1',
@@ -523,14 +571,21 @@ describe('RoutineService', () => {
     })
     const { routine, dueAt } = dailySoon()
     clock = dueAt
-    await tick()
-    const [run] = runs(routine.id)
-    const question = () => conversations.chatPage(run!.id).items.find((item) => item.kind === 'question')
-    // Waiting, and so shown as something to look at, as any question is.
-    expect(question()).toMatchObject({ resolution: null })
-    expect(runs(routine.id)[0]).toMatchObject({ outcome: 'awaiting' })
-    await vi.waitFor(() => expect(question()).toMatchObject({ resolution: 'cancelled' }))
-    expect(JSON.stringify(daemon.written(conversations.get(run!.id).sessionId!))).toContain(UNATTENDED_QUESTION)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await schedules.tick()
+      await vi.advanceTimersByTimeAsync(conversations.questionWaitMs - 1)
+      const [run] = runs(routine.id)
+      const question = () => conversations.chatPage(run!.id).items.find((item) => item.kind === 'question')
+      // Waiting, and so shown as something to look at, as any question is.
+      expect(question()).toMatchObject({ resolution: null })
+      expect(runs(routine.id)[0]).toMatchObject({ outcome: 'awaiting' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(question()).toMatchObject({ resolution: 'cancelled' })
+      expect(JSON.stringify(daemon.written(conversations.get(run!.id).sessionId!))).toContain(UNATTENDED_QUESTION)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a run unattended when the user answers the question it held for them', async () => {

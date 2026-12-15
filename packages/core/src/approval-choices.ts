@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ApprovalChoice, ApprovalGrant, ApprovalScope, ChatDecision } from '@antumi/protocol'
-import { commandPrefixes } from './command-rules'
+import { commandPrefixes, wrappedShellScript } from './command-rules'
 
 // Where Claude writes a permission update: session lasts the CLI's run, as does a cliArg one.
 const CLAUDE_SCOPES: Record<string, ApprovalScope> = {
@@ -74,13 +74,20 @@ const NetworkPolicy = z.looseObject({
 // A Codex answer as it is sent back, with Antumi's choice for it.
 export type CodexChoice = ApprovalChoice & { raw: unknown }
 
+// Whether Codex's proposed execpolicy argv starts with Antumi's short prefix, token for token.
+function startsWithWords(words: readonly string[], prefix: readonly string[]): boolean {
+  return prefix.length > 0 && words.length >= prefix.length && prefix.every((word, index) => words[index] === word)
+}
+
 // Codex's answers in the order it lists them, each sent back exactly as listed: once, the same
 // command or files again this run, commands starting the same way from now on (Codex keeps those
 // in its rules), a host let through or kept out. Of decline and cancel, only the one that stands
 // for no. Older servers list none: then once, this run, and no. what: the command, or the files.
-// Commands starting the same way are remembered by Antumi's own short prefix (command-rules), sent
-// in place of Codex's, which is the command word for word; when the command has no single prefix
-// to keep, that answer is not offered.
+// When Codex proposes a parsed command argv that starts with Antumi's short prefix (command-rules),
+// Antumi sends that short prefix in its place. When Codex falls back to a shell-wrapped command
+// (e.g. redirections or nested syntax Codex did not unwrap), replacing it with a bare prefix would
+// never match future shell-wrapped calls, so Codex's own proposal is kept and shown as remembering
+// only this command; commands that may not be remembered are not offered.
 export function codexChoices(
   available: readonly unknown[] | null | undefined,
   what: { kind: 'command' | 'files'; values: readonly string[] },
@@ -99,9 +106,19 @@ export function codexChoices(
     if (raw === denial) return [{ id: denial, decision: 'deny', grants: [], raw }]
     const exec = ExecPolicy.safeParse(raw)
     if (exec.success) {
-      if (!prefix) return []
-      const ours = { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } }
-      return [{ id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'prefix', values: prefix, scope: 'agent', behavior: 'allow' }], raw: ours }]
+      if (what.kind !== 'command' || !prefixes) return []
+      const proposed = exec.data.acceptWithExecpolicyAmendment.execpolicy_amendment
+      if (proposed.length === 0) return []
+      if (prefix && startsWithWords(proposed, prefix)) {
+        const ours = { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } }
+        return [{ id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'prefix', values: prefix, scope: 'agent', behavior: 'allow' }], raw: ours }]
+      }
+      // Only the command on the card: the rule must be the one the user reads.
+      const wrapped = wrappedShellScript(proposed)
+      if (wrapped && wrapped === what.values[0] && commandPrefixes(wrapped)) {
+        return [{ id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: [wrapped], scope: 'agent', behavior: 'allow' }], raw }]
+      }
+      return []
     }
     const network = NetworkPolicy.safeParse(raw)
     if (network.success) {

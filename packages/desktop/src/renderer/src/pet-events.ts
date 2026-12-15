@@ -1,14 +1,17 @@
-import { conversationAlert, conversationAsking, isHelper, isLocked, plainTeamMentions, type Conversation } from '@antumi/protocol'
+import { conversationAlert, conversationAsking, isHelper, isLocked, plainTeamMentions, type Conversation, type WorkFailureNotice } from '@antumi/protocol'
 import { named, waiting, type ActionableTarget } from './attention'
 import type { CompanionSnapshot } from './pet-companion-state'
+import { crashFailureKey, workFailureKey } from './pet-dismissed-failures'
 import { agentLabel } from './labels'
 import { toolLabel } from './chat-tools'
 import { t } from './i18n'
 
 export type PetEventKind = 'permission' | 'awaiting_input' | 'completed' | 'failed'
+export type PetFailureKind = 'crash' | WorkFailureNotice['kind']
 export type PetNoticeEvent = {
   id: string; dedupeKey: string; kind: PetEventKind; title: string; body: string
   target: ActionableTarget; conversationId: string | null; createdAt: number
+  failureKey?: string; failureKind?: PetFailureKind
 }
 export type PetEventOptions = {
   dnd: boolean
@@ -54,12 +57,26 @@ export class PetEventTracker {
       return []
     }
     const events: PetNoticeEvent[] = []
-    const emit = (kind: PetEventKind, key: string, conversationId: string | null, title: string, agent: string, target: ActionableTarget, detail = '', suppress = false) => {
+    const emit = (
+      kind: PetEventKind,
+      key: string,
+      conversationId: string | null,
+      title: string,
+      agent: string,
+      target: ActionableTarget,
+      detail = '',
+      suppress = false,
+      failure?: { key: string; kind: PetFailureKind }
+    ) => {
       const suppressed = suppress || Boolean(conversationId && options.suppressConversationIds?.has(conversationId))
       if (!this.record(key, now) || options.dnd || !options.notifyEvents || suppressed) return
       const titles = { permission: 'Pet.eventPermissionTitle', awaiting_input: 'Pet.eventAwaitingInputTitle', completed: 'Pet.eventCompletedTitle', failed: 'Pet.eventFailedTitle' } as const
       const bodies = { permission: 'Pet.eventPermissionBody', awaiting_input: 'Pet.eventAwaitingInputBody', completed: 'Pet.eventCompletedBody', failed: 'Pet.eventFailedBody' } as const
-      events.push({ id: key, dedupeKey: key, kind, title: t(titles[kind], { title }), body: t(bodies[kind], { agent, detail }), target, conversationId, createdAt: now })
+      events.push({
+        id: key, dedupeKey: key, kind, title: t(titles[kind], { title }), body: t(bodies[kind], { agent, detail }),
+        target, conversationId, createdAt: now,
+        ...(failure ? { failureKey: failure.key, failureKind: failure.kind } : {})
+      })
     }
     for (const c of Object.values(next.conversations)) {
       if (c.archivedAt != null || isHelper(c) || c.discussionId != null || isLocked(c) || c.routineId != null) continue
@@ -78,7 +95,11 @@ export class PetEventTracker {
       }
       if (c.parentConversationId) continue
       const alert = conversationAlert(before, c, (id) => Boolean(next.tasks[id]?.squadId))
-      if (alert === 'crashed') emit('failed', `crash:${c.id}:${c.lastExit?.at ?? c.updatedAt}`, c.id, title, agent, target)
+      if (alert === 'crashed') {
+        const failureKey = crashFailureKey(c)
+        emit('failed', `crash:${c.id}:${c.lastExit?.at ?? c.updatedAt}`, c.id, title, agent, target, '', false,
+          failureKey ? { key: failureKey, kind: 'crash' } : undefined)
+      }
       if (alert === 'finished') emit('completed', `turn:${c.id}:${c.lastTurn?.stageId ?? 's'}:${c.lastTurn?.id ?? c.updatedAt}`, c.id, title, agent, target)
       if (alert === 'finishedAsking' && !(r && r.kind === 'question' && (r.requestId !== was?.requestId || r.open !== was?.open))) {
         emit('awaiting_input', `turn-ask:${c.id}:${c.lastTurn?.stageId ?? 's'}:${c.lastTurn?.id ?? c.updatedAt}`, c.id, title, agent, target)
@@ -90,7 +111,9 @@ export class PetEventTracker {
       if (!c || (!isSettledConversation(c, next) && !c.parentConversationId)) {
         const label = c ? named(c, next.tasks, next.squadRuns) : null
         const target: ActionableTarget = label?.target.kind === 'task' ? label.target : { kind: 'conversation', id: failure.conversationId }
-        emit('failed', `workFailure:${failure.id}`, failure.conversationId, plainTeamMentions(label?.title ?? 'Antumi'), c ? agentLabel(c.agent) : 'Antumi', target)
+        const failureKey = workFailureKey(failure, failure.conversationId)
+        emit('failed', `workFailure:${failure.id}`, failure.conversationId, plainTeamMentions(label?.title ?? 'Antumi'), c ? agentLabel(c.agent) : 'Antumi', target, '', false,
+          failureKey ? { key: failureKey, kind: failure.kind } : undefined)
       }
     }
     for (const task of Object.values(next.tasks)) {

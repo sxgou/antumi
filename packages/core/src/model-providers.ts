@@ -58,29 +58,43 @@ const URL_PROBLEM: Record<'invalid' | 'credentials' | 'query', string> = {
 export class ModelProviderStore {
   private readonly quotas = new Map<string, NewApiQuota>()
   private readonly planUsage = new Map<string, ProviderPlanUsage>()
-  private readonly querying = new Set<Saved>()
+  private readonly querying = new Map<Saved, Promise<void>>()
   private quotaTimer?: NodeJS.Timeout
   private quotaAlerts?: QuotaAlerts
   private providers: Saved[] = []
+  // The file is there but could not be read: neither it nor the keys it names are touched until it is fixed.
+  private unreadable = false
   private chain: Promise<unknown> = Promise.resolve()
 
   constructor(
     private readonly file: string,
     private readonly credentials: CredentialStore,
     private readonly changed: (providers: ModelProvider[]) => void = () => {},
-    private readonly newId: (preset: string) => string = (preset) => `${preset}-${randomBytes(3).toString('hex')}`
+    private readonly newId: (preset: string) => string = (preset) => `${preset}-${randomBytes(3).toString('hex')}`,
+    private readonly credentialsChanged: (id: string) => Promise<void> = async () => {}
   ) {}
 
   async load(): Promise<void> {
+    this.unreadable = true
     try {
       const raw = await readJsonIfExists(this.file)
-      const parsed = raw === undefined ? null : SavedFile.safeParse(raw)
-      if (parsed && !parsed.success) console.error(`[antumi-core] ${this.file} is not a list of model providers; ignoring it until one is saved`)
-      this.providers = parsed?.success ? parsed.data.providers : []
+      if (raw === undefined) {
+        this.providers = []
+      } else {
+        const parsed = SavedFile.safeParse(raw)
+        if (!parsed.success) {
+          console.error(`[antumi-core] ${this.file} is not a list of model providers; leaving it and its keys alone until it is fixed`)
+          this.providers = []
+          return
+        }
+        this.providers = parsed.data.providers
+      }
     } catch (error) {
       console.error(`[antumi-core] cannot read ${this.file}:`, error instanceof Error ? error.message : error)
       this.providers = []
+      return
     }
+    this.unreadable = false
     // Keys an edit wrote but never got to name, or failed to drop.
     const named = new Set(this.providers.map((provider) => provider.keyRef))
     for (const ref of this.credentials.instances(CREDENTIALS)) {
@@ -90,7 +104,7 @@ export class ModelProviderStore {
 
   startQuotaMonitoring(alerts: QuotaAlerts): void {
     this.quotaAlerts = alerts
-    const refresh = () => { for (const saved of this.providers) void this.refreshQuota(saved) }
+    const refresh = () => { for (const saved of this.providers) void this.refreshMonitoredQuota(saved) }
     refresh()
     this.quotaTimer = setInterval(refresh, 5 * 60_000)
     this.quotaTimer.unref()
@@ -101,22 +115,42 @@ export class ModelProviderStore {
     this.quotaAlerts = undefined
   }
 
-  private async refreshQuota(saved: Saved): Promise<void> {
-    if (!this.quotaAlerts || saved.newApiThreshold == null || this.querying.has(saved)) return
-    this.querying.add(saved)
-    try {
-      const provider = this.shown(saved)
-      const key = this.keyOf(saved)
-      const quota = key ? await readNewApiQuota(provider, key) : { status: 'no-key' } as const
-      // An edit or removal while the request was on the wire owns the next reading.
-      if (!this.quotaAlerts || !this.providers.includes(saved)) return
-      this.quotaAlerts.provider(provider, quota, Date.now())
-      if (JSON.stringify(this.quotas.get(saved.id)) !== JSON.stringify(quota)) {
-        this.quotas.set(saved.id, quota)
-        this.changed(this.list())
-      }
-    } finally {
-      this.querying.delete(saved)
+  async refreshQuota(id: string): Promise<ModelProvider> {
+    const saved = this.require(id)
+    if (monitoredThreshold(saved) == null) return this.shown(saved)
+    await this.queryQuota(saved)
+    // Removed while on the wire: the caller still gets an answer, and the list already dropped it.
+    return this.shown(this.providers.find((each) => each.id === id) ?? saved)
+  }
+
+  private refreshMonitoredQuota(saved: Saved): Promise<void> {
+    if (!this.quotaAlerts) return Promise.resolve()
+    return this.queryQuota(saved)
+  }
+
+  private queryQuota(saved: Saved): Promise<void> {
+    if (monitoredThreshold(saved) == null) return Promise.resolve()
+    const pending = this.querying.get(saved)
+    if (pending) return pending
+    // Clean up in a microtask so even a synchronous no-key path never leaks an entry.
+    const task = this.runQuotaQuery(saved).finally(() => {
+      if (this.querying.get(saved) === task) this.querying.delete(saved)
+    })
+    this.querying.set(saved, task)
+    return task
+  }
+
+  private async runQuotaQuery(saved: Saved): Promise<void> {
+    const alerts = this.quotaAlerts
+    const provider = this.shown(saved)
+    const key = this.keyOf(saved)
+    const quota = key ? await readNewApiQuota(provider, key) : { status: 'no-key' } as const
+    // An edit, removal or monitoring stop while the request was on the wire owns the next reading.
+    if ((alerts && this.quotaAlerts !== alerts) || !this.providers.includes(saved)) return
+    this.quotaAlerts?.provider(provider, quota, Date.now())
+    if (JSON.stringify(this.quotas.get(saved.id)) !== JSON.stringify(quota)) {
+      this.quotas.set(saved.id, quota)
+      this.changed(this.list())
     }
   }
 
@@ -171,12 +205,17 @@ export class ModelProviderStore {
     return fetchProviderModels(endpoints, apiKey, { headers: query.headers ?? saved?.headers ?? {} })
   }
 
-  save(input: ModelProviderInput): Promise<ModelProvider> {
+  // allowMissingKey: an import brings a provider without the key it had elsewhere, for the user to
+  // fill in here; id: the target id an import creates it under.
+  save(input: ModelProviderInput, options: { allowMissingKey?: boolean; id?: string } = {}): Promise<ModelProvider> {
     return this.serially(async () => {
+      // Saving would write the file over with what was read of it, nothing: the providers in it, and their keys, gone.
+      if (this.unreadable) throw new Rejection('model-providers-unreadable', `读不了服务商配置文件 ${this.file}，为了不覆盖里面的服务商，暂时不能保存。修好或删除这个文件后重启 Antumi 再试`)
       const previous = input.id === null ? null : this.require(input.id)
       const endpoints = endpointsOf(input)
       checkEndpoints(endpoints)
-      if (input.apiKey === null && previous) this.keptKey(previous.id, endpoints)
+      if (input.apiKey === null && previous && !options.allowMissingKey) this.keptKey(previous.id, endpoints)
+      const keyKept = input.apiKey === null && previous !== null && this.keyOf(previous) !== null && addresses(this.shown(previous)) === addresses(endpoints)
       const ids = input.models.map((model) => model.id)
       if (new Set(ids).size !== ids.length) throw new Rejection('model-provider-model-missing', '模型列表里有重复的名字')
       for (const model of [input.defaultModel, input.smallModel]) {
@@ -186,11 +225,11 @@ export class ModelProviderStore {
       for (const agent of agents) {
         if (!providerWireFor(endpoints, agent)) throw new Rejection('model-provider-agent-unsupported', `${agentDescriptor(agent).label} 用不了这个服务商的接口`)
       }
-      if (input.apiKey === null && !(previous && this.keyOf(previous))) throw new Rejection('model-provider-key-missing', '还没有填 API Key')
+      if (input.apiKey === null && !keyKept && !options.allowMissingKey) throw new Rejection('model-provider-key-missing', '还没有填 API Key')
       const now = Date.now()
-      const id = previous?.id ?? this.newId(input.preset)
+      const id = previous?.id ?? (options.id ? ModelProviderId.parse(options.id) : this.newId(input.preset))
       const revision = (previous?.revision ?? 0) + 1
-      const keyRef = input.apiKey === null ? previous?.keyRef ?? null : `${id}.${revision}`
+      const keyRef = input.apiKey === null ? (keyKept ? previous?.keyRef ?? null : null) : `${id}.${revision}`
       if (input.apiKey !== null && keyRef !== null) {
         await this.credentials.set(CREDENTIALS, keyRef, { kind: 'model-provider', payload: { apiKey: input.apiKey }, account: null, updatedAt: now })
       }
@@ -214,6 +253,8 @@ export class ModelProviderStore {
       }
       await this.write(previous ? this.providers.map((each) => (each.id === id ? saved : each)) : [...this.providers, saved])
       if (previous?.keyRef && previous.keyRef !== keyRef) await this.credentials.delete(CREDENTIALS, previous.keyRef).catch(() => {})
+      // An edit that left the key alone changes no key, so nothing has to be stopped.
+      if (keyRef !== (previous?.keyRef ?? null)) await this.keyChanged(id)
       return this.shown(saved)
     })
   }
@@ -223,18 +264,32 @@ export class ModelProviderStore {
       const saved = this.require(id)
       await this.write(this.providers.filter((each) => each.id !== id))
       if (saved.keyRef) await this.credentials.delete(CREDENTIALS, saved.keyRef).catch(() => {})
+      await this.keyChanged(id)
     })
   }
 
+  // The key this provider ran on is another one now, or none: what the conversations started on the old
+  // one has to go, so the next start opens on the key saved just now. A failure here is a log line, never a
+  // save that reads as failed after its file is already written.
+  private async keyChanged(id: string): Promise<void> {
+    try {
+      await this.credentialsChanged(id)
+    } catch (error) {
+      console.error(`[antumi-core] stopping what ran on ${id}'s old key failed:`, error instanceof Error ? error.message : error)
+    }
+  }
+
   private shown(saved: Saved): ModelProvider {
-    const { keyRef: _keyRef, ...rest } = saved
+    const { keyRef: _keyRef, newApiThreshold: _newApiThreshold, ...rest } = saved
     const preset = saved.preset === 'custom' ? null : MODEL_PROVIDER_PRESETS[saved.preset]
+    const threshold = monitoredThreshold(saved)
     const models = saved.models ?? (preset ? [...preset.models] : [])
     const ids = models.map((model) => model.id)
     // A model chosen from the preset's list that a release retired gives way to the preset's own.
     const pick = (chosen: string | null, presets: string | undefined) => (chosen !== null && ids.includes(chosen) ? chosen : presets !== undefined && ids.includes(presets) ? presets : ids[0] ?? '')
     return {
       ...rest,
+      ...(threshold !== undefined && { newApiThreshold: threshold }),
       ...(this.quotas.has(saved.id) && { newApiQuota: this.quotas.get(saved.id) }),
       ...(this.planUsage.has(saved.id) && { planUsage: this.planUsage.get(saved.id) }),
       anthropic: preset ? preset.anthropic : saved.anthropic,
@@ -290,11 +345,12 @@ export class ModelProviderStore {
       const previous = before.find((item) => item.id === saved.id)
       // Another key or address reads another plan: the old numbers are not this one's.
       if (previous && planIdentity(previous) !== planIdentity(saved)) this.planUsage.delete(saved.id)
-      if (previous?.keyRef !== saved.keyRef || (previous?.newApiThreshold == null) !== (saved.newApiThreshold == null)) {
+      const monitored = monitoredThreshold(saved) != null
+      if (previous?.keyRef !== saved.keyRef || (previous ? monitoredThreshold(previous) != null : false) !== monitored) {
         this.quotas.delete(saved.id)
-        this.quotaAlerts?.resetProvider(saved.id, saved.newApiThreshold != null)
+        this.quotaAlerts?.resetProvider(saved.id, monitored)
       }
-      void this.refreshQuota(saved)
+      void this.refreshMonitoredQuota(saved)
     }
     this.changed(this.list())
   }
@@ -309,6 +365,12 @@ function endpointsOf(input: Pick<ModelProviderInput, 'preset' | 'anthropic' | 'o
 // What a plan reading depends on: a reading taken under another is dropped.
 function planIdentity(saved: Saved): string {
   return JSON.stringify([saved.preset, saved.keyRef, saved.anthropic?.baseUrl ?? null, saved.headers ?? {}])
+}
+
+// A preset is the vendor's own endpoint, never a New API site: a threshold saved on one (the
+// switch was once offered there) is kept but neither polled nor shown, so it never reads as failed.
+function monitoredThreshold(saved: Saved): number | null | undefined {
+  return saved.preset === 'custom' ? saved.newApiThreshold : undefined
 }
 
 // Where a key would be sent: what keeps one may differ in anything else.

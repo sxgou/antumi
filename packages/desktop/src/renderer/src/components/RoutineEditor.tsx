@@ -1,10 +1,10 @@
-import { useProviderCatalog } from '../agent-models'
+import { agentDefaultModelChoice, useProviderCatalog } from '../agent-models'
 import { ProviderPicker } from './ProviderPicker'
 import { usePreferences } from '../preferences'
 import { SupportActions } from './ContactAuthor'
-import { localized, t, tr } from '../i18n'
+import { getLocale, localized, t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { agentDescriptor, agentMode, checkRoutineProfile, HOURLY_EVERY, nextOccurrence, routineProfileRun, routineReads, RoutineAgent, type Routine, type RoutineConversationMode, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
+import { agentDescriptor, agentMode, checkRoutineProfile, HOURLY_EVERY, MAX_CRON_LENGTH, nextOccurrence, routineProfileRun, routineReads, RoutineAgent, type CronPreview, type Routine, type RoutineConversationMode, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
 import type { RoutineTemplate } from '../routine-templates'
 import { dismissError, useChatOptionsSupported, useCore } from '../core-store'
 import { useInstalledAgents } from '../installed-agents'
@@ -31,6 +31,7 @@ const KIND_OPTIONS: readonly { value: Kind; label: string }[] = localized(() => 
   { value: 'weekdays', label: t('RoutineEditor.weekdays') },
   { value: 'weekly', label: t('RoutineEditor.weekly') },
   { value: 'hourly', label: t('RoutineEditor.hourly') },
+  { value: 'cron', label: t('RoutineEditor.cron') },
   { value: 'manual', label: t('RoutineEditor.manual') }
 ]))
 const CONVERSATION_MODES: readonly { value: RoutineConversationMode; label: string }[] = localized(() => ([
@@ -40,7 +41,7 @@ const CONVERSATION_MODES: readonly { value: RoutineConversationMode; label: stri
 // Monday first, as the week is read here.
 const WEEK = [1, 2, 3, 4, 5, 6, 0] as const
 
-function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: number, minute: number): RoutineSchedule {
+function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: number, minute: number, expression: string): RoutineSchedule {
   switch (kind) {
     case 'daily':
       return { kind, time }
@@ -50,6 +51,8 @@ function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: 
       return { kind, days: [...days], time }
     case 'hourly':
       return { kind, every, minute }
+    case 'cron':
+      return { kind, expression }
     case 'manual':
       return { kind }
   }
@@ -57,8 +60,8 @@ function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: 
 
 // Makes a routine, or changes one: what to do, which agent in which projects, and when. Runs go
 // unattended in the mode the settings give every scheduled run. A new one may start from a
-// template, which fills in the title, the instruction and the schedule to change at will.
-export function RoutineEditor({ routine, template = null, onClose }: { routine: Routine | null; template?: RoutineTemplate | null; onClose: () => void }) {
+// template, or from another routine's fields when it is copied, all to change at will.
+export function RoutineEditor({ routine, seed = null, template = null, onClose }: { routine: Routine | null; seed?: RoutineFields | null; template?: RoutineTemplate | null; onClose: () => void }) {
   const submitKey = useShortcutLabel('submit-form')
   useOccludesBrowser()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -70,44 +73,53 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
   const rpc = useCore((s) => s.rpc)
   const optionsSupported = useChatOptionsSupported()
   const providersSupported = rpc?.features.includes('provider-selection-v2') ?? false
+  const cronSupported = rpc?.features.includes('routine-cron') ?? false
   const conversationModeSupported = rpc?.features.includes('routine-conversation-mode') ?? false
   const installed = useInstalledAgents().filter((agent) => agentDescriptor(agent).capabilities.unattended)
-  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(routine?.conversationMode ?? 'new')
-  const [title, setTitle] = useState(routine?.title ?? template?.title ?? '')
-  const [text, setText] = useState(routine?.target.text ?? template?.text ?? '')
+  // A copy starts from the fields of the routine it came from, without that routine's id or history.
+  const baseline = routine ?? seed
+  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(baseline?.conversationMode ?? 'new')
+  const [title, setTitle] = useState(baseline?.title ?? template?.title ?? '')
+  const [text, setText] = useState(baseline?.target.text ?? template?.text ?? '')
   // A routine runs a bare agent, or one of the user's saved agents, which brings its own model.
-  const bare = routine?.target.kind === 'new' ? routine.target : null
+  const bare = baseline?.target.kind === 'new' ? baseline.target : null
   const profiles = useCore((s) => s.agentProfiles)
   const profilesSupported = rpc?.features.includes('routine-profiles') ?? false
   const runnable = profilesSupported ? Object.values(profiles).filter((each) => checkRoutineProfile(each, { into: 'new' }) === null).sort((a, b) => a.name.localeCompare(b.name)) : []
-  const [profileId, setProfileId] = useState<string | null>(routine?.target.kind === 'profile' ? routine.target.profileId : null)
-  const [readOnly, setReadOnly] = useState(routine?.target.kind === 'profile' && routine.target.readOnly === true)
+  const [profileId, setProfileId] = useState<string | null>(baseline?.target.kind === 'profile' ? baseline.target.profileId : null)
+  const [readOnly, setReadOnly] = useState(baseline?.target.kind === 'profile' && baseline.target.readOnly === true)
   const profile = runnable.find((each) => each.id === profileId) ?? null
   // Where a saved agent's runs go: a conversation of each run's own, or the agent's home, which
   // works in the agent's projects. Either may only look, which the run's message says.
   const homes = useAgentHomeSupported()
-  const [into, setInto] = useState<'new' | 'home'>(routine?.target.kind === 'profile' ? routine.target.into : 'new')
+  const [into, setInto] = useState<'new' | 'home'>(baseline?.target.kind === 'profile' ? baseline.target.into : 'new')
   const home = profile !== null && homes && into === 'home'
   const reads = readOnly
   const [agent, setAgent] = useState<RoutineAgent>(bare?.agent ?? installed[0] ?? 'auto')
-  const [projectPaths, setProjectPaths] = useState<string[]>(routine?.target.projectPaths ?? [])
+  const [projectPaths, setProjectPaths] = useState<string[]>(baseline?.target.projectPaths ?? [])
   const [model, setModel] = useState<string | null>(bare?.model ?? null)
   const [effort, setEffort] = useState<string | null>(bare?.effort ?? null)
-  const [modelProvider, setModelProvider] = useState<string | null>(bare?.modelProvider ?? (agent !== 'auto' ? usePreferences.getState().defaultProviders[agent] : null) ?? null)
+  // A new routine starts on this device's default provider. A saved one, or a copy of it, keeps
+  // what it was saved with, where none means the agent's own configuration.
+  const [modelProvider, setModelProvider] = useState<string | null>(
+    baseline === null && agent !== 'auto' ? usePreferences.getState().defaultProviders[agent] ?? null : bare?.modelProvider ?? null
+  )
   const catalog = useProviderCatalog(profileId || agent === 'auto' ? null : agent, modelProvider)
-  const given = routine?.schedule ?? template?.schedule
+  const given = baseline?.schedule ?? template?.schedule
   const [kind, setKind] = useState<Kind>(given?.kind ?? 'daily')
   const [time, setTime] = useState(given && 'time' in given ? given.time : '09:00')
   const [days, setDays] = useState<number[]>(given?.kind === 'weekly' ? given.days : [1])
   const [every, setEvery] = useState(given?.kind === 'hourly' ? given.every : 1)
   const [minute, setMinute] = useState(given?.kind === 'hourly' ? given.minute ?? 0 : 0)
+  const [expression, setExpression] = useState(given?.kind === 'cron' ? given.expression : '')
+  const [preview, setPreview] = useState<{ expression: string; rpc: typeof rpc; result: CronPreview | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const attached = useComposerImages()
   const submitting = useRef(false)
 
   useEffect(() => {
     // Sizes are not kept with the routine; the strip shows them by their ids alone.
-    if (routine?.target.images?.length) attached.setImages(routine.target.images.map((id) => ({ id, width: 0, height: 0 })))
+    if (baseline?.target.images?.length) attached.setImages(baseline.target.images.map((id) => ({ id, width: 0, height: 0 })))
     const element = dialog.current
     if (element && !element.open) element.showModal()
     titleInput.current?.focus()
@@ -117,13 +129,54 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const schedule = scheduleFrom(kind, time, days, every, minute)
-  const next = nextOccurrence(schedule, Date.now())
-  const modelId = model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
+  const cronExpression = expression.trim()
+  const previewResult = preview?.expression === cronExpression && preview.rpc === rpc ? preview : null
+  useEffect(() => {
+    if (!rpc || !connected || !cronSupported || kind !== 'cron' || !cronExpression) return
+    let current = true
+    const connection = rpc
+    async function requestPreview() {
+      const started = performance.now()
+      try {
+        const result = await connection.call('routines.previewCron', { expression: cronExpression })
+        if (!current) return
+        setPreview({ expression: cronExpression, rpc: connection, result })
+        const first = result.times[0]
+        if (first !== undefined) {
+          const delay = first - result.checkedAt - (performance.now() - started)
+          timer = setTimeout(() => {
+            setPreview(null)
+            void requestPreview()
+          }, Math.min(2_147_483_647, Math.max(250, delay)))
+        }
+      } catch {
+        if (current) setPreview({ expression: cronExpression, rpc: connection, result: null })
+      }
+    }
+    let timer = setTimeout(() => void requestPreview(), 250)
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [connected, cronSupported, kind, cronExpression, rpc])
+
+  const schedule = scheduleFrom(kind, time, days, every, minute, cronExpression)
+  const next = kind === 'cron' ? null : nextOccurrence(schedule, Date.now())
+  const cronPreview = previewResult?.result
+  const cronTimes = cronPreview?.times.length
+    ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: cronPreview.timeZone })
+    : null
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
+  const agentDefault = agent !== 'auto' ? agentDefaultModelChoice(agent, modelProvider, agentDefaultModels, catalog) : undefined
+  const modelId = model ?? agentDefault?.model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
   const efforts = catalog?.models.find((each) => each.id === modelId)?.efforts ?? []
-  const chosenEffort = effort && efforts.includes(effort) ? effort : null
+  // A saved effort outlives a catalog still on its way, or one that could not be read: the picker
+  // offers nothing then, and dropping it would silently change the rule. Once the catalog answers,
+  // an effort the model no longer takes is left out.
+  const chosenEffort = effort !== null && (!catalog || efforts.includes(effort)) ? effort : null
+  const displayEffort = chosenEffort ?? (!model && agentDefault?.effort && (!catalog || efforts.includes(agentDefault.effort)) ? agentDefault.effort : null)
   const hasPrompt = text.trim() !== '' || attached.images.length > 0
-  const validSchedule = kind === 'manual' || next !== null
+  const validSchedule = kind === 'cron' ? cronSupported && Boolean(cronPreview?.times.length) : kind === 'manual' || next !== null
   // The agent a routine named may have gone since, or become one no routine can run.
   const runnerGone = profileId !== null && profile === null
   // How its run goes with nobody watching: allowed everything, held to reading, or waiting for the user.
@@ -235,9 +288,12 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
               {!profileId && providersSupported && agent !== 'auto' && <ProviderPicker agent={agent} value={modelProvider} disabled={busy} onChange={(value) => { setModelProvider(value); setModel(null); setEffort(null) }} />}
               {!profileId && agent !== 'auto' && optionsSupported && catalog && (
                 <ChatModelPicker
-                  models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+                  models={[
+                    ...(modelId && !catalog.models.some((each) => each.id === modelId) ? [{ value: modelId, label: modelId, description: t('AgentModelPicker.unlisted'), efforts: displayEffort ? [{ value: displayEffort, label: effortLabel(displayEffort) }] : [] }] : []),
+                    ...catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+                  ]}
                   model={modelId}
-                  effort={chosenEffort}
+                  effort={displayEffort}
                   disabled={busy}
                   onModel={(value) => {
                     setModel(value)
@@ -278,7 +334,7 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
 
         <div className="modal-field">
           <span className="modal-label" id={`${ids}-when`}>{t('RoutineEditor.when')}</span>
-          <Segmented labelId={`${ids}-when`} value={kind} options={KIND_OPTIONS} onChange={setKind} />
+          <Segmented labelId={`${ids}-when`} value={kind} options={cronSupported ? KIND_OPTIONS : KIND_OPTIONS.filter((option) => option.value !== 'cron')} onChange={setKind} />
           <div className="routine-editor-when">
             {(kind === 'daily' || kind === 'weekdays' || kind === 'weekly') && (
               <input type="time" className="input routine-editor-time" aria-label={t('RoutineEditor.time')} value={time} onChange={(e) => setTime(e.target.value)} />
@@ -313,6 +369,25 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
                   />
                 })}</label>
               </>
+            )}
+            {kind === 'cron' && (
+              <div className="routine-editor-cron">
+                <input className="input" aria-label={t('RoutineEditor.cronExpression')} aria-describedby={`${ids}-cron-help`}
+                  aria-invalid={Boolean(previewResult && !validSchedule)} value={expression} maxLength={MAX_CRON_LENGTH}
+                  placeholder="0 9 1 * *" spellCheck={false} onChange={(event) => setExpression(event.target.value)} />
+                <span id={`${ids}-cron-help`} className="muted routine-editor-note">{t('RoutineEditor.cronHint')}</span>
+                <div className="routine-editor-note" aria-live="polite">
+                  {cronExpression && !previewResult && <span className="muted">{t('RoutineEditor.cronChecking')}</span>}
+                  {previewResult && !cronPreview && <span className="modal-error">{t('RoutineEditor.cronUnavailable')}</span>}
+                  {cronPreview && !cronTimes && <span className="modal-error">{t('RoutineEditor.cronInvalid')}</span>}
+                  {cronPreview && cronTimes && (
+                    <>
+                      <span className="muted">{t('RoutineEditor.cronNextRuns', { zone: cronPreview.timeZone })}</span>
+                      <ul>{cronPreview.times.map((time) => <li key={time}>{cronTimes.format(time)}</li>)}</ul>
+                    </>
+                  )}
+                </div>
+              </div>
             )}
             <span className="muted routine-editor-note">
               {kind === 'manual' && t('RoutineEditor.runsOnlyWhenYouClickRunNow')}

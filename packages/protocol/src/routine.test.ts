@@ -125,6 +125,23 @@ describe('across a change of clocks', () => {
     expect([after.getDate(), after.getHours(), after.getMinutes()]).toEqual([9, 2, 30])
   })
 
+  it('keeps Cron occurrences ordered and unique when the clocks advance', () => {
+    const schedule = { kind: 'cron', expression: '0,30 2,3 * * *' } as const
+    const first = nextOccurrence(schedule, at(2026, 3, 8, 0))!
+    const second = nextOccurrence(schedule, first)!
+    expect([first, second]).toEqual([at(2026, 3, 8, 3), at(2026, 3, 8, 3, 30)])
+    expect(nextOccurrence(schedule, second)).toBe(at(2026, 3, 9, 2))
+    expect(latestOccurrenceAtOrBefore(schedule, at(2026, 3, 8, 3, 15))).toBe(first)
+  })
+
+  it('uses the first instant for a repeated Cron wall-clock time', () => {
+    const schedule = { kind: 'cron', expression: '30 1 * * *' } as const
+    const first = at(2026, 11, 1, 1, 30)
+    expect(nextOccurrence(schedule, at(2026, 11, 1, 0))).toBe(first)
+    expect(nextOccurrence(schedule, first)).toBe(at(2026, 11, 2, 1, 30))
+    expect(latestOccurrenceAtOrBefore(schedule, first + 3_600_000)).toBe(first)
+  })
+
   it('runs once at a time the fall-back day has twice', () => {
     // 2026-11-01: 02:00 becomes 01:00 again.
     const first = nextOccurrence({ kind: 'daily', time: '01:30' }, at(2026, 11, 1, 0))!
@@ -171,5 +188,44 @@ describe('RoutineList', () => {
     const Before = Routine.extend({ target: z.object({ kind: z.literal('new') }) })
     const list = (routines: unknown[]) => routines.flatMap((each) => { const parsed = Before.safeParse(each); return parsed.success ? [parsed.data.id] : [] })
     expect(list([routine, agents])).toEqual([routine.id])
+  })
+})
+
+describe('Cron routines', () => {
+  const at = (year: number, month: number, day: number, hour = 0, minute = 0) => new Date(year, month - 1, day, hour, minute).getTime()
+  const cron = (expression: string) => ({ kind: 'cron', expression } as const)
+
+  it('finds a monthly run in both directions and excludes the starting instant from the next run', () => {
+    const schedule = cron('0 9 1 * *')
+    expect(nextOccurrence(schedule, at(2026, 12, 1, 9))).toBe(at(2027, 1, 1, 9))
+    expect(latestOccurrenceAtOrBefore(schedule, at(2027, 1, 30))).toBe(at(2027, 1, 1, 9))
+  })
+
+  it('handles month ends and the eight years between leap days at a century boundary', () => {
+    expect(nextOccurrence(cron('0 9 31 * *'), at(2027, 4, 1))).toBe(at(2027, 5, 31, 9))
+    expect(nextOccurrence(cron('0 9 29 FEB *'), at(2096, 2, 29, 9))).toBe(at(2104, 2, 29, 9))
+    expect(latestOccurrenceAtOrBefore(cron('0 9 29 FEB *'), at(2104, 2, 28))).toBe(at(2096, 2, 29, 9))
+  })
+
+  it('keeps scheduling leap days restricted to a weekday across decades', () => {
+    const schedule = cron('0 9 29 2 */7')
+    expect(nextOccurrence(schedule, at(2032, 2, 29, 9))).toBe(at(2060, 2, 29, 9))
+    expect(latestOccurrenceAtOrBefore(schedule, at(2060, 2, 28))).toBe(at(2032, 2, 29, 9))
+  })
+
+  it('accepts lists, ranges, steps, day names and both Sunday numbers', () => {
+    expect(nextOccurrence(cron('5,10-30/10 9 * JAN mon-fri'), at(2027, 1, 1, 9, 10))).toBe(at(2027, 1, 1, 9, 20))
+    expect(nextOccurrence(cron('*/15 9 * * 0,7'), at(2027, 1, 3, 9))).toBe(at(2027, 1, 3, 9, 15))
+  })
+
+  it('matches either restricted day field and honors the other field when one starts with a wildcard', () => {
+    const schedule = cron('0 9 1 * MON')
+    expect(nextOccurrence(schedule, at(2027, 1, 1))).toBe(at(2027, 1, 1, 9))
+    expect(nextOccurrence(schedule, at(2027, 1, 1, 9))).toBe(at(2027, 1, 4, 9))
+    expect(nextOccurrence(cron('0 9 */2 * MON'), at(2027, 1, 1))).toBe(at(2027, 1, 11, 9))
+  })
+
+  it.each(['@daily', '0 0 9 * * *', '60 9 * * *', '0 9 * * 8', '*/0 9 * * *', '0 9 * NOV-FEB *', '0, 9 * * *', '0 9 31 FEB *'])('rejects %s', (expression) => {
+    expect(isValidSchedule(cron(expression))).toBe(false)
   })
 })

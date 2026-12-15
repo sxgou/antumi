@@ -1,10 +1,11 @@
 import { localized, t, tr } from '../i18n'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { BrowserTab, BrowserViewport } from '@antumi/protocol'
-import { ALL_TABS, openUserBrowserTab, selectBrowserTab, useBrowserTabs, useConversationAgents, useConversationNames, useWatchAllBrowser } from '../browser-state'
+import { openUserBrowserTab, selectBrowserTab, useConversationAgents, useConversationNames, useConversationProfiles } from '../browser-state'
 import { perform, useCore } from '../core-store'
 import { canShowNativeBrowser, onBrowserFocused, reportBrowserBounds, showNativeBrowserTab } from '../desktop-bridge'
 import { BookmarksButton, BookmarkStar } from './BrowserBookmarks'
+import { ProfileAvatar } from './AgentAvatar'
 import { ChatPicker } from './ChatPicker'
 import { AgentIcon, ArrowLeftIcon, ArrowRightIcon, CameraIcon, CloseIcon, CustomSizeIcon, FitPanelIcon, GlobeIcon, LaptopIcon, MonitorIcon, PhoneIcon, PlusIcon, RefreshIcon, TabletIcon } from './icons'
 import { Spinner } from './Spinner'
@@ -27,10 +28,12 @@ function tabName(tab: BrowserTab): string {
 // plus for a tab of the user's own after them. The pills share the width and shrink as tabs come,
 // so the plus stays in reach however many there are. A tab a conversation holds leads with its
 // agent's logo rather than the globe, the page keeping the width; which conversation, on hover.
-export function BrowserTabStrip() {
+type BrowserPanelTabs = { scope: string; tabs: readonly BrowserTab[]; selectedId: string | null }
+
+export function BrowserTabStrip({ scope, tabs, selectedId }: BrowserPanelTabs) {
   const ownerName = useConversationNames()
   const ownerAgent = useConversationAgents()
-  const { tabs, selectedId } = useBrowserTabs((s) => s[ALL_TABS]) ?? { tabs: [], selectedId: null }
+  const ownerProfile = useConversationProfiles()
   const strip = useRef<HTMLDivElement>(null)
   // The shown tab is scrolled into the strip when there are more than fit.
   useEffect(() => {
@@ -43,10 +46,11 @@ export function BrowserTabStrip() {
       {tabs.map((each) => {
         const owner = ownerName(each.conversationId)
         const agent = ownerAgent(each.conversationId)
+        const profile = ownerProfile(each.conversationId)
         return (
         <div key={each.id} className="browser-tab" data-tab-id={each.id} data-active={each.id === selectedId || undefined} data-loading={each.loading || undefined}>
-          <button type="button" role="tab" aria-selected={each.id === selectedId} aria-label={owner ? t('BrowserPanel.tabOfConversation', { value1: tabName(each), value2: owner }) : undefined} title={owner ? t('BrowserPanel.tabOwnerTooltip', { value1: owner, value2: each.url }) : each.url} onClick={() => selectBrowserTab(ALL_TABS, each.id)}>
-            <span className="browser-tab-icon" aria-hidden="true">{agent ? <AgentIcon agent={agent} /> : <GlobeIcon />}</span>
+          <button type="button" role="tab" aria-selected={each.id === selectedId} aria-label={owner ? t('BrowserPanel.tabOfConversation', { value1: tabName(each), value2: owner }) : undefined} title={owner ? t('BrowserPanel.tabOwnerTooltip', { value1: owner, value2: each.url }) : each.url} onClick={() => selectBrowserTab(scope, each.id)}>
+            <span className="browser-tab-icon" aria-hidden="true">{profile ? <ProfileAvatar profile={profile} /> : agent ? <AgentIcon agent={agent} /> : <GlobeIcon />}</span>
             <span className="browser-tab-name">{tabName(each)}</span>
           </button>
           <button type="button" className="browser-tab-close" aria-label={t('BrowserPanel.closeTab', { value1: tabName(each) })} onClick={() => void perform((rpc) => rpc.call('browser.closeTab', { tabId: each.id }))}>
@@ -56,7 +60,7 @@ export function BrowserTabStrip() {
         )
       })}
     </div>
-    <button type="button" className="tool-button browser-tab-add" aria-label={t('BrowserPanel.newTab')} data-tooltip={t('BrowserPanel.newTab')} onClick={() => void openUserBrowserTab()}><PlusIcon /></button>
+    <button type="button" className="tool-button browser-tab-add" aria-label={t('BrowserPanel.newTab')} data-tooltip={t('BrowserPanel.newTab')} onClick={() => void openUserBrowserTab(scope)}><PlusIcon /></button>
     </div>
   )
 }
@@ -115,9 +119,15 @@ function NativeStage({ tab }: { tab: BrowserTab }) {
   const [frame, setFrame] = useState<{ width: number; height: number } | null>(null)
   const held = tab.viewport
   useLayoutEffect(() => {
+    if (!canShowNativeBrowser()) return
+    return () => showNativeBrowserTab(null)
+  }, [])
+  useLayoutEffect(() => {
+    showNativeBrowserTab(tab.id)
+  }, [tab.id])
+  useLayoutEffect(() => {
     const element = stage.current
     if (!element || !canShowNativeBrowser()) return
-    showNativeBrowserTab(tab.id)
     let last = ''
     let handle = 0
     let until = 0
@@ -154,9 +164,8 @@ function NativeStage({ tab }: { tab: BrowserTab }) {
       observer.disconnect()
       changes.disconnect()
       for (const name of WAKE_EVENTS) window.removeEventListener(name, wake, { capture: true })
-      showNativeBrowserTab(null)
     }
-  }, [tab.id, held])
+  }, [held])
   return (
     <div ref={stage} className="browser-stage" data-held={held ? '' : undefined}>
       {!canShowNativeBrowser() && <span className="browser-stage-note">{t('BrowserPanel.pagesAreDisplayedInTheAntumiApp')}</span>}
@@ -165,12 +174,9 @@ function NativeStage({ tab }: { tab: BrowserTab }) {
   )
 }
 
-// Every tab there is, the agents' and the user's own: the one chosen shown with the address and
-// the usual buttons, and a word on who is driving. The strip of tabs is the panel's top bar.
-export function BrowserPanel() {
+export function BrowserPanel({ scope, tabs, selectedId }: BrowserPanelTabs) {
   const status = useCore((s) => s.browser)
   const collaboration = useCore((state) => state.rpc?.features.includes('browser-collaboration') ?? false)
-  const { tabs, selectedId } = useWatchAllBrowser()
   const downloads = useBrowserDownloads()
   const tab = tabs.find((each) => each.id === selectedId) ?? null
   const [address, setAddress] = useState('')
@@ -183,6 +189,11 @@ export function BrowserPanel() {
   // What is typed, once it differs from the page, is looked up in the history; Esc puts the list away until the next keystroke.
   const [picked, setPicked] = useState(-1)
   const [dismissed, setDismissed] = useState(false)
+  useLayoutEffect(() => {
+    setEditing(false)
+    setPicked(-1)
+    setDismissed(false)
+  }, [scope, tab?.id])
   const typed = editing && !dismissed && address.trim() !== '' && address !== tab?.url
   const suggestions = useBrowserHistory(address.trim(), ADDRESS_SUGGESTIONS, typed) ?? []
   const suggesting = typed && suggestions.length > 0
@@ -272,7 +283,7 @@ export function BrowserPanel() {
             </button>}
             </div>
           </form>
-          <NativeStage key={tab.id} tab={tab} />
+          <NativeStage tab={tab} />
           <div className="browser-status">
             <span>{tabState(tab, focused)}</span>
             {tab.userDriving && (
@@ -286,8 +297,8 @@ export function BrowserPanel() {
         <div className="browser-empty">
           {/* Downloads outlive the tabs that made them, so the list stays reachable, but only once there is one. */}
           {downloads.length > 0 && <div className="browser-empty-actions"><BrowserDownloadsButton downloads={downloads} /></div>}
-          <p>{t('BrowserPanel.noTabsOpenYet')}</p>
-          <button type="button" className="button" onClick={() => void openUserBrowserTab()}>{t('BrowserPanel.newTab')}</button>
+          <p>{t(tabs.length > 0 ? 'BrowserPanel.noPagesInThisChat' : 'BrowserPanel.noTabsOpenYet')}</p>
+          <button type="button" className="button" onClick={() => void openUserBrowserTab(scope)}>{t('BrowserPanel.newTab')}</button>
           <FrequentPages />
         </div>
       )}

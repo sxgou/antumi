@@ -13,6 +13,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const renameConflict = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && (error.code === 'EPERM' || error.code === 'EEXIST')
 
+function uploadFileName(name: string): string {
+  const base = name.replace(/\\/g, '/').split('/').pop() ?? ''
+  const safe = base.replace(/[\x00-\x1f\x7f<>:"/\\|?*`$]/g, '_').replace(/^\.+/, '').replace(/[. ]+$/g, '').trim()
+  const cleaned = safe || 'file'
+  // A long tail after the last dot is part of the name, not an extension to keep whole.
+  const found = path.extname(cleaned)
+  const extension = found.length <= 16 ? found : ''
+  const stem = extension ? cleaned.slice(0, -extension.length) : cleaned
+  // Short enough that the whole path stays under Windows' 260 characters for the agents reading it.
+  const room = Math.max(1, 100 - Buffer.byteLength(extension))
+  let shortened = ''
+  let used = 0
+  for (const character of stem || 'file') {
+    const bytes = Buffer.byteLength(character)
+    if (used + bytes > room) break
+    shortened += character
+    used += bytes
+  }
+  return (shortened || 'file') + extension
+}
+
 // A stored image as an agent takes it: by path, or by its bytes read when asked for.
 export type AttachmentFile = { id: string; mime: AttachmentInfo['mime']; path: string; read(): Uint8Array }
 
@@ -121,6 +142,20 @@ export class AttachmentStore {
     const file = path.join(dir, `pasted-${createHash('sha256').update(input).digest('hex')}.txt`)
     if (!(await this.isFile(file))) await this.writeOnce(file, input)
     return file
+  }
+
+  // A file the user picked for this conversation, kept under its folder so its agent may read it.
+  async putFile(conversationId: string, name: string, input: Uint8Array): Promise<{ path: string; size: number }> {
+    if (input.byteLength > MAX_ATTACHMENT_BYTES) {
+      throw new Rejection('attachment-too-large', `files are limited to ${MAX_ATTACHMENT_BYTES} bytes`)
+    }
+    const dir = path.join(this.pastedTextDir(conversationId), 'uploads')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const hash = createHash('sha256').update(input).digest('hex').slice(0, 16)
+    const file = path.join(dir, `${hash}-${uploadFileName(name)}`)
+    if (!(await this.isFile(file))) await this.writeOnce(file, input)
+    else await utimes(file, new Date(), new Date())
+    return { path: file, size: input.byteLength }
   }
 
   async putDiscussionText(input: Uint8Array): Promise<string> {

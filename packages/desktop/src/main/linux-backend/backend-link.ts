@@ -17,6 +17,7 @@ export type BackendLinkOptions = {
   // Whether the helper also connects to any host and port from there, for the built-in browser.
   connects?: boolean
   log?: (line: string) => void
+  onError?: (detail: string | null) => void
   // How long after the helper went before it is started again; doubles up to a minute.
   retryMs?: number
 }
@@ -57,6 +58,7 @@ export class BackendLink {
       child = this.target.spawn([this.place.node, `${this.place.dir}/backend-tunnel.mjs`])
     } catch (error) {
       log(`[antumi] the ${label} tunnel did not start: ${String(error)}`)
+      this.options.onError?.(String(error))
       this.again(run)
       return false
     }
@@ -83,9 +85,13 @@ export class BackendLink {
       }
       this.link = link
       this.failures = 0
+      this.options.onError?.(null)
       void link.closed.then((reason) => {
         if (run !== this.run) return
-        if (reason) log(`[antumi] the ${label} tunnel broke: ${reason.message}`)
+        if (reason) {
+          log(`[antumi] the ${label} tunnel broke: ${reason.message}`)
+          this.options.onError?.(reason.message)
+        }
         this.drop()
         this.again(run)
       })
@@ -93,6 +99,7 @@ export class BackendLink {
     } catch (error) {
       if (run !== this.run) return false
       log(`[antumi] the ${label} tunnel did not come up: ${String(error)}`)
+      this.options.onError?.(String(error))
       this.drop()
       this.again(run)
       return false

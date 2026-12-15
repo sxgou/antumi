@@ -18,10 +18,19 @@ export const BackendLocation = z.discriminatedUnion('kind', [
 ])
 export type BackendLocation = z.infer<typeof BackendLocation>
 
+// Two names of the same place: this machine, one distro, or one ssh destination.
+export function sameLocation(a: BackendLocation, b: BackendLocation): boolean {
+  if (a.kind === 'local' || b.kind === 'local') return a.kind === b.kind
+  if (a.kind === 'ssh' || b.kind === 'ssh') return a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host
+  return a.distro === b.distro
+}
+
 // A server the user kept in the runtime location picker, with the shared-storage consent it was
 // last used with, so switching back to it needs no new prompt.
 export const SavedSshServer = z.object({
   host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  // What the user calls it in the picker, in place of the ssh destination.
+  name: z.string().trim().max(60).optional(),
   allowSharedStorage: z.boolean().optional()
 })
 export type SavedSshServer = z.infer<typeof SavedSshServer>
@@ -29,6 +38,7 @@ export type SavedSshServer = z.infer<typeof SavedSshServer>
 // The renderer asking main to keep or forget a server; saving does not change the running backend.
 export const SaveBackendServer = z.object({
   host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  name: z.string().trim().max(60).optional(),
   allowSharedStorage: z.boolean().optional(),
   saved: z.boolean()
 })
@@ -83,6 +93,18 @@ export const SshBackendProblem = z.discriminatedUnion('kind', [
   ...LinuxBackendProblem.options
 ])
 export type SshBackendProblem = z.infer<typeof SshBackendProblem>
+
+const SshStartupStage = z.enum(['probe', 'node', 'managed-node', 'local-node', 'send-node', 'backend', 'install', 'core', 'tunnel', 'connect'])
+export type SshStartupStage = z.infer<typeof SshStartupStage>
+const SshStartupStep = z.object({ stage: SshStartupStage, at: z.number() })
+
+export const SshStartupProgress = z.object({
+  host: z.string(),
+  steps: z.tuple([SshStartupStep]).rest(SshStartupStep),
+  failure: z.object({ problem: SshBackendProblem, at: z.number(), fellBack: z.boolean() }).nullable(),
+  tunnelError: z.string().nullable()
+})
+export type SshStartupProgress = z.infer<typeof SshStartupProgress>
 
 export type BackendProblem = WslBackendProblem | SshBackendProblem
 

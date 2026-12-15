@@ -14,12 +14,14 @@ const state = (conversations: Conversation[], unseen: string[] = []): Snapshot =
 })
 
 describe('petMood', () => {
-  it('points at input first, then failures, then running work', () => {
+  it('points at input first, then running work, then undismissed failures', () => {
     const running = chat('running', { chat: { turn: 'running' } })
     const failed = chat('failed', { sessionId: null, lastExit: { code: 1, at: 2 } })
     const awaiting = chat('waiting', { chat: { turn: 'awaiting' } })
     expect(petMood(state([running, failed, awaiting]))).toMatchObject({ mood: 'waiting', attention: { target: { id: 'waiting' } } })
-    expect(petMood(state([running, failed]))).toMatchObject({ mood: 'failed', attention: { target: { id: 'failed' } } })
+    expect(petMood(state([running, failed]))).toEqual({ mood: 'running', attention: null })
+    expect(petMood(state([failed]))).toMatchObject({ mood: 'failed', attention: { target: { id: 'failed' } } })
+    expect(petMood(state([failed]), new Set(['crash:failed:2:1']))).toEqual({ mood: 'idle', attention: null })
     expect(petMood(state([running]))).toEqual({ mood: 'running', attention: null })
   })
   it('shows review only until finished work has been seen', () => {

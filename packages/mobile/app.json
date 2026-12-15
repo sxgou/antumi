@@ -3,12 +3,12 @@
     "name": "Antumi",
     "slug": "antumi",
     "scheme": "antumi",
-    "version": "0.1.15",
+    "version": "0.2.3",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.antumi.mobile",
-      "versionCode": 16,
+      "versionCode": 21,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.USE_BIOMETRIC"
@@ -28,7 +28,12 @@
     },
     "ios": {
       "bundleIdentifier": "app.antumi.mobile",
+      "buildNumber": "1",
       "infoPlist": {
+        "CFBundleLocalizations": ["en", "zh-Hans"],
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        },
         "NSLocalNetworkUsageDescription": "Antumi connects to the computer you paired on your local network.",
         "NSCameraUsageDescription": "Antumi scans the pairing code your computer shows.",
         "NSFaceIDUsageDescription": "Antumi can ask for Face ID when it opens.",

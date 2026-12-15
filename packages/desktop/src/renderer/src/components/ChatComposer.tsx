@@ -5,9 +5,11 @@ import { mergeComposerImages } from '../browser-context'
 import { getLocale, t, tr } from '../i18n'
 import { HelperStartOptions } from './HelperModelPicker'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type { EditorView } from '@codemirror/view'
 import { hasReadOnlyFence, chatReferencesIn, chatReferencesFor, hasLeadingChatReference, commandOf, type ChatReference, agentDescriptor, canReuseConversation, channelPlatform, isLocked, type ChatImage, type ChatItem, type ChatQueued, type Conversation, type SavedChatCommand } from '@antumi/protocol'
 import { perform, useChatImagesSupported, useChatOptionsSupported, useCore, useFileMentionsSupported, usePastedTextSupported, useScheduleImagesSupported, useSchedulesSupported } from '../core-store'
 import { useComposerFiles } from '../composer-files'
+import { useComposerHistory } from '../composer-history'
 import { agentEntries, antumiEntries, commandQuery, expandPrompt, isAgentCommand, takesArguments } from '../chat-commands'
 import { useAgentCommands } from '../agent-command-catalog'
 import { composeMessage, parseQuotes, readQuotes, removeQuote, replaceQuotes, setQuoteNote, setQuotes, useQuotes, type ChatQuote } from '../chat-quotes'
@@ -81,8 +83,8 @@ export function mergeImages(first: readonly ChatImage[], second: readonly ChatIm
 type StateItem = Extract<ChatItem, { kind: 'state' }>
 
 // A waiting message as its row reads it: what the user wrote, and how many passages it quotes.
-function queuedText(text: string): string {
-  const { quotes, body } = parseQuotes(text)
+export function queuedText(entry: Pick<ChatQueued, 'text' | 'references'>): string {
+  const { quotes, body } = parseQuotes(readMentionedText(entry.text, entry.references).text)
   const quoted = quotes.length ? t('ChatComposer.quotes', { value1: quotes.length }) : ''
   return `${quoted}${body}` || t('ChatComposer.imagesOnly')
 }
@@ -180,7 +182,7 @@ function QueuedRow({ entry, index, count, pending, now, onMove, onEdit, onReleas
   return (
     <>
       {index >= 0 && <span className="chat-queued-index">{index + 1}.</span>}
-      <span className="chat-queued-text" title={entry.text}>{queuedText(entry.text)}</span>
+      <span className="chat-queued-text" title={readMentionedText(entry.text, entry.references).text}>{queuedText(entry)}</span>
       {entry.images.length > 0 && <span className="chat-queued-images">{tr('ChatComposer.images', { value1: entry.images.length })}</span>}
       {!pending && <span className="chat-queued-actions">
         {onMove && count !== undefined && count > 1 && <>
@@ -230,7 +232,7 @@ function QueuedList({ queue, pending, held, now, ...actions }: {
       <div className="chat-queue-head">
         <button type="button" className="chat-queue-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="chat-queue-label">{held ? t('ChatComposer.unsentMessages', { value1: queue.length }) : t('ChatComposer.queuedMessages', { value1: queue.length })}</span>
-          {!open && first && <span className="chat-queue-next">{tr('ChatComposer.next', { value1: <span>{queuedText(first.text)}</span> })}</span>}
+          {!open && first && <span className="chat-queue-next">{tr('ChatComposer.next', { value1: <span>{queuedText(first)}</span> })}</span>}
           <span className="chat-tool-chevron" aria-hidden="true"><ChevronDownIcon /></span>
         </button>
         {held && first && <button type="button" className="link-button" onClick={() => actions.onRelease(first.ref)}>{t('ChatComposer.resumeSendingTheFirstMessage')}</button>}
@@ -401,8 +403,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const { id } = conversation
   const initialMessage = useInitialMessages((messages) => messages[id])
   const surface = useChatSurface()
-  const { value, setText, setValue, attached, quotes } = input
-  const { text } = value
+  const { value: draftValue, setText, setValue, attached, quotes } = input
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const deliveries = useChatDeliveries((messages) => messages[id] ?? NO_DELIVERIES)
@@ -447,13 +448,25 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const starting = Boolean(conversation.starting) || (stopped && busy) || initialBlocksInput || preparing !== null
   // Keep the editor writable while a process starts or restarts (e.g. bypass switch); only sending waits.
   const inputReadOnly = initialBlocksInput || preparing !== null
-  const mentionMenu = useChatMentionMenu({ conversationId: conversation.id, value, setText, setValue, roots: conversation.projectPaths, cwd: conversation.workspacePath, agent: conversation.agent })
+  const editorRef = useRef<EditorView | null>(null)
   const voice = useVoiceInput({
-    input: mentionMenu.inputProps.input,
+    input: editorRef,
     setText,
     disabled: hidden || inputReadOnly,
     hidden: hidden || dockHidden,
     resetKey: id
+  })
+  const inputHistory = useComposerHistory({
+    conversationId: id,
+    input: editorRef,
+    draft: draftValue,
+    disabled: hidden || Boolean(editing) || inputReadOnly || voice.active
+  })
+  const { value } = inputHistory
+  const { text } = value
+  const mentionMenu = useChatMentionMenu({
+    conversationId: conversation.id, value, setText, setValue, roots: conversation.projectPaths,
+    cwd: conversation.workspacePath, agent: conversation.agent, input: editorRef, suppressed: inputHistory.browsing
   })
   const files = useComposerFiles({
     conversationId: id, cwd: conversation.workspacePath, input: mentionMenu.inputProps.input, setValue, addImages: attached.add,
@@ -487,7 +500,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const discoverable = commandDiscoverySupported && surface.inspector === 'conversation' && !conversation.taskId && !conversation.discussionId && !isLocked(conversation)
   const discoveredCommands = useAgentCommands(
     discoverable ? { id } : null,
-    stopped && !starting && !handingOff && commandQuery(text, mentionMenu.caret, value.mentions) !== null,
+    stopped && !starting && !handingOff && !inputHistory.browsing && commandQuery(text, mentionMenu.caret, value.mentions) !== null,
     JSON.stringify([conversation.agent, conversation.projectPaths, conversation.workspacePath, conversation.profile, conversation.chatOptions?.account, conversation.modelProvider])
   )
   // What the last run offered stays on offer until a read of the agent as it is now comes back.
@@ -508,6 +521,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
     agentLabel: agentLabel(conversation.agent),
     input: mentionMenu.inputProps.input,
     loading: discoveredCommands.loading,
+    suppressed: inputHistory.browsing,
     sendCommand: (command) => void send(false, command)
   })
   const shouldQuote = (message: string, startsWithReference: boolean, entries = commandEntries) =>
@@ -564,6 +578,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
       const composed = quoting ? composeMessage(quotes, message) : message.trim()
       const clear = () => {
         if (refreshCommands && composerDraft(id) !== draft) return
+        inputHistory.reset()
         setText('')
         attached.setImages([])
         if (quoting) setQuotes(id, [])
@@ -633,6 +648,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
     const went = await sendToNewConversation(conversation, composed, attached.images, messageReferences(writtenMessage, composed))
     setBusy(false)
     if (!went) return
+    inputHistory.reset()
     setText('')
     attached.setImages([])
     if (quoting) setQuotes(id, [])
@@ -647,6 +663,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
     const message = quoting ? composeMessage(quotes, written) : written.trim()
     try {
       if (await handoff.send(message, messageReferences(writtenMessage, message))) {
+        inputHistory.reset()
         setText('')
         attached.setImages([])
         if (quoting) setQuotes(id, [])
@@ -722,7 +739,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
       {!hidden && queuedEdits.map((entry) => (
         <button key={entry.ref} type="button" className="button ghost chat-queued-recover" disabled={!queueEditRpc || Boolean(editing)} onClick={() => {
           void recoverQueuedEdit(id, entry.ref).then((restored) => { if (restored) mentionMenu.inputProps.input.current?.focus() })
-        }}>{t('ChatDelivery.recoverQueuedEdit', { message: queuedText(entry.text) })}</button>
+        }}>{t('ChatDelivery.recoverQueuedEdit', { message: queuedText(entry) })}</button>
       ))}
       {!hidden && commandMenu.menu}
       {!hidden && mentionMenu.menu}
@@ -753,7 +770,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
           if (!event.defaultPrevented && imagesSupported && !inputReadOnly) attached.handlers.onPaste(event)
         }}
         onKeyDownCapture={(event) => {
-          if (recordingShortcut() || event.defaultPrevented || voice.onKeyDown(event) || commandMenu.onKeyDown(event) || mentionMenu.onKeyDown(event)) return
+          if (recordingShortcut() || event.defaultPrevented || voice.onKeyDown(event) || commandMenu.onKeyDown(event) || mentionMenu.onKeyDown(event) || inputHistory.onKeyDown(event)) return
           if (handingOff && (steersMessage(event) || sendsMessage(event))) {
             event.preventDefault()
             void handOff()
@@ -819,6 +836,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
                   : surface.sendBlocker ?? null
             }
             onScheduled={() => {
+              inputHistory.reset()
               setText('')
               setQuotes(id, [])
               attached.setImages([])

@@ -55,6 +55,10 @@ export class AttachmentUploads {
     return this.store.put(this.take(owner, uploadId))
   }
 
+  async commitFile(owner: UploadOwner, uploadId: string, conversationId: string, name: string): Promise<{ path: string; size: number }> {
+    return this.store.putFile(conversationId, name, this.take(owner, uploadId))
+  }
+
   // The upload as a long paste for the conversation's agent: the path it reads it at.
   async commitText(owner: UploadOwner, uploadId: string, conversationId: string): Promise<string> {
     return this.store.putText(conversationId, this.take(owner, uploadId))

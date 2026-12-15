@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { SQUAD_TOOL_NAMES, type RpcConnection, type SquadRun } from '@antumi/protocol'
+import { mcpInputSchema } from './mcp-schema'
 
 const argumentsFor = {
   roster: z.object({}),
@@ -18,7 +19,7 @@ export function squadToolsOverCore(withCore: <T>(action: (rpc: RpcConnection) =>
     spec: {
       name: SQUAD_TOOL_NAMES[kind],
       description: descriptions[kind],
-      inputSchema: z.toJSONSchema(argumentsFor[kind]),
+      inputSchema: mcpInputSchema(argumentsFor[kind]),
       annotations: { readOnlyHint: kind === 'roster', destructiveHint: false, idempotentHint: kind === 'roster', openWorldHint: false }
     },
     run: async (raw: Record<string, unknown>) => {

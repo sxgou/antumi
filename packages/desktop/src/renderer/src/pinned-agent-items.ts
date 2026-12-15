@@ -1,8 +1,7 @@
-import type { AgentProfile, Conversation } from '@antumi/protocol'
+import type { AgentProfile, Conversation, ConversationSort as SortBy } from '@antumi/protocol'
 import { arrangeItems, itemArchived, sortItems, type ListItem } from './conversation-list-items'
 import type { Preferences } from './preferences'
 
-type SortBy = Preferences['conversationSort']
 type Kinds = Preferences['conversationKinds']
 
 // The saved agent a row runs as: a conversation held as it, or a task given to it. A task given to

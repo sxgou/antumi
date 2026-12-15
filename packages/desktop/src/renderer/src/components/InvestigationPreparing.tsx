@@ -22,8 +22,10 @@ export function InvestigationPreparing({ conversation }: { conversation: Convers
     }
     return (
       <div className="chat-initial-error chat-notice" data-level="error" role="alert">
-        <span title={preparing.error}>{t('InvestigationPreparing.failed', { key, error: preparingError(preparing) })}</span>
-        <button type="button" className="button ghost" disabled={!rpc || retrying} onClick={() => void retry()}>{t('ChatContextMenu.retry')}</button>
+        <span className="chat-initial-error-text" title={preparing.error}>{t('InvestigationPreparing.failed', { key, error: preparingError(preparing) })}</span>
+        <div className="chat-initial-error-actions">
+          <button type="button" className="button ghost" disabled={!rpc || retrying} onClick={() => void retry()}>{t('ChatContextMenu.retry')}</button>
+        </div>
       </div>
     )
   }

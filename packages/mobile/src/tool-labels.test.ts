@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_CALL_TOOLS, MANAGEMENT_TOOLS, PULL_REQUEST_TOOLS, SQUAD_TOOL_NAMES, agentDescriptor, shouldShowTurnPerformance, type ChatItem } from '@antumi/protocol'
+import { AGENT_CALL_TOOLS, MANAGEMENT_TOOLS, PULL_REQUEST_TOOLS, SQUAD_TOOL_NAMES, agentDescriptor, antigravityProviderError, shouldShowTurnPerformance, type ChatItem } from '@antumi/protocol'
 import { readableNotice, turnMetricValues, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from './chat-text'
-import { fill, strings } from './i18n'
+import { fill, locale, strings } from './i18n'
 import { runSummary, toolDetail, toolLabel } from './tool-labels'
 
 // In whichever language the test machine runs: the words come from strings, the logic is checked.
@@ -27,7 +27,7 @@ describe('naming tool calls as the computer does', () => {
     const run = [{ name: 'Read' }, { name: 'Bash' }, { name: 'Read' }, { name: 'Grep' }, { name: 'TodoWrite' }]
     expect(runSummary(run)).toBe([
       fill(strings.runReadFiles, { count: 2 }), fill(strings.runCommands, { count: 1 }), fill(strings.runSearched, { count: 1 }),
-      fill(strings.runTimes, { label: strings.toolNames.toDos, count: 1 })
+      fill(strings.runTimes, { label: strings.toolNames.updateSteps, count: 1 })
     ].join(strings.listSeparator))
   })
 })
@@ -59,6 +59,8 @@ describe('the chat’s own lines', () => {
 
   it('reads Claude’s epoch reset time as a clock time', () => {
     expect(readableNotice('Claude AI usage limit reached|1700000000')).not.toContain('1700000000')
+    expect(readableNotice('Agent execution error: trajectory converted to zero chat messages'))
+      .toBe(antigravityProviderError('Agent execution error: trajectory converted to zero chat messages', locale === 'zh' ? 'zh-CN' : 'en')?.summary)
     expect(readableNotice('plain words')).toBe('plain words')
   })
 
@@ -84,15 +86,16 @@ describe('the chat’s own lines', () => {
     const codexMulti = turn({
       durationMs: 6000,
       requests: [
-        { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null },
-        { startedAt: null, firstTextAt: 3650, streamEndedAt: 4650, outputTokens: 84 }
+        { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null, reportedOutputTokens: 20, tpsUnavailable: 'tool-only' },
+        { startedAt: null, firstTextAt: 3650, streamEndedAt: 4650, outputTokens: 84, reportedOutputTokens: 104 }
       ]
     })
-    expect(turnPerformanceText(codexMulti, codexCap)).toBe(fill(strings.turnTps, { value: '84.0 tokens/s' }))
-    expect(turnMetricValues(codexMulti, codexCap)).toEqual([{ metric: 'tps', value: '84.0 tokens/s' }])
+    const speedWithCoverage = `84.0 tokens/s · ${fill(strings.turnTpsCoverage, { measured: 1, total: 2 })}`
+    expect(turnPerformanceText(codexMulti, codexCap)).toBe(fill(strings.turnTps, { value: speedWithCoverage }))
+    expect(turnMetricValues(codexMulti, codexCap)).toEqual([{ metric: 'tps', value: speedWithCoverage }])
     expect(turnRequestLines(codexMulti, codexCap)).toEqual([
-      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTps, { value: strings.noMetricData })}`,
-      `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })}`
+      `${fill(strings.turnRequestItem, { index: 1 })} · ${strings.tpsToolOnly} · ${fill(strings.requestOutputTokens, { count: 20 })}`,
+      `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })} · ${fill(strings.requestOutputTokens, { count: 104 })}`
     ])
 
     const claudeMulti = turn({
@@ -104,11 +107,11 @@ describe('the chat’s own lines', () => {
     })
     expect(turnPerformanceText(claudeMulti, claudeCap)).toBe([
       fill(strings.turnTtfb, { value: '650 ms' }),
-      fill(strings.turnTps, { value: '84.0 tokens/s' })
+      fill(strings.turnTps, { value: speedWithCoverage })
     ].join(' · '))
-    expect(turnMetricValues(claudeMulti, claudeCap)).toEqual([{ metric: 'ttfb', value: '650 ms' }, { metric: 'tps', value: '84.0 tokens/s' }])
+    expect(turnMetricValues(claudeMulti, claudeCap)).toEqual([{ metric: 'ttfb', value: '650 ms' }, { metric: 'tps', value: speedWithCoverage }])
     expect(turnRequestLines(claudeMulti, claudeCap)).toEqual([
-      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTtfb, { value: strings.noMetricData })} · ${fill(strings.turnTps, { value: strings.noMetricData })}`,
+      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTtfb, { value: strings.noMetricData })} · ${fill(strings.turnTps, { value: strings.noTpsData })}`,
       `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTtfb, { value: '650 ms' })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })}`
     ])
   })

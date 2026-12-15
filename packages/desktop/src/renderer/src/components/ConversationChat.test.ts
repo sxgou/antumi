@@ -9,6 +9,7 @@ import { useInitialMessages } from '../initial-messages'
 import { keepChatDelivery, useChatDeliveries } from '../chat-deliveries'
 import { EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { ConversationChat } from './ConversationChat'
+import { dismissConversationFailure, resetDismissedPetFailures } from '../pet-dismissed-failures'
 import { readOnlySurface } from './chat-surface'
 import { ManagedComposer } from './ManagedComposer'
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   useChat.setState({ [conversation.id]: { items: [first, next], before: null } }, true)
   useInitialMessages.setState({}, true)
   useChatDeliveries.setState({}, true)
+  resetDismissedPetFailures()
 })
 
 describe('a conversation locked down for a chat platform', () => {
@@ -243,7 +245,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     // The action bar's trigger shows only once styles.css folds the metrics for a narrow chat.
     expect(html).toContain('1 次请求')
     expect(html).toContain('data-collapsible="true"')
-    expect(html).not.toContain('data-multiple')
+    expect(html).not.toContain('data-details')
   })
 
   it('renders multi-request trigger in turn changes rollup and omits metrics in compact helper variant', () => {
@@ -266,7 +268,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     useChat.setState({ [conversation.id]: { items, before: null } }, true)
     const html = render()
     expect(html).toContain('首字耗时 420 ms')
-    expect(html).toContain('输出速度 50.0 tokens/s')
+    expect(html).toContain('正文输出速度 50.0 tokens/s · 1/2 次可测速')
     expect(html).toContain('2 次请求')
 
     const compactHtml = renderToStaticMarkup(createElement(ConversationChat, { conversation, variant: 'compact' }))
@@ -296,7 +298,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     useChat.setState({ [conversation.id]: { items: partialItems, before: null } }, true)
     const partialHtml = render()
     expect(partialHtml).toContain('首字耗时 1.3 秒')
-    expect(partialHtml).toContain('输出速度 暂无数据')
+    expect(partialHtml).toContain('正文输出速度 暂无测速数据')
     expect(partialHtml).not.toContain('0.0 tokens/s')
   })
 
@@ -340,5 +342,47 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     const html = render()
     expect(html).not.toContain('首字耗时')
     expect(html).not.toContain('输出速度')
+  })
+})
+
+describe('unexpected exit recovery notice', () => {
+  const crashed: Conversation = {
+    ...conversation,
+    source: undefined,
+    agent: 'workbuddy',
+    projectPaths: [],
+    managedWorkspace: true,
+    sessionId: null,
+    lastExit: { code: 1, at: 500 }
+  }
+
+  it('offers restart, archive and dismiss actions on a crashed conversation and hides once dismissed', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['conversation-archive'], close() {}, closed: Promise.resolve() }
+    useCore.setState({ rpc })
+
+    const html = render(crashed)
+    expect(html).toContain('chat-exit-notice')
+    expect(html).toContain('Agent 异常退出（code 1）')
+    expect(html).toContain('>重新启动</button>')
+    expect(html).toContain('>归档</button>')
+    expect(html).toContain('>忽略</button>')
+
+    dismissConversationFailure(crashed)
+    expect(render(crashed)).not.toContain('chat-exit-notice')
+
+    // A later crash with a newer exit timestamp shows the notice again.
+    expect(render({ ...crashed, lastExit: { code: 2, at: 900 } })).toContain('Agent 异常退出（code 2）')
+  })
+
+  it('stays hidden for normal exits, archived chats, compact helper views and locked channel chats', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['conversation-archive'], close() {}, closed: Promise.resolve() }
+    useCore.setState({ rpc })
+
+    expect(render({ ...crashed, lastExit: { code: 0, at: 500 } })).not.toContain('chat-exit-notice')
+    expect(render({ ...crashed, archivedAt: 600 })).not.toContain('chat-exit-notice')
+    expect(render({ ...crashed, discussionId: '33333333-3333-4333-8333-333333333333' })).not.toContain('chat-exit-notice')
+    expect(renderToStaticMarkup(createElement(ConversationChat, { conversation: crashed, variant: 'compact' }))).not.toContain('chat-exit-notice')
+    const locked = { ...crashed, channel: { channelId: '22222222-2222-4222-8222-222222222222', platform: 'feishu' as const, asker: 'ou_1', place: 'oc_1' } }
+    expect(renderToStaticMarkup(createElement(ConversationChat, { conversation: locked, surface: readOnlySurface(locked) }))).not.toContain('chat-exit-notice')
   })
 })

@@ -77,7 +77,7 @@ describe('a chat invoking a team', () => {
       else if (event.event === 'exit') chats.handleExit(event.sessionId, event.exitCode)
       else chats.handleStderr(event.sessionId, event.data)
     }
-    squad = squads.create({ name: 'Delivery', leaderId: '11111111-1111-4111-8111-111111111111', members: [
+    squad = await squads.create({ name: 'Delivery', leaderId: '11111111-1111-4111-8111-111111111111', members: [
       { id: '11111111-1111-4111-8111-111111111111', name: 'Leader', agent: 'claude', capability: 'readOnly' },
       { id: '22222222-2222-4222-8222-222222222222', name: 'Developer', agent: 'claude', capability: 'develop' }
     ] })
@@ -94,12 +94,13 @@ describe('a chat invoking a team', () => {
       legacyStore.update(squad.id, { ...squad, members: squad.members.map((member) =>
         member.id === squad.leaderId ? { ...member, agent: 'gemini' } : member) })
     } finally { legacyStore.close() }
-    expect(calls.targets(parentId)).toEqual([expect.objectContaining({ reason: null, permissionMode: 'acceptEdits' })])
+    // The caller's own mode: each developer takes it as far as its agent goes.
+    expect(calls.targets(parentId)).toEqual([expect.objectContaining({ reason: null, permissionMode: 'auto' })])
   })
 
   it('creates one linked task, freezes the roster and starts from the actual caller commit', async () => {
     const call = await dispatch()
-    squads.update(squad.id, { ...squad, name: 'Edited' })
+    await squads.update(squad.id, { ...squad, name: 'Edited' })
     expect((await dispatch()).id).toBe(call.id)
     await expect(calls.dispatch(parentId, squad.id, 'Different work', 'feature-1')).rejects.toMatchObject({ reason: 'invalid-params' })
     await waitFor(() => store.get(call.id).state === 'running')
@@ -203,6 +204,24 @@ describe('a chat invoking a team', () => {
     calls.tick()
     await calls.reconcile()
     expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('acceptEdits')
+  })
+  it('leaves a developer with a mode of its own in it as the calling conversation switches', async () => {
+    squad = await squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.capability === 'develop' ? { ...member, permissionMode: 'ask' } : member) })
+    const call = await dispatch()
+    await waitFor(() => store.get(call.id).state === 'running')
+    const run = () => squads.runs(call.taskId)[0]!
+    expect(run()).toMatchObject({ permissionMode: call.permissionMode, memberModes: { [squad.members[1]!.id]: 'ask' } })
+    const leader = chats.get(run().leaderConversationId!)
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Implement the feature', 'develop')
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => run().works[0]?.state === 'running')
+    const developer = run().works[0]!.conversationId!
+    expect(chats.get(developer).chatOptions?.permissionMode).toBe('ask')
+
+    await chats.setOption(parentId, 'permissionMode', 'acceptEdits')
+    await waitFor(() => run().permissionMode === 'acceptEdits')
+    expect(run().memberModes).toEqual({ [squad.members[1]!.id]: 'ask' })
+    expect(chats.get(developer).chatOptions?.permissionMode).toBe('ask')
   })
   it('says which conversation called the team, and who of the team waits on the user, as that changes', async () => {
     const call = await dispatch()
@@ -368,6 +387,37 @@ describe('a chat invoking a team', () => {
     git(repo, 'merge', '--ff-only', store.get(call.id).outcomes[0]!.outcome.head!)
     expect(readFileSync(path.join(repo, 'result.txt'), 'utf8')).toBe('implemented')
     expect(taskService.get(task.id).status).toBe('review')
+    await squads.complete(task.id)
+    await calls.reconcile()
+    expect(store.get(call.id)).toMatchObject({ completed: true, version: 1 })
+    expect(calls.deliverySource().pending(parentId)).toEqual([])
+  })
+  it('reports manual completion after continuing a reviewed team, without replaying the old result', async () => {
+    const call = await dispatch()
+    await waitFor(() => store.get(call.id).state === 'running')
+    const run = squads.runs(call.taskId)[0]!
+    const leader = run.leaderConversationId!
+    await squads.finish(leader, 'First delivery')
+    daemon.emit(chats.get(leader).sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'done', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => store.get(call.id).state === 'review')
+    calls.list(parentId, true)
+    await squads.resume(call.taskId)
+    await waitFor(() => store.get(call.id).state !== 'review')
+    await squads.complete(call.taskId)
+    expect(taskService.get(call.taskId).status).toBe('done')
+    await calls.reconcile()
+    expect(calls.deliverySource().pending(parentId)).toMatchObject([{ version: 2, body: { state: 'completed', result: '用户已将团队任务标为完成。', outcomes: [] } }])
+    expect(told.some((entry) => entry.state === 'cancelled')).toBe(false)
+    calls.list(parentId, true)
+    await calls.reconcile()
+    expect(calls.deliverySource().pending(parentId)).toEqual([])
+  })
+  it('still reports cancellation when the user cancels a team task', async () => {
+    const call = await dispatch()
+    await waitFor(() => store.get(call.id).state === 'running')
+    await taskService.cancel(call.taskId, 'stop')
+    await calls.reconcile()
+    expect(calls.deliverySource().pending(parentId)).toMatchObject([{ body: { state: 'cancelled' } }])
   })
   it('keeps the team task alive when the source conversation is archived or deleted', async () => {
     const call = await dispatch()
@@ -380,7 +430,7 @@ describe('a chat invoking a team', () => {
   })
   it('names the conversation that called a team, so what its saved agents note down is held as that conversation\'s would be', async () => {
     const reviewer = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'readOnly' })
-    const led = squads.create({ name: 'Led', leaderId: '33333333-3333-4333-8333-333333333333', members: [
+    const led = await squads.create({ name: 'Led', leaderId: '33333333-3333-4333-8333-333333333333', members: [
       { id: '33333333-3333-4333-8333-333333333333', name: 'Lead reviewer', agent: 'claude', capability: 'readOnly', profileId: reviewer.id },
       { id: '44444444-4444-4444-8444-444444444444', name: 'Builder', agent: 'claude', capability: 'develop' }
     ] })

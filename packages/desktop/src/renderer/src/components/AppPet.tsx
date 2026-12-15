@@ -12,7 +12,8 @@ import {
 } from '../core-store'
 import { pickFolder } from '../desktop-bridge'
 import { useLocale } from '../i18n'
-import { computeInAppOverlayBounds, deriveCompanionState, selectDesktopPetPendingRequests } from '../pet-companion-state'
+import { computeInAppOverlayBounds, deriveCompanionState, selectDesktopPetPendingRequests, shouldClearFailedNotice } from '../pet-companion-state'
+import { dismissPetFailures, useDismissedPetFailures } from '../pet-dismissed-failures'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import type { Spot } from '../pet-path'
 import { playPetSound } from '../pet-sound'
@@ -83,6 +84,7 @@ export function AppPet() {
   const squadRuns = useCore((s) => s.squadRuns)
   const agentProfiles = useCore((s) => s.agentProfiles)
   const workFailure = useCore((s) => s.workFailure)
+  const dismissedFailures = useDismissedPetFailures((s) => s.keys)
   const locale = useLocale((s) => s.locale)
   const reduced = useReducedMotion()
 
@@ -177,8 +179,8 @@ export function AppPet() {
     [tasks, conversations, unseen, squadRuns, agentProfiles, workFailure]
   )
   const summary = useMemo(
-    () => (activeInApp ? deriveCompanionState(snapshot, dismissedRequests) : null),
-    [activeInApp, snapshot, dismissedRequests, locale]
+    () => (activeInApp ? deriveCompanionState(snapshot, dismissedRequests, dismissedFailures) : null),
+    [activeInApp, snapshot, dismissedRequests, dismissedFailures, locale]
   )
   const allPendingSummary = useMemo(
     () => (activeInApp ? deriveCompanionState(snapshot) : null),
@@ -243,6 +245,10 @@ export function AppPet() {
     }
   }, [permissionVisible, notice, activePermissionQueue])
 
+  useEffect(() => {
+    if (shouldClearFailedNotice(snapshot, dismissedFailures, notice)) setNotice(null)
+  }, [snapshot, dismissedFailures, notice])
+
   const clearHoverTimers = useCallback(() => {
     if (hoverOpenTimer.current) { clearTimeout(hoverOpenTimer.current); hoverOpenTimer.current = null }
     if (hoverCloseTimer.current) { clearTimeout(hoverCloseTimer.current); hoverCloseTimer.current = null }
@@ -296,6 +302,16 @@ export function AppPet() {
     setDismissedRequests((prev) => new Set([...prev, key]))
     if (activePermissionQueue.length <= 1) setPermissionForced(false)
   }, [activePermissionQueue.length])
+
+  const dismissFailureEntry = useCallback((conversationId: string, failureKeys: readonly string[]) => {
+    void dismissPetFailures(failureKeys)
+    setNotice((current) => (
+      current?.kind === 'failed' &&
+      (current.failureKey ? failureKeys.includes(current.failureKey) : current.conversationId === conversationId)
+        ? null
+        : current
+    ))
+  }, [])
 
   const switchMode = useCallback((nextMode: PetMode) => {
     if (nextMode !== 'off' && usePreferences.getState().petLevel === 'off') {
@@ -434,6 +450,7 @@ export function AppPet() {
               dnd={dnd}
               miniEdge={null}
               onOpenTarget={openTarget}
+              onDismissFailure={dismissFailureEntry}
               onOpenPermission={openPendingRequests}
               onOpenMain={() => openOverview()}
               onNewConversation={() => openConversationDraft()}

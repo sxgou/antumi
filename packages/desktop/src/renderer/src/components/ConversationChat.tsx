@@ -6,10 +6,10 @@ import { TurnPerformance } from './TurnPerformance'
 import { addQuote } from '../chat-quotes'
 import { focusChatInput } from '../helper-conversations'
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { agentDescriptor, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isLocked, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, scheduledRunIn, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
+import { agentDescriptor, antigravityProviderError, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isLocked, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, scheduledRunIn, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
 import { ChatBrowserTabs, firstBrowserCall, shouldOpenBrowser, useWatchBrowserTabs } from '../browser-state'
 import { ChatBrowserCard, ChatBrowserRun, ChatShotCard } from './ChatBrowserCard'
-import { chatBlocks, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
+import { chatBlocks, chatPageCursor, olderChatParams, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
 import { DelegationRequests } from './AgentRequests'
 import { TaskCallCard, TaskReviews } from './TaskCalls'
 import { useTaskCalls } from '../task-calls'
@@ -18,7 +18,8 @@ import { ChatDisclosureScope, ChatFindExpansion, setOpened, useDisclosure } from
 import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
 import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
-import { clearChatTodoReveal, perform, showConversationRules, showTaskRules, useCodingRulesEnabled, useConversationRuleSnapshots, useCore } from '../core-store'
+import { clearChatTodoReveal, perform, showConversationRules, showTaskRules, useCodingRulesEnabled, useConversationArchiveSupported, useConversationRuleSnapshots, useCore } from '../core-store'
+import { briefError, performStart } from '../start-report'
 import { stageSnapshotForDivider } from '../coding-rules-presentation'
 import { ChatStageRulesRow } from './ChatStageRulesRow'
 import type { StageRuleSnapshot } from '@antumi/protocol'
@@ -26,7 +27,8 @@ import { findTodoChatTool } from '../todo-chat-locate'
 import { SourceTaskDraftButton, useSourceRepair } from './SourceTaskDraftButton'
 import { shownAccountName } from '../agent-accounts'
 import { ChatSurfaceContext, conversationSurface, useChatSurface, type ChatSurface } from './chat-surface'
-import { forkConversation } from './ConversationActions'
+import { archiveConversation, forkConversation } from './ConversationActions'
+import { conversationFailureKeys, crashFailureKey, dismissConversationFailure, dismissPetFailures, useDismissedPetFailures } from '../pet-dismissed-failures'
 import { editMessage, useMessageEdit } from '../message-edits'
 import { agentLabel, chatDayAndTime, dayAndTime, messageTime } from '../labels'
 import { usePreferences } from '../preferences'
@@ -68,9 +70,11 @@ import { TranslateButton, useTranslated } from './TranslateButton'
 import { ChatFind, useChatFindState, type ChatHistoryResult } from './ChatFind'
 import { takeChatFindRequest, useChatFindRequest } from '../chat-find-requests'
 import { ArrowDownIcon, ChevronDownIcon, ChevronRightIcon, EnterIcon, FileChangesIcon, AgentIcon, ForkIcon, PencilIcon } from './icons'
+import { AgentAvatar, useSavedProfile } from './AgentAvatar'
 import { StopBackground } from '../background-work'
 import { activityOf } from '../chat-activity'
 import { ChatActivityStep } from './ChatActivityStep'
+import { StartReportButton } from './StartReportButton'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
 const NO_ITEMS: ChatItem[] = []
@@ -85,6 +89,8 @@ const PINNED_SLACK = 48
 const AWAY_SLACK = 240
 // A message this close under the top edge already counts as the one in view.
 const IN_VIEW_SLACK = 8
+// Scrolled back to within this many pixels of the top, older messages load before the user gets there.
+const OLDER_SLACK = 600
 
 // What a turn sent and received, when the agent counted: "↑ 42k ↓ 6.8k".
 function tokensText(item: Extract<ChatItem, { kind: 'turn' }>): string {
@@ -386,25 +392,31 @@ function InitialMessageEntry({ id, agent, message, inHistory }: { id: string; ag
       </div>}
       {message.phase === 'failed' ? (
         <div className="chat-initial-error chat-notice" data-level="error" role="alert">
-          <span>{message.uncertain ? t('ChatDelivery.uncertain') : tr('ConversationChat.firstMessageNotSent', { value1: message.error })}</span>
           {message.uncertain
-            ? <>
-                <button type="button" className="button ghost" disabled={!rpc} onClick={() => void perform(() => synchronizeChatDelivery(id, message.ref))}>{t('ChatDelivery.syncStatus')}</button>
-                <button type="button" className="button ghost" title={t('ChatDelivery.removeLocalHint')} onClick={() => forgetInitialMessage(id, message.ref)}>{t('ChatDelivery.removeLocal')}</button>
-              </>
-            : <>
-                <button type="button" className="button ghost" disabled={!rpc} onClick={() => { if (rpc) void sendInitialMessage(id, rpc) }}>{t('ChatContextMenu.retry')}</button>
-                <button type="button" className="button ghost" onClick={() => {
-                  const current = useInitialMessages.getState()[id]
-                  if (current?.ref !== message.ref || current.phase !== 'failed' || current.uncertain || !editInComposer(id, current)) return
-                  discardFailedInitialMessage(id, message.ref)
-                  focusChatInput(id)
-                }}>{t('ChatDelivery.editAndSend')}</button>
-              </>}
-          {!message.released && <button type="button" className="button ghost" onClick={() => {
-            releaseInitialMessage(id, message.ref)
-            focusChatInput(id)
-          }}>{t('ChatDelivery.unlockInput')}</button>}
+            ? <span className="chat-initial-error-text">{t('ChatDelivery.uncertain')}</span>
+            // The whole of a long error is in the tooltip and the copied report, not on screen.
+            : <span className="chat-initial-error-text" title={message.error ?? undefined}>{tr('ConversationChat.firstMessageNotSent', { value1: briefError(message.error ?? '') })}</span>}
+          <div className="chat-initial-error-actions">
+            {message.uncertain
+              ? <>
+                  <button type="button" className="button ghost" disabled={!rpc} onClick={() => void perform(() => synchronizeChatDelivery(id, message.ref))}>{t('ChatDelivery.syncStatus')}</button>
+                  <button type="button" className="button ghost" title={t('ChatDelivery.removeLocalHint')} onClick={() => forgetInitialMessage(id, message.ref)}>{t('ChatDelivery.removeLocal')}</button>
+                </>
+              : <>
+                  <button type="button" className="button ghost" disabled={!rpc} onClick={() => { if (rpc) void sendInitialMessage(id, rpc) }}>{t('ChatContextMenu.retry')}</button>
+                  <button type="button" className="button ghost" onClick={() => {
+                    const current = useInitialMessages.getState()[id]
+                    if (current?.ref !== message.ref || current.phase !== 'failed' || current.uncertain || !editInComposer(id, current)) return
+                    discardFailedInitialMessage(id, message.ref)
+                    focusChatInput(id)
+                  }}>{t('ChatDelivery.editAndSend')}</button>
+                  {message.startReport && <StartReportButton conversationId={id} error={t('ConversationChat.firstMessageNotSent', { value1: message.error ?? '' })} />}
+                </>}
+            {!message.released && <button type="button" className="button ghost" onClick={() => {
+              releaseInitialMessage(id, message.ref)
+              focusChatInput(id)
+            }}>{t('ChatDelivery.unlockInput')}</button>}
+          </div>
         </div>
       ) : (
         <div className="chat-working" role="status">
@@ -437,7 +449,7 @@ function RetryTurnButton({ conversationId, item, inline = false }: { conversatio
     retryLock.current = true
     setRetrying(true)
     try {
-      await perform((connection) => {
+      await performStart(() => conversationId, (connection) => {
         if ((task && !connection.features.includes('task-turn-retry')) ||
           (action.sync && !connection.features.includes('chat-turn-retry-receipt'))) return Promise.resolve(null)
         return connection.call('conversations.retryTurn', {
@@ -499,8 +511,11 @@ function AssistantReply({ conversationId, item, completedAt, ending, blockKey }:
   const replyAgent = byStage.get(item.stageId)?.agent ?? current.agent
   const visualization = agentDescriptor(replyAgent).inlineVisualizations === 'codex' ? { conversationId, stageId: item.stageId } : undefined
   const foldedTurns = useContext(FoldedTurns)
-  // A stored reply can still end in Cursor's raw transport error. Say what happened instead.
-  const failure = item.streaming ? null : cursorProviderError(item.text, getLocale())
+  // A stored reply can still end in Cursor's or Antigravity's raw execution error. Say what happened instead.
+  const failure = item.streaming ? null : (
+    cursorProviderError(item.text, getLocale())
+    ?? antigravityProviderError(item.text, getLocale())
+  )
   const text = failure ? failure.rest : item.text
   const parentId = useCore((s) => s.conversations[conversationId]?.helperOf)
   const box = useRef<HTMLDivElement>(null)
@@ -572,12 +587,13 @@ const ChatAgent = createContext<ChatAgents>({ current: { agent: 'claude', model:
 // on the user holds it still, in the colour of the request.
 function TurnHead({ at, stageId, live }: { at: number; stageId: string; live: 'running' | 'awaiting' | null }) {
   const { current, byStage, latest } = useContext(ChatAgent)
-  const { agent, model, effort, provider, account } = (stageId !== latest && byStage.get(stageId)) || current
+  const { agent, model, effort, provider, account, profile } = (stageId !== latest && byStage.get(stageId)) || current
+  const saved = useSavedProfile(profile?.id)
   const accountLabel = useCore((s) => shownAccountName(s.accounts, agent, account))
   return (
     <div className="chat-turn-head">
-      <span className="chat-turn-head-icon" data-live={live ?? undefined} aria-hidden="true"><AgentIcon agent={agent} /></span>
-      <span className="chat-turn-head-name">{agentLabel(agent)}</span>
+      <span className="chat-turn-head-icon" data-live={live ?? undefined} aria-hidden="true">{saved && profile ? <AgentAvatar id={profile.id} /> : <AgentIcon agent={agent} />}</span>
+      <span className="chat-turn-head-name">{saved && profile ? profile.name : agentLabel(agent)}</span>
       {model && <span className="chat-turn-head-model" title={t('ConversationChat.model', { model: model })}>{model}</span>}
       {model && effort && <span className="chat-turn-head-effort" title={t('ConversationChat.reasoningEffort', { value1: effortLabel(effort) })}>{effortLabel(effort)}</span>}
       {provider && <span className="chat-turn-head-provider" title={t('RouteBadge.onProvider', { value1: provider })}>{provider}</span>}
@@ -759,6 +775,72 @@ function Block({ conversationId, block, task, replies, fresh }: { conversationId
   )
 }
 
+function ConversationExitNotice({ conversation }: { conversation: Conversation }) {
+  const surface = useChatSurface()
+  const rpc = useCore((state) => state.rpc)
+  const workFailure = useCore((state) => state.workFailure)
+  const taskStatus = useCore((state) => (conversation.taskId ? state.tasks[conversation.taskId]?.status : undefined))
+  const dismissedFailures = useDismissedPetFailures((state) => state.keys)
+  const archiveSupported = useConversationArchiveSupported()
+  const [busy, setBusy] = useState<'restart' | 'archive' | null>(null)
+  const crashKey = crashFailureKey(conversation)
+  const closedTask = taskStatus === 'done' || taskStatus === 'abandoned'
+  if (
+    !crashKey ||
+    closedTask ||
+    conversation.archivedAt != null ||
+    conversation.starting ||
+    conversation.preparing ||
+    conversation.discussionId ||
+    conversation.parentConversationId ||
+    conversation.squadRunId ||
+    isLocked(conversation) ||
+    dismissedFailures.has(crashKey)
+  ) return null
+  const canRestart = Boolean(rpc && !surface.sendBlocker)
+  const canArchive = archiveSupported && !conversation.taskId
+  const restart = async () => {
+    if (busy || !canRestart) return
+    const failureKeys = conversationFailureKeys(conversation, workFailure)
+    setBusy('restart')
+    try {
+      if (await surface.prepareSend(true) && failureKeys.length > 0) void dismissPetFailures(failureKeys)
+    } finally {
+      setBusy(null)
+    }
+  }
+  const archive = async () => {
+    if (busy || !canArchive) return
+    const failureKeys = conversationFailureKeys(conversation, workFailure)
+    setBusy('archive')
+    try {
+      if (await archiveConversation(conversation.id, true) && failureKeys.length > 0) void dismissPetFailures(failureKeys)
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className="chat-notice chat-notice-actionable chat-exit-notice" data-level="error" role="alert">
+      <span>{t('attention.agentExitedUnexpectedlyCodeSendAMessageTo', { value1: conversation.lastExit?.code })}</span>
+      <div className="chat-exit-notice-actions">
+        {canRestart && (
+          <button type="button" className="button chat-notice-action" disabled={busy !== null} onClick={() => void restart()}>
+            {busy === 'restart' ? t('ConversationChat.restarting') : t('ConversationActions.restartConversation')}
+          </button>
+        )}
+        {canArchive && (
+          <button type="button" className="button ghost" disabled={busy !== null} onClick={() => void archive()}>
+            {t('ConversationActions.archive')}
+          </button>
+        )}
+        <button type="button" className="button ghost" disabled={busy !== null} onClick={() => dismissConversationFailure(conversation, workFailure)}>
+          {t('ConversationChat.dismissExitNotice')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // A conversation whose latest stage runs in chat mode: every stage in order, then the composer.
 // What it does beyond itself comes from the surface it is shown on: a free conversation's own
 // unless another is given, as a task's chat does.
@@ -791,6 +873,10 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     seekFound(findRequest.query, findRequest.target)
   }, [findRequest, variant, id, findOpened, seekFound])
   const olderRequest = useRef<{ id: string; promise: Promise<ChatHistoryResult> } | null>(null)
+  // Where the view stood, from the bottom, before an older page went in above it.
+  const keptFromBottom = useRef<number | null>(null)
+  // A page back that failed is not asked again by scrolling; the button still asks.
+  const olderFailedAt = useRef<string | null>(null)
   const [away, setAway] = useState(false)
   // Every block shown so far, so one that arrives while the chat is open can enter with a motion;
   // older history loaded on request is simply there.
@@ -988,6 +1074,15 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     if (element && !find.open && pinned.current) element.scrollTop = element.scrollHeight
   }, [entries, turnState, find.open])
 
+  // Older messages go in above what is in view, which stays where it was.
+  useLayoutEffect(() => {
+    const element = list.current
+    const kept = keptFromBottom.current
+    if (!element || kept === null) return
+    keptFromBottom.current = null
+    element.scrollTop = element.scrollHeight - kept
+  }, [entries])
+
   // A request docking below makes the list shorter; one pinned to the end stays there.
   useEffect(() => {
     const element = list.current
@@ -1046,11 +1141,16 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     const load = async (): Promise<ChatHistoryResult> => {
       const before = useChat.getState()[id]?.before
       if (!before) return 'done'
-      const older = await perform((connection) => connection.call('conversations.chatItems', { id, before }))
+      const older = await perform((connection) => connection.call('conversations.chatItems', { id, ...olderChatParams(before) }))
       if (!useChat.getState()[id]) return 'done'
-      if (!older || older.before === before) return 'failed'
+      if (!older || chatPageCursor(older) === before) {
+        olderFailedAt.current = before
+        return 'failed'
+      }
       pinned.current = false
       olderLoaded.current = true
+      const element = list.current
+      if (element) keptFromBottom.current = element.scrollHeight - element.scrollTop
       prependChatPage(id, older)
       return 'loaded'
     }
@@ -1126,7 +1226,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   // The effort the same way; left out where the agent runs its default without saying which.
   const effort = state?.effort ?? conversation.chatOptions?.effort ?? null
   const agentInfo = useMemo(() => ({
-    current: { agent: conversation.agent, model: modelId ? (state?.models.find((each) => each.id === modelId)?.label ?? modelId) : null, effort, provider: conversation.route?.reason === 'served' ? conversation.route.name : null, account: stages.at(-1)?.agent === conversation.agent ? stages.at(-1)?.account ?? null : null },
+    current: { agent: conversation.agent, model: modelId ? (state?.models.find((each) => each.id === modelId)?.label ?? modelId) : null, effort, provider: conversation.route?.reason === 'served' ? conversation.route.name : null, account: stages.at(-1)?.agent === conversation.agent ? stages.at(-1)?.account ?? null : null, profile: conversation.profile ?? null },
     byStage: stageAgents(stages, items),
     latest: stages.at(-1)?.id ?? null
   }), [conversation.agent, conversation.route, modelId, state?.models, effort, stages, items, getLocale()])
@@ -1192,6 +1292,8 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
           const below = element.scrollHeight - element.scrollTop - element.clientHeight
           pinned.current = !find.open && below < PINNED_SLACK
           setAway(below > AWAY_SLACK)
+          const before = useChat.getState()[id]?.before
+          if (before && element.scrollTop < OLDER_SLACK && olderFailedAt.current !== before) void loadOlder()
         }}
       >
         {page?.before && <button type="button" className="link-button chat-older" onClick={() => void loadOlder()}>{t('ConversationChat.loadEarlierMessages')}</button>}
@@ -1247,6 +1349,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
         )}
       </div>
       <ProjectRunNotice conversationId={conversation.id} />
+      {variant !== 'compact' && <ConversationExitNotice conversation={conversation} />}
       <ChatDock compact={variant === 'compact'} conversation={conversation} state={state} pending={pending} tools={tools} finishedCalls={finishedCalls} onPrevious={previous} sent={sent} onJump={jump} onSendNow={followSentMessage} repairPermission={repair?.permission} waiting={<><TaskReviews conversation={conversation} /><DelegationRequests conversation={conversation} /></>} />
       {variant !== 'compact' && !isLocked(conversation) && <SelectionComment
         conversationId={id}

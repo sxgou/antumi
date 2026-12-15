@@ -8,8 +8,32 @@ import { array, contentText, json, number, object, string, timestamp } from '../
 import { openTranscriptDb, transcriptDbExists, transcriptLocator, transcriptTables } from '../../sqlite-transcripts'
 
 type StoredSession = { row: Record<string, unknown>; version: 'legacy' | 'v2' }
+type StoredPart = { id: string; data: Record<string, unknown> }
 
 export const opencodeSessionDb = (env: NodeJS.ProcessEnv = process.env, home = os.homedir()) => path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode', 'opencode.db')
+
+// 2.x moved a message's parts out of its JSON into session_part; a database may hold both, so
+// the stored parts win and a message still carrying its parts embedded keeps them.
+function v2Parts(db: DatabaseSync, tables: Set<string>, messageId: string, data: Record<string, unknown>): StoredPart[] {
+  if (tables.has('session_part')) {
+    const stored = db.prepare('SELECT type, call_id, data FROM session_part WHERE message_id = ? ORDER BY ordinal').all(messageId)
+    if (stored.length) {
+      return stored.map((row, index) => {
+        const part = object(json(row.data))
+        const id = string(part.callID) || string(part.id)
+        return {
+          id: `${messageId}:${index}`,
+          data: {
+            ...part,
+            type: string(part.type) || string(row.type),
+            ...(id ? {} : { id: string(row.call_id) })
+          }
+        }
+      })
+    }
+  }
+  return array(data.parts ?? data.content).map((part, index) => ({ id: `${messageId}:${index}`, data: object(part) }))
+}
 
 function sessions(db: DatabaseSync): StoredSession[] {
   const tables = transcriptTables(db)
@@ -30,6 +54,7 @@ function sessions(db: DatabaseSync): StoredSession[] {
 async function readSession(db: DatabaseSync, session: StoredSession, attachments?: AttachmentStore) {
   const { row, version } = session
   const builder = new TranscriptBuilder()
+  const tables = transcriptTables(db)
   const messages = version === 'v2'
     ? db.prepare('SELECT * FROM session_message WHERE session_id = ? ORDER BY seq').all(string(row.id))
     : db.prepare('SELECT * FROM message WHERE session_id = ? ORDER BY time_created, rowid').all(string(row.id))
@@ -39,7 +64,7 @@ async function readSession(db: DatabaseSync, session: StoredSession, attachments
     if (role !== 'user' && role !== 'assistant') continue
     const id = string(message.id)
     const at = timestamp(object(data.time).created, number(message.time_created) ?? number(row.time_created) ?? 0)
-    const parts = version === 'v2' ? array(data.parts ?? data.content).map((part, index) => ({ id: `${id}:${index}`, data: object(part) }))
+    const parts = version === 'v2' ? v2Parts(db, tables, id, data)
       : db.prepare('SELECT id, data FROM part WHERE message_id = ? ORDER BY time_created, rowid').all(id).map((part) => ({ id: string(part.id), data: object(json(part.data)) }))
     if (role === 'user') {
       if (data.synthetic === true || object(data.semantics).uiVisibility === 'hidden') continue

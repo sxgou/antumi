@@ -4,16 +4,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentProfile, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems, attentionCount, noticesBetween } from './attention'
 import { openAttentionItem, openConversationTarget, selectSquad, useCore } from './core-store'
-import { defaultAddedMember, defaultSquadMembers, readOnlySeat, rememberSquadMode, resolveSquadMembers, saveSquad, squadReadOnlyIssueText, squadSeatIssues } from './squads'
+import { defaultAddedMember, defaultSquadMembers, readOnlySeat, rememberSquadMode, resolveSquadMembers, saveSquad, squadMemberModes, squadReadOnlyIssueText, squadSeatIssues } from './squads'
 import { getLocale, setLocale } from './i18n'
 import { SquadLaunchDialog, launchSquadTask } from './components/SquadLaunchDialog'
 import { usePreferences } from './preferences'
 import { SquadsEntry, SquadsView } from './components/Squads'
 import { SquadWorkPanel } from './components/SquadWorkPanel'
+import { squadMemberModeSwitchable } from './components/ChatOptionsBar'
 
 vi.mock('./core-store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./core-store')>()
-  return { ...actual, useSquadsSupported: () => actual.useCore.getState().rpc?.features.includes('squads') ?? false, useCore: Object.assign((selector: (state: import('./core-store').CoreState) => unknown) => selector(actual.useCore.getState()), actual.useCore) }
+  return { ...actual, useSquadsSupported: () => actual.useCore.getState().rpc?.features.includes('squads') ?? false, useSquadMemberModesSupported: () => actual.useCore.getState().rpc?.features.includes('squad-member-modes') ?? false, useCore: Object.assign((selector: (state: import('./core-store').CoreState) => unknown) => selector(actual.useCore.getState()), actual.useCore) }
 })
 
 vi.mock('./components/ChatMarkdown', () => ({ ChatMarkdown: ({ text }: { text: string }) => createElement('p', null, text) }))
@@ -86,6 +87,17 @@ describe('squad read-only warnings', () => {
   beforeEach(() => {
     const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads', 'squad-leader-planning'], close() {}, closed: new Promise(() => {}) }
     useCore.setState({ rpc, tasks: { [pending.id]: pending }, selectedSquadId: squad.id })
+  })
+
+  it('offers execution without another planning round when retrying an approved team plan', () => {
+    const retry = Task.parse({ ...pending, squadId: squad.id, conversationId: id(7), plan: {
+      markdown: '# Ready', agent: 'claude', stageId: id(11), requestId: 'leader-plan', approved: true, createdAt: 1
+    } })
+    useCore.setState({ squads: { [squad.id]: squad }, squadPlan: null })
+    const launch = renderToStaticMarkup(createElement(SquadLaunchDialog, { task: retry, onSingle: () => {} }))
+    expect(launch).not.toContain('name="squad-launch-way"')
+    expect(submit(launch)).toBeDefined()
+    expect(submit(launch)).not.toContain('disabled')
   })
 
   it.each([[id(1), '队长「Lead」'], [id(3), '只读成员「Review」']] as const)('blocks a legacy read-only assignment in the launch dialog and team overview', (memberId, label) => {
@@ -179,6 +191,40 @@ describe('development squad user paths', () => {
     expect(panel).toContain('等你回答')
     expect(panel).toContain('看会话')
     expect(panel).toContain('Implement export')
+  })
+  it('offers model changes for the lead and members of a live run only on a supporting core', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads'], close() {}, closed: new Promise(() => {}) }
+    const panel = (state: SquadRun['state']) => renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [{ ...run, state }], onConversation: () => {} }))
+    useCore.setState({ rpc })
+    expect(panel('running')).not.toContain('更换模型')
+    useCore.setState({ rpc: { ...rpc, features: ['squads', 'squad-member-model-switch'] } })
+    expect(panel('running')).toContain('为Lead更换本任务使用的模型')
+    expect(panel('paused')).toContain('为Build更换本任务使用的模型')
+    expect(panel('review')).not.toContain('更换模型')
+    expect(panel('cancelled')).not.toContain('更换模型')
+  })
+  it('shows agentDefaultModels for unpicked squad run members on own account and isolates providers', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads', 'squad-member-model-switch'], close: () => {}, closed: new Promise(() => {}) }
+    const routedSquad = Squad.parse({
+      ...squad,
+      members: [
+        { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly' },
+        { id: id(2), name: 'Build', agent: 'codex', capability: 'develop', role: 'implement and test', modelProvider: 'gw' }
+      ]
+    })
+    useCore.setState({
+      rpc,
+      chatSettings: {
+        promptSuggestions: true,
+        agentDefaultModels: {
+          claude: { model: 'opus', effort: 'high' },
+          codex: { model: 'gpt-6.3-astra', effort: 'low' }
+        }
+      }
+    })
+    const html = renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [{ ...run, squad: routedSquad }], onConversation: () => {} }))
+    expect(html).toContain('opus · 高')
+    expect(html).not.toContain('gpt-6.3-astra')
   })
   it('routes member approvals to the task and opens the exact member conversation', () => {
     const snapshot = { tasks: { [task.id]: task }, conversations: { [conversation.id]: conversation }, squadRuns: { [run.id]: run }, unseen: {} }
@@ -304,5 +350,52 @@ describe('a team seat that only reads', () => {
     expect(readOnlySeat('gemini', true)).toBe(true)
     expect(readOnlySeat('gemini', false)).toBe(false)
     expect(readOnlySeat('claude', false)).toBe(true)
+  })
+})
+
+describe('each developer in its own mode', () => {
+  const pending = Task.parse({ ...task, status: 'pending', conversationId: null, repos: [{ path: '/project', branch: null, worktreePath: null }] })
+  const careful = AgentProfile.parse({ id: id(11), name: 'Careful', agent: 'claude', capability: 'develop', permissions: { mode: 'acceptEdits' }, archivedAt: null, createdAt: 0, updatedAt: 0 })
+  const team = Squad.parse({ ...squad, members: [
+    { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly' },
+    { id: id(2), name: 'Claude', agent: 'claude', capability: 'develop' },
+    { id: id(3), name: 'Cursor', agent: 'cursor', capability: 'develop' },
+    { id: id(4), name: 'Careful', agent: 'claude', capability: 'develop', profileId: careful.id, permissionMode: 'bypass' }
+  ] })
+
+  it('settles each as core does: the saved agent\'s mode, else its own, else the one its agent asks least in', () => {
+    expect(squadMemberModes(team, { [careful.id]: careful }, () => null, () => false).map(({ member, mode }) => [member.name, mode])).toEqual([
+      ['Claude', 'bypass'], ['Cursor', 'bypass'], ['Careful', 'acceptEdits']
+    ])
+  })
+
+  it('shows each developer\'s mode in place of the team\'s picker on a core that has them, and names none on start', () => {
+    const sent: Array<{ id: number; method: string; params: Record<string, unknown> }> = []
+    const client = createRpcClient((frame) => sent.push(JSON.parse(frame)))
+    const rpc: RpcConnection = { ...client, features: ['squads', 'squad-member-modes'], close: () => {}, closed: new Promise(() => {}) }
+    useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [team.id]: team }, agentProfiles: { [careful.id]: careful } })
+    const launch = renderToStaticMarkup(createElement(SquadLaunchDialog, { task: pending, onSingle: () => {} }))
+    expect(launch).toContain('Claude 全部放行 · Cursor 全部放行 · Careful 自动接受编辑')
+    expect(launch).toContain('>去修改团队</button>')
+    expect(launch).not.toContain('aria-label="开发权限：')
+    void launchSquadTask({ taskId: pending.id, squadId: team.id, mode: null, plan: null, planning: false })
+    expect(sent[0]).toMatchObject({ method: 'squads.start', params: { id: pending.id, squadId: team.id, allowBypass: true } })
+    expect(sent[0]?.params).not.toHaveProperty('permissionMode')
+  })
+
+  it('keeps the team\'s picker on a core without them', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads'], close: () => {}, closed: new Promise(() => {}) }
+    useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [team.id]: team }, agentProfiles: { [careful.id]: careful } })
+    const launch = renderToStaticMarkup(createElement(SquadLaunchDialog, { task: pending, onSingle: () => {} }))
+    expect(launch).toContain('aria-label="开发权限：')
+    expect(launch).not.toContain('Cursor 逐项确认')
+  })
+
+  it('lets the mode of a running member\'s conversation be switched, unless it is a delegate or fenced to read', () => {
+    expect(squadMemberModeSwitchable({ squadRunId: run.id })).toBe(true)
+    expect(squadMemberModeSwitchable({ squadRunId: run.id, workspaceReadOnly: true, readOnlyByInstruction: true })).toBe(true)
+    expect(squadMemberModeSwitchable({ squadRunId: run.id, workspaceReadOnly: true })).toBe(false)
+    expect(squadMemberModeSwitchable({ squadRunId: null, parentConversationId: id(9) })).toBe(false)
+    expect(squadMemberModeSwitchable({})).toBe(false)
   })
 })

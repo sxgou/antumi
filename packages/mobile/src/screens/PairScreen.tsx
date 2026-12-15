@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { StyleSheet, Text, TextInput, View } from 'react-native'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import * as Clipboard from 'expo-clipboard'
+import { useIsFocused } from '@react-navigation/native'
 import { Camera, ClipboardPaste, ShieldCheck } from 'lucide-react-native'
 import { decodePairingCode } from '@antumi/protocol'
-import { Button, Card, Screen, confirmTap } from '../components/ui'
+import { Button, Card, NetworkPermissionHelp, Screen, confirmTap } from '../components/ui'
 import { t } from '../i18n'
 import { pop, useNavigation, type Route } from '../navigation'
-import { pair } from '../session'
+import { pair, useSession } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
 
 function CodeBoxes({ code }: { code: string }) {
@@ -30,13 +31,18 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
   const [link, setLink] = useState(opened ?? '')
   const [code, setCode] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [connectFailed, setConnectFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController | null>(null)
+  const focused = useIsFocused()
+  const locked = useSession((s) => s.locked)
+  const active = focused && !locked
 
   const start = async (text: string) => {
     if (pending.current) return
     if (!decodePairingCode(text)) {
       setError(t('notAPairingCode'))
+      setConnectFailed(false)
       return
     }
     const attempt = new AbortController()
@@ -44,6 +50,7 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
     confirmTap()
     setBusy(true)
     setError(null)
+    setConnectFailed(false)
     const failed = await pair(text, setCode, route, attempt.signal)
     if (pending.current !== attempt || useNavigation.getState().stack.at(-1) !== route) return
     setBusy(false)
@@ -51,17 +58,20 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
     if (failed) {
       setCode(null)
       setError(failed)
+      setConnectFailed(true)
     }
   }
 
   useLayoutEffect(() => () => {
     pending.current?.abort()
     pending.current = null
-  }, [route])
+    setBusy(false)
+    setCode(null)
+  }, [route, active])
 
   useEffect(() => {
-    if (opened) void start(opened)
-  }, [route])
+    if (opened && active) void start(opened)
+  }, [route, active])
 
   if (code) {
     return (
@@ -80,7 +90,7 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
     <Screen title={t('pairTitle')} onBack={() => pop()}>
       <Text style={[type.secondary, { color: theme.textMuted }]}>{t('scanHint')}</Text>
       <View style={[styles.camera, { backgroundColor: theme.raised }]}>
-        {permission?.granted ? (
+        {active && permission?.granted ? (
           <>
             <CameraView style={StyleSheet.absoluteFill} facing="back" barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={busy ? undefined : ({ data }) => void start(data)} />
             <View style={styles.frame} pointerEvents="none">
@@ -89,9 +99,13 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
           </>
         ) : (
           <View style={styles.cameraOff}>
-            <Camera size={30} color={theme.textMuted} strokeWidth={1.6} />
-            <Text style={[type.secondary, styles.centered, { color: theme.textMuted }]}>{permission && !permission.canAskAgain ? t('cameraDenied') : t('cameraNeeded')}</Text>
-            <Button label={t('allowCamera')} onPress={() => void requestPermission()} />
+            {active ? (
+              <>
+                <Camera size={30} color={theme.textMuted} strokeWidth={1.6} />
+                <Text style={[type.secondary, styles.centered, { color: theme.textMuted }]}>{permission && !permission.canAskAgain ? t('cameraDenied') : t('cameraNeeded')}</Text>
+                <Button label={t('allowCamera')} onPress={() => void requestPermission()} />
+              </>
+            ) : null}
           </View>
         )}
       </View>
@@ -114,6 +128,7 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
       </View>
       <Button label={t('pair')} kind="primary" wide busy={busy} disabled={!link.trim()} onPress={() => void start(link)} />
       {error ? <Text style={[type.secondary, styles.centered, { color: theme.danger }]}>{error}</Text> : null}
+      {error && connectFailed ? <NetworkPermissionHelp wide /> : null}
     </Screen>
   )
 }

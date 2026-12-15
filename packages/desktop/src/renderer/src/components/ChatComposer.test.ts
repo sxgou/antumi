@@ -2,10 +2,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { StateCreator } from 'zustand'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createRpcClient, type ChatItem, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { createRpcClient, type ChatItem, type ChatQueued, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
-import { ChatComposer, steerShortcutMode } from './ChatComposer'
+import { ChatComposer, queuedText, steerShortcutMode } from './ChatComposer'
 import { ChatPlanCard } from './ChatPlan'
 import { ChatSurfaceContext, conversationSurface } from './chat-surface'
 
@@ -123,9 +123,9 @@ describe('commands on stopped and running chat surfaces', () => {
 
     saveComposerDraft(conversation.id, { ...EMPTY_DRAFT, text: '先用 /' })
     const middleHtml = renderMixed()
-    expect(middleHtml).not.toContain('/prefix-only')
-    expect(middleHtml).not.toContain('/compact')
-    expect(middleHtml).toContain('/cached-review')
+    expect(middleHtml).not.toContain('prefix-only')
+    expect(middleHtml).not.toContain('Compact context')
+    expect(middleHtml).toContain('$cached-review')
   })
 })
 
@@ -135,5 +135,18 @@ describe('Mod+Enter shortcut mode', () => {
     expect(steerShortcutMode({ working: true, editing: true, canInterruptSend: false })).toBe('send')
     expect(steerShortcutMode({ working: true, editing: false, canInterruptSend: false })).toBe('steer')
     expect(steerShortcutMode({ working: true, editing: false, canInterruptSend: true })).toBe('interrupt-send')
+  })
+})
+
+describe('queued messages', () => {
+  it('shows an uploaded file by the name the phone sent, not its stored path', () => {
+    const path = '/home/.antumi/attachments/pasted/c/uploads/abc123-report.pdf'
+    const prefix = '看一下\n\n'
+    const entry: ChatQueued = {
+      ref: 'queued', text: `${prefix}${path}`, held: false, images: [],
+      references: [{ start: prefix.length, end: prefix.length + path.length, target: { kind: 'file', path, relative: null, uploaded: { name: 'report.pdf', size: 12 } } }]
+    }
+    expect(queuedText(entry)).toBe('看一下\n\nreport.pdf')
+    expect(queuedText(entry)).not.toContain('abc123')
   })
 })

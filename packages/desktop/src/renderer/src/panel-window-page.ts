@@ -78,7 +78,7 @@ function apply(command: PanelCommand): void {
     return
   }
   if (command.type === 'focus-tab') {
-    focusBrowserTab(command.tabId)
+    focusBrowserTab(command.tabId, ALL_TABS)
     return
   }
   if (command.type === 'select-terminal') {

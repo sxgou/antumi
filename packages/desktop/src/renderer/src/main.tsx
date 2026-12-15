@@ -25,10 +25,12 @@ import { SettingsPage } from './components/SettingsPage'
 import { applyTitleBar } from './desktop-bridge'
 import { startInboxSeen } from './inbox-news'
 import { startNotifications } from './notifications'
+import { startWatchedNotifications } from './watched-notifications'
 import { startDisabledAgentsMirror } from './installed-agents'
 import { startUnattendedWidenedNotice } from './unattended-widened'
 import { startProjectColorsMirror } from './project-colors'
 import { followPreferences } from './preferences'
+import { followDismissedPetFailures } from './pet-dismissed-failures'
 import { startUnsavedEditRetries } from './unsaved-edits'
 import { startUiLanguage } from './language'
 import { startWorktreeUpdates } from './worktree-store'
@@ -46,6 +48,7 @@ if (window.antumi?.platform) document.documentElement.dataset.platform = window.
 
 startUiLanguage()
 followPreferences()
+followDismissedPetFailures()
 
 // Outside React so StrictMode's double-mount can't start two loops.
 if (playground) {
@@ -81,6 +84,7 @@ if (playground) {
   startUnsavedEditRetries()
   startWorktreeUpdates()
   startNotifications()
+  startWatchedNotifications()
   const stopDesktopPetHost = startDesktopPetHost()
   window.addEventListener('beforeunload', stopDesktopPetHost, { once: true })
   startInboxSeen()

@@ -177,21 +177,30 @@ export function SelectionComment({ conversationId, container, region, sourceOf, 
     }
   }, [draft, container, comment])
 
-  const bounds = container.current?.closest('.side-panel, .chat-view')?.getBoundingClientRect()
+  const panel = container.current?.closest('.side-panel, .chat-view')
+  useEffect(() => {
+    if (!draft || !panel || hidden) return
+    const observer = new ResizeObserver(() => setMoved((count) => count + 1))
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [draft, panel, hidden])
+
+  const bounds = panel?.getBoundingClientRect()
   const passage = draft?.range.getBoundingClientRect()
-  const place = draft && passage ? placeCommentBox({
+  const place = draft && passage && (!bounds || bounds.width > 0) ? placeCommentBox({
     passage,
     anchorX: draft.x,
     panel: bounds ? { left: bounds.left, right: bounds.right } : null,
     viewport: { width: window.innerWidth, height: window.innerHeight }
   }) : null
-  useOccludesBrowser(Boolean(draft && place && !hidden))
+  // A box confined to its chat or inspector cannot cover the browser beside it.
+  useOccludesBrowser(Boolean(place && !panel && !hidden))
   return (
     <>
       {draft && place && !hidden && createPortal(
         <div
           className="selection-comment-box"
-          style={{ left: place.left, top: place.top }}
+          style={place}
           role="dialog"
           data-non-modal=""
           data-quote-chord={reply ? '' : undefined}

@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { z } from 'zod'
 import { ChatReference, ChatImage, RPC_ERROR, RpcError, type ChatItem, type RpcConnection } from '@antumi/protocol'
 import { reasonText } from './labels'
+import { hasStartReport } from './start-report'
 
 const InitialMessage = z.object({
   ref: z.string().uuid(),
@@ -15,6 +16,8 @@ const InitialMessage = z.object({
   error: z.string().nullable(),
   uncertain: z.boolean().optional(),
   released: z.boolean().optional(),
+  // The start failed while launching the agent, and core holds a report of it.
+  startReport: z.boolean().optional(),
   attempt: z.string().uuid().optional()
 })
 export type InitialMessage = z.infer<typeof InitialMessage>
@@ -92,7 +95,7 @@ export function sendInitialMessage(id: string, rpc: RpcConnection): Promise<void
   const message = useInitialMessages.getState()[id]
   if (!message || message.uncertain) return Promise.resolve()
   let submitted = false
-  useInitialMessages.setState({ [id]: { ...message, phase: 'starting', error: null } })
+  useInitialMessages.setState({ [id]: { ...message, phase: 'starting', error: null, startReport: false } })
   const delivery = (async () => {
     try {
       await withProjectTrust(rpc, () => rpc.call('conversations.continue', { id }), rpc.features.includes('deferred-workspace') ? () => rpc.call('conversations.continue', { id, skipProjectSetup: true }) : undefined)
@@ -112,6 +115,10 @@ export function sendInitialMessage(id: string, rpc: RpcConnection): Promise<void
       const detail = error === DECLINED ? t('initialMessages.sendIsUnfinishedTryAgain') : error instanceof RpcError && error.reason ? reasonText(error.reason, error.message) : error instanceof Error ? error.message : String(error)
       const uncertain = submitted && (!(error instanceof RpcError) || error.code === RPC_ERROR.internal || error.reason === 'delivery-uncertain')
       useInitialMessages.setState({ [id]: { ...current, phase: 'failed', error: detail, uncertain } })
+      if (!submitted && error !== DECLINED && await hasStartReport(rpc, id)) {
+        const failed = useInitialMessages.getState()[id]
+        if (failed?.ref === current.ref && failed.phase === 'failed') useInitialMessages.setState({ [id]: { ...failed, startReport: true } })
+      }
     }
   })().finally(() => deliveries.delete(id))
   deliveries.set(id, delivery)

@@ -1,7 +1,10 @@
+import { AGENT_READS } from './agents'
+import { PET_PNG_READ } from './pet'
 import { CLIENT_READS } from './pull-request'
 import {
   PROTOCOL_VERSION,
   RpcFrame,
+  UnknownAgentCliChange,
   isRpcNotificationName,
   rpcNotificationSchemas,
   rpcSchemas,
@@ -84,6 +87,7 @@ export function createRpcClient(send: (frame: string) => void): RpcClient {
         pending.delete(msg.id)
       } else if (!('id' in msg) && isRpcNotificationName(msg.method)) {
         // Unknown notifications are dropped so an older client survives a newer core.
+        if (msg.method === 'system.agentCliChanged' && UnknownAgentCliChange.safeParse(msg.params).success) return
         listeners.get(msg.method)?.forEach((listener) => listener(msg.params))
       }
     },
@@ -103,7 +107,11 @@ export type RpcConnection = RpcClient & {
   home?: { path: string; windows: boolean }
   // Where worktrees go unless the user picked a folder (see system.hello).
   worktreesDefault?: string
+  // The largest frame the core accepts on one message (see system.hello); older cores leave it out.
+  maxFrameBytes?: number
 }
+
+const CONNECT_TIMEOUT_MS = 15_000
 
 // client: what the connection is to be held to from its first call on (see system.hello).
 export function connectRpc(url: string, client?: RpcParams<'system.hello'>['client']): Promise<RpcConnection> {
@@ -114,12 +122,20 @@ export function connectRpc(url: string, client?: RpcParams<'system.hello'>['clie
     const closed = new Promise<void>((r) => (markClosed = r))
     let opened = false
     let ended = false
+    const deadline = setTimeout(() => {
+      const error = new Error(opened ? 'system.hello timed out' : 'Antumi core connection timed out')
+      ended = true
+      reject(error)
+      rpc.failAll(error)
+      socket.close()
+    }, CONNECT_TIMEOUT_MS)
     // A closed WebSocket drops what is sent and failAll has run, so a later call would wait for
     // ever: a client starting up against a core that leaves (an update replacing it) stuck there.
     const call: RpcClient['call'] = (method, params) => ended ? Promise.reject(new Error('connection closed')) : rpc.call(method, params)
 
     socket.onmessage = (event) => rpc.receive(String(event.data))
     socket.onclose = () => {
+      clearTimeout(deadline)
       ended = true
       rpc.failAll(new Error('connection closed'))
       markClosed()
@@ -128,18 +144,21 @@ export function connectRpc(url: string, client?: RpcParams<'system.hello'>['clie
       }
     }
     socket.onopen = async () => {
+      if (ended) return
       opened = true
       try {
-        const hello = await rpc.call('system.hello', { protocolVersion: PROTOCOL_VERSION, reads: [...CLIENT_READS], ...(client ? { client } : {}) })
+        const hello = await rpc.call('system.hello', { protocolVersion: PROTOCOL_VERSION, reads: [...CLIENT_READS, PET_PNG_READ, ...AGENT_READS], ...(client ? { client } : {}) })
         if (hello.protocolVersion !== PROTOCOL_VERSION) {
           throw new Error(
             `protocol mismatch: client ${PROTOCOL_VERSION}, core ${hello.protocolVersion}`
           )
         }
-        resolve({ ...rpc, call, close: () => socket.close(), closed, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), ...(hello.worktreesDefault ? { worktreesDefault: hello.worktreesDefault } : {}) })
+        resolve({ ...rpc, call, close: () => socket.close(), closed, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), ...(hello.worktreesDefault ? { worktreesDefault: hello.worktreesDefault } : {}), ...(hello.maxFrameBytes ? { maxFrameBytes: hello.maxFrameBytes } : {}) })
       } catch (error) {
-        socket.close()
+        if (!ended) socket.close()
         reject(error instanceof Error ? error : new Error(String(error)))
+      } finally {
+        clearTimeout(deadline)
       }
     }
   })

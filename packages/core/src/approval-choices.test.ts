@@ -56,6 +56,61 @@ describe('approval choices', () => {
     expect(codexChoiceOf(choices, 'acceptForSession')).toBeUndefined()
   })
 
+  it('keeps Codex\'s shell-wrapped amendment intact and marks it as remembering this command', () => {
+    const redirected = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['/bin/zsh', '-lc', 'ego-browser nodejs < example.js'] } }
+    const choices = codexChoices(['accept', redirected, 'cancel'], { kind: 'command', values: ['ego-browser nodejs < example.js'] }, 'cancel')
+    expect(choices).toEqual([
+      { id: 'accept', decision: 'allow', grants: [], raw: 'accept' },
+      { id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: ['ego-browser nodejs < example.js'], scope: 'agent', behavior: 'allow' }], raw: redirected },
+      { id: 'cancel', decision: 'deny', grants: [], raw: 'cancel' }
+    ])
+    // Replays match both the preserved shell-wrapped amendment and an older shortened one.
+    expect(codexChoiceOf(choices, redirected)?.id).toBe('execpolicy')
+    expect(codexChoiceOf(choices, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['ego-browser'] } })?.id).toBe('execpolicy')
+
+    const nestedQuotes = `ego-browser nodejs -e "console.log('hi')"`
+    const quoted = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['/bin/zsh', '-lc', nestedQuotes] } }
+    expect(codexChoices(['accept', quoted, 'cancel'], { kind: 'command', values: [nestedQuotes] }, 'cancel')[1]).toEqual({
+      id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: [nestedQuotes], scope: 'agent', behavior: 'allow' }], raw: quoted
+    })
+
+    // Cross-platform wrappers and safe compound shell commands also preserve Codex's proposal.
+    for (const amendment of [
+      ['/bin/sh', '-c', 'ego-browser nodejs < example.js'],
+      ['bash', '-lc', 'ego-browser nodejs < example.js'],
+      ['bash', '-l', '-c', 'cd app && ego-browser nodejs < example.js'],
+      ['powershell.exe', '-NoProfile', '-Command', 'ego-browser nodejs < example.js'],
+      ['pwsh', '-Command', 'ego-browser nodejs < example.js'],
+      ['cmd.exe', '/d', '/c', 'ego-browser nodejs < example.js']
+    ]) {
+      const proposal = { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } }
+      const script = amendment.at(-1) ?? ''
+      const offered = codexChoices(['accept', proposal, 'decline'], { kind: 'command', values: [script] }, 'decline')
+      expect(offered[1], JSON.stringify(amendment)).toEqual({
+        id: 'execpolicy', decision: 'allowForSession', grants: [{ kind: 'command', values: [script], scope: 'agent', behavior: 'allow' }], raw: proposal
+      })
+    }
+  })
+
+  it('drops empty, malformed, unsafe or overly broad execpolicy proposals', () => {
+    const cases: Array<[string[], string]> = [
+      [[], 'cat plan.md'],
+      [['/bin/zsh', '-lc'], 'cat plan.md'],
+      [['/bin/zsh', '-lc', ''], 'cat plan.md'],
+      [['/bin/zsh', '-lc', 'rm -rf build'], 'rm -rf build'],
+      [['/bin/zsh', '-lc', '/usr/bin/git push --force'], '/usr/bin/git push --force'],
+      [['/bin/zsh', '-lc', 'echo hi > out.txt'], 'echo hi > out.txt'],
+      [['/bin/zsh', '-lc', 'for i in $(seq 1 5); do echo $i; done'], 'for i in $(seq 1 5); do echo $i; done'],
+      [['/bin/zsh', '-lc', 'rm -rf build'], 'cat plan.md'],
+      [['git'], 'git add -A src/a.ts'],
+      [['/bin/zsh', '-lc', 'ls'], 'cat plan.md']
+    ]
+    for (const [amendment, command] of cases) {
+      const proposal = { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } }
+      expect(codexChoices(['accept', proposal, 'decline'], { kind: 'command', values: [command] }, 'decline').map((choice) => choice.id), JSON.stringify([amendment, command])).toEqual(['accept', 'decline'])
+    }
+  })
+
   it('falls back to once, this run and no for a server that lists nothing', () => {
     expect(codexChoices(null, { kind: 'files', values: ['a.ts'] }, 'decline')).toEqual([
       { id: 'accept', decision: 'allow', grants: [], raw: 'accept' },

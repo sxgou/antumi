@@ -2,10 +2,12 @@ import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { agentSupportsSquadPlanning, ChatPermissionMode, checkSquadStart, squadModes, type SquadPlanRef, type Task } from '@antumi/protocol'
-import { dismissError, openChatWhileStarting, perform, selectSquad, useCore, useReadsByInstruction } from '../core-store'
+import { dismissError, openChatWhileStarting, selectSquad, useCore, useReadsByInstruction, useSquadMemberModesSupported } from '../core-store'
 import { useOccludesBrowser } from '../browser-occlusion'
+import { performStart } from '../start-report'
 import { reasonText } from '../labels'
-import { resolveSquadRoster, squadSeatIssues, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
+import { providerFor } from '../model-provider-choice'
+import { resolveSquadRoster, squadMemberModes, squadSeatIssues, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
 import { usePreferences } from '../preferences'
 import { useAgentBackend } from './ChatOptionsBar'
 import { useEditsInPlace } from './TaskLaunch'
@@ -15,7 +17,8 @@ import { CloseIcon, SquadIcon } from './icons'
 export type SquadLaunchRequest = {
   taskId: string
   squadId: string
-  mode: ChatPermissionMode
+  // The team's, for a core whose developers share one; null where each has its own (squad-member-modes).
+  mode: ChatPermissionMode | null
   plan: SquadPlanRef | null
   planning: boolean
 }
@@ -27,12 +30,12 @@ export async function launchSquadTask({ taskId, squadId, mode, plan, planning }:
   const modeVersion = squadModeVersion(squadId)
   dismissError()
   useCore.setState({ taskLaunchId: null, squadPlan: null, squadLaunch: false })
-  const result = await openChatWhileStarting(taskId, () => perform((rpc) => rpc.call('squads.start', {
-    id: taskId, squadId, permissionMode: mode, allowBypass: true, ...(plan ? { plan } : {}), ...(planning ? { planFirst: true } : {})
+  const result = await openChatWhileStarting(taskId, () => performStart(() => useCore.getState().tasks[taskId]?.conversationId, (rpc) => rpc.call('squads.start', {
+    id: taskId, squadId, ...(mode ? { permissionMode: mode } : {}), allowBypass: true, ...(plan ? { plan } : {}), ...(planning ? { planFirst: true } : {})
   })))
   if (result) {
     // Keep any newer permission mode switched from the live run panel while setup was in progress.
-    if (squadModeVersion(squadId) === modeVersion) rememberSquadMode(squadId, mode)
+    if (mode && squadModeVersion(squadId) === modeVersion) rememberSquadMode(squadId, mode)
     if (!planning) showSquadRun(taskId)
     return true
   }
@@ -53,6 +56,9 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
   const error = useCore((state) => state.error)
   const available = Object.values(squads).filter((squad) => squad.archivedAt === null)
   const byInstruction = useReadsByInstruction()
+  const memberModes = useSquadMemberModesSupported()
+  const environment = useCore((state) => state.environment)
+  const providers = useCore((state) => state.modelProviders)
   const [squadId, setSquadId] = useState(task.squadId ?? available[0]?.id ?? '')
   // Each team starts in the mode it last started or ran in, until another is picked here.
   const remembered = usePreferences((state) => state.squadModes)
@@ -70,16 +76,20 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
   const planning = leaderPlans && leaderCanPlan && planFirst
   const planTitle = <b>{t('SquadLaunchDialog.planWithTheLeaderFirst')}</b>
   const planDetail = <span className="muted">{t(leaderCanPlan ? 'SquadLaunchDialog.theLeaderReadsCodeAndDiscussesThePlan' : 'SquadLaunchDialog.leaderPlanUnsupported')}</span>
-  const modes = resolvedSquad ? squadModes(resolvedSquad, true) : []
+  const modes = resolvedSquad && !memberModes ? squadModes(resolvedSquad, true) : []
   const readOnlyIssue = resolvedSquad ? squadSeatIssues(resolvedSquad, byInstruction)[0] ?? null : null
-  const mode = modes.includes(requested) ? requested : modes[0] ?? 'ask'
+  const mode = memberModes ? null : modes.includes(requested) ? requested : modes[0] ?? 'ask'
+  const developers = squad && memberModes ? squadMemberModes(squad, profiles,
+    (agent) => environment?.checks.find((check) => check.tool === agent)?.runtime?.active ?? null,
+    (member) => Boolean(providerFor(providers, member.modelProvider, member.agent))) : []
+  const noMode = !memberModes && !modes.length
   const dependencies = task.dependsOn.flatMap((id) => tasks[id] ? [tasks[id]] : [])
   // Planning reads only, so it may begin before the dependencies are done.
   const blocker = planning ? (task.status !== 'pending' ? 'not-pending' : task.repos.length ? null : 'missing-repo') : checkSquadStart(task, dependencies, Boolean(plan))
   const close = () => { dismissError(); useCore.setState({ taskLaunchId: null, squadPlan: null, squadLaunch: false }) }
   useEffect(() => { dialog.current?.showModal(); return () => dialog.current?.close() }, [])
   const start = () => {
-    if (starting || blocker || readOnlyIssue || !squad || squad.archivedAt !== null || !modes.length) return
+    if (starting || blocker || readOnlyIssue || !squad || squad.archivedAt !== null || noMode) return
     void launchSquadTask({ taskId: task.id, squadId, mode, plan, planning })
   }
   return <dialog ref={dialog} className="modal task-launch-dialog" aria-labelledby="squad-launch-title"
@@ -94,11 +104,17 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
           <ChatPicker label={t('NewTaskDialog.developmentSquad')} value={squadId} placeholder={t('SquadLaunchDialog.chooseSquad')} size="field" placement="below" onChange={(value) => { setSquadId(value); setPicked(null) }}
             options={available.map((each) => ({ value: each.id, label: each.name, description: each.description || t('SquadLaunchDialog.members', { value1: each.members.length - 1 }), icon: <SquadIcon /> }))} />
         </div>
-        <div className="task-launch-field"><span>{t('SquadLaunchDialog.developmentPermissions')}</span>
-          <ChatPicker label={t('SquadLaunchDialog.developmentPermissions')} value={mode} placeholder={t('ChatPlan.askEachTime')} size="field" placement="below"
+        {/* Each developer's own, set in the team's settings. */}
+        {memberModes ? squad && developers.length > 0 && <div className="task-launch-field"><span>{t('SquadLaunchDialog.developmentPermissions')}</span>
+          <span className="squad-launch-modes">
+            <span>{developers.map(({ member, mode: each }) => t('SquadLaunchDialog.memberMode', { name: member.name, mode: squadModeLabel(each) })).join(' · ')}</span>
+            <button type="button" className="link-button" onClick={() => { close(); selectSquad(squad.id) }}>{t('SquadLaunchDialog.editSquad')}</button>
+          </span>
+        </div> : <div className="task-launch-field"><span>{t('SquadLaunchDialog.developmentPermissions')}</span>
+          <ChatPicker label={t('SquadLaunchDialog.developmentPermissions')} value={mode ?? 'ask'} placeholder={t('ChatPlan.askEachTime')} size="field" placement="below"
             options={modes.map((each) => ({ value: each, label: squadModeLabel(each) }))}
             onChange={(value) => { const parsed = ChatPermissionMode.safeParse(value); if (parsed.success) setPicked(parsed.data) }} />
-        </div>
+        </div>}
       </fieldset>
       {leaderPlans && (
         <fieldset className="squad-launch-ways" disabled={starting}>
@@ -116,7 +132,7 @@ export function SquadLaunchDialog({ task, onSingle }: { task: Task; onSingle(): 
         <p className="modal-error" role="alert">{squadReadOnlyIssueText(readOnlyIssue)}<button type="button" className="link-button" onClick={() => { close(); selectSquad(squad.id) }}>{t('SquadLaunchDialog.editSquad')}</button></p>
       ) : blocker ? <p className="modal-error" role="alert">{reasonText(blocker, blocker)}</p>
         : error && <p className="modal-error" role="alert">{error}<SupportActions error={error} /></p>}
-      <footer className="modal-footer"><button type="button" className="button ghost" onClick={close}>{t('ChatCommandSettings.cancel')}</button><button type="submit" className="button primary" disabled={starting || Boolean(blocker || readOnlyIssue) || !squad || squad.archivedAt !== null || !modes.length}>{starting ? t('DiscussionDraft.starting') : planning ? t('SquadLaunchDialog.startPlanning') : t('ChatPlan.startSquadDevelopment')}</button></footer>
+      <footer className="modal-footer"><button type="button" className="button ghost" onClick={close}>{t('ChatCommandSettings.cancel')}</button><button type="submit" className="button primary" disabled={starting || Boolean(blocker || readOnlyIssue) || !squad || squad.archivedAt !== null || noMode}>{starting ? t('DiscussionDraft.starting') : planning ? t('SquadLaunchDialog.startPlanning') : t('ChatPlan.startSquadDevelopment')}</button></footer>
     </form>
   </dialog>
 }

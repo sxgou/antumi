@@ -23,6 +23,8 @@ import {
   type ChatItem,
   type Conversation,
   type RoutineFields,
+  CRON_PREVIEW_COUNT,
+  type CronPreview,
   type RoutineSummary,
   type ScheduledRun
 } from '@antumi/protocol'
@@ -81,8 +83,10 @@ function sameLaunch(before: RoutineTarget, after: RoutineTarget): boolean {
 }
 
 // The phone receives a summary of the latest run and fetches the actual results by page.
-export function routineSummary({ id, title, enabled, schedule, nextRunAt, conversationMode, conversationId, lastRun }: Routine): RoutineSummary {
-  const summary = { id, title, enabled, schedule, nextRunAt, conversationMode, conversationId }
+export function routineSummary({ id, title, enabled, schedule, nextRunAt, conversationMode, conversationId, lastRun, target }: Routine): RoutineSummary {
+  // Older phones reject a schedule kind they don't know, and no phone shows the schedule.
+  const summary = { id, title, enabled, schedule: schedule.kind === 'cron' ? { kind: 'manual' } as const : schedule, nextRunAt, conversationMode, conversationId,
+    profileId: target.kind === 'profile' ? target.profileId : null }
   if (!lastRun) return { ...summary, lastRun: null }
   const { result: _result, ...run } = lastRun
   return { ...summary, lastRun: run }
@@ -175,6 +179,19 @@ export class RoutineService {
     if (current.enabled && !enabled) this.deps.schedules.cancelRoutineRuns(id, 'routine-paused')
     this.announce()
     return this.found(id)
+  }
+
+  previewCron(expression: string): CronPreview {
+    const times: number[] = []
+    const checkedAt = this.now()
+    let after = checkedAt
+    for (let index = 0; index < CRON_PREVIEW_COUNT; index++) {
+      const next = nextOccurrence({ kind: 'cron', expression }, after)
+      if (next === null) break
+      times.push(next)
+      after = next
+    }
+    return { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, checkedAt, times }
   }
 
   conversationDeleted(id: string): void {
@@ -277,7 +294,7 @@ export class RoutineService {
   observe(conversationId: string, items: readonly ChatItem[]): void {
     for (const item of items) {
       if (item.kind !== 'turn' || !item.id.startsWith('turn:schedule:')) continue
-      const limited = items.some((each) => each.kind === 'usageLimit' && each.id === item.id.replace(/^turn:/, 'limit:'))
+      const limited = items.some((each) => each.kind === 'usageLimit' && !each.rateLimited && each.id === item.id.replace(/^turn:/, 'limit:'))
       if (limited) continue
       const run = this.deps.schedules.routineRunForTurn(conversationId, item.id)
       if (!run || (run.finishedAt != null && run.outcome !== 'awaiting')) continue

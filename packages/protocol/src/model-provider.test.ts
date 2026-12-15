@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MODEL_PROVIDER_PRESETS } from './model-provider-presets'
+import { CORE_FEATURES, rpcSchemas } from './rpc'
 import { AnthropicEndpoint, GeminiEndpoint, MODEL_PROVIDER_PRESET_IDS, ModelProvider, OpenAiEndpoint, ProviderModel, ProviderUrl, providerEndpoint, providerRouteKey, providerUrlProblem, providerWireFor } from './model-provider'
 
 const provider = (changes: Partial<ModelProvider> = {}): ModelProvider => ({
@@ -27,6 +28,15 @@ describe('model provider presets', () => {
 
   it('names Cursor in none, which runs only on its own account', () => {
     for (const preset of Object.values(MODEL_PROVIDER_PRESETS)) expect(preset.agents).not.toContain('cursor')
+  })
+
+  it('lists GLM-5.4 on both GLM Coding Plan presets', () => {
+    for (const id of ['zhipu-glm-coding', 'zai-glm-coding'] as const) {
+      const preset = MODEL_PROVIDER_PRESETS[id]
+      expect(preset.models.find((model) => model.id === 'glm-5.4')).toMatchObject({ contextWindow: 1_000_000, reasoningSummaries: true })
+      expect(preset.defaultModel).toBe('glm-5.3')
+      expect(preset.smallModel).toBe('glm-5.3-flash')
+    }
   })
 
   it('reads a provider of a preset it does not know as a custom one, keeping its endpoints', () => {
@@ -103,4 +113,14 @@ it('routes a Gemini endpoint to Antigravity without enabling other agent wires',
 
 it.each(['file:///tmp/provider', 'https://user:pass@example.com', 'https://example.com?key=secret', 'https://example.com#fragment'])('applies the same address rules to Gemini: %s', (baseUrl) => {
   expect(GeminiEndpoint.safeParse({ baseUrl }).success).toBe(false)
+})
+
+it('declares new-api-quota-refresh feature and validates modelProviders.refreshQuota schema', () => {
+  expect(CORE_FEATURES).toContain('new-api-quota-refresh')
+  expect(rpcSchemas['modelProviders.refreshQuota'].params.parse({ id: 'custom-1' })).toEqual({ id: 'custom-1' })
+  expect(rpcSchemas['modelProviders.refreshQuota'].params.safeParse({ id: '../bad' }).success).toBe(false)
+  const parsed = rpcSchemas['modelProviders.refreshQuota'].result.parse({
+    ...provider({ newApiThreshold: 1000, newApiQuota: { status: 'ok', key: 5000, balance: 10000 } })
+  })
+  expect(parsed.newApiQuota).toEqual({ status: 'ok', key: 5000, balance: 10000 })
 })

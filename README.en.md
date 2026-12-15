@@ -2,9 +2,9 @@
 
 # Antumi
 
-### Your agents, on call for you.
+### Turn your coding agents into bots that stay on call for you.
 
-Antumi is a desktop workbench: it takes on new tasks and bugs as they come in, answers colleagues' questions about the code in team chat, and switches accounts to keep going when quota runs out.<br>It uses the Claude Code and Codex you already have installed, with no new sign-in.
+Give Claude Code or Codex a name, a job, a memory and permissions, and it becomes an agent that works on its own:<br>it has a home conversation, takes bugs and tasks, patrols on a schedule, answers colleagues in team chat, and gathers what needs your sign-off in one place.<br>It runs on the CLIs and sign-ins you already have; any of twenty-three agents can be the engine.
 
 [![Release](https://img.shields.io/github/v/release/flyhero/antumi?include_prereleases&label=release&color=blue)](https://github.com/flyhero/antumi/releases)
 [![Downloads](https://img.shields.io/github/downloads/flyhero/antumi/total?color=blue)](https://github.com/flyhero/antumi/releases)
@@ -15,7 +15,7 @@ Antumi is a desktop workbench: it takes on new tasks and bugs as they come in, a
 [![HarmonyOS](https://img.shields.io/badge/HarmonyOS-000000?logo=harmonyos&logoColor=white)](https://github.com/flyhero/antumi/releases?q=tag:harmony-v0&expanded=true)
 [![License](https://img.shields.io/github/license/flyhero/antumi?color=lightgrey)](LICENSE)
 
-**[Download the latest](#download) · [Start in three minutes](#start-in-three-minutes)** · [What it does](#what-it-does) · [Supported agents](#supported-agents) · [Also included](#also-included) · [FAQ](#faq)
+**[Download the latest](#download) · [Start in three minutes](#start-in-three-minutes)** · [Agents](#agents-bots-that-do-the-work) · [What it does for you](#what-it-does-for-you) · [Supported agents](#supported-agents) · [Also included](#also-included) · [FAQ](#faq)
 
 [简体中文](README.md) · **English**
 
@@ -39,7 +39,10 @@ Antumi is a desktop workbench: it takes on new tasks and bugs as they come in, a
   <a href="#supported-agents" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="Qoder (Global)"><img src="docs/assets/agents/qoder.svg" alt="Qoder (Global)" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="Qoder CN"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#supported-agents" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>
+  <a href="#supported-agents" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#supported-agents" title="Doubao"><img src="packages/desktop/src/renderer/src/assets/doubao.png" alt="Doubao" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#supported-agents" title="SenseTime Raccoon"><img src="packages/desktop/src/renderer/src/assets/raccoon.png" alt="SenseTime Raccoon" width="32" height="32" /></a>
+  <a href="#supported-agents" title="OpenClaw"><img src="docs/assets/agents/openclaw.svg" alt="OpenClaw" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi on the desktop, the same conversation carried on from a phone, and colleagues asking an agent in Slack, Feishu and DingTalk" />
@@ -50,11 +53,33 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 </div>
 
-## What it does
+## Agents: bots that do the work
 
-You already use Claude Code, Codex or another agent CLI in a terminal. Antumi stands in front of them: it brings the work in, hands it to the right agent, and gathers everything that needs your sign-off in one place.
+An agent CLI in a terminal answers when you ask. An agent in Antumi has a name, a job and a memory, and knows what to do and how far it may go when no one is watching.
 
-The four things below come first; click an image to see it full size. The rest is under [Also included](#also-included), and setup steps are in the [user guide](docs/GETTING-STARTED.en.md).
+In the sidebar, open Agents and click New agent. Start from a template such as Code reviewer or Root cause analyst, or right-click a conversation that went well and choose Save as agent. Pick the agent CLI, model and instructions, and it is ready. Every agent has:
+
+| | |
+|---|---|
+| **Home conversation** | Where you find it. Pin it under Agents at the top of the conversation list and click to talk; changed instructions and permissions take effect from the next message. WeChat remote can connect straight to it. |
+| **Work** | Board tasks, routines and issue automation can all be given to it, and it brings its instructions, memory and permissions along. Its tasks, delegations and routine runs are listed under Work on its page. |
+| **Routines** | Run daily, on weekdays, weekly or on a Cron expression, each in a new conversation or all in the home conversation. Turn on Patrol on a schedule and, by default at 10:00 every weekday, it looks around read-only and notes what needs you (to review, waiting on you, failed) as to-dos. |
+| **Chat platforms** | Connect it to Feishu, Lark, DingTalk, WeCom or Slack, and colleagues mention it with questions. It answers read-only by default; set a connection to Open and it acts on what colleagues ask, leaving anything that needs approval to you. |
+| **Memory** | The chat shows what it saved, and under Memory you can read, edit or clear it, or have it tidy entries up for you to confirm. It never reads or writes the CLI's own memory. |
+| **Permissions** | From asking each time to allowing everything, set per agent by you. Make it read-only and it analyses without changing files; set How it works to Coordinates only and it hands work out instead of doing it. |
+
+**Agents working as a crew.** A Coordinates only agent acts as a lead: code work goes out as board tasks, members finish on their own branches and hand back to it for review first, and a member unsure of something asks it before asking you. Permission prompts are never answered on your behalf; they always reach you. Agents can also be delegated to with `@`, join a team, or take part in a group chat.
+
+Each agent also gets a small mascot avatar that moves while it works, waits on you or fails, and agents can be sorted into groups.
+
+## What it does for you
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/overview-en-dark.svg" />
+  <img src="docs/assets/readme/overview-en-light.svg" alt="How work flows: tasks and bugs, questions in team chat, what you ask for in an agent's home conversation or from your phone or WeChat, and routines and the daily patrol come in; your agent takes them with its instructions, memory and permissions, taking on new items, answering in team chat, working in a worktree per task that it can hand to another agent, and running on time while switching accounts when quota runs out; the work goes to the twenty-three agents you already have, on their own sign-ins; progress is written back to the issue, answers land under the message in chat, approvals and reviews wait in Overview with a notification, and patrol findings become to-dos" width="100%" />
+</picture>
+
+The four things below are used most, whether you give them to an agent you saved or straight to a CLI; click an image to see it full size. The rest is under [Also included](#also-included), and setup steps are in the [user guide](docs/GETTING-STARTED.en.md).
 
 <table>
 <tr>
@@ -62,7 +87,7 @@ The four things below come first; click an image to see it full size. The rest i
 
 ### New tasks and bugs are taken on for you
 
-A new task or bug in a source goes first to an agent you pick for a look. Whether it only reports back or opens a task to fix it, and whether it writes back to the original issue, is up to you.
+A new task or bug from GitHub, Jira, Linear, ZenTao or another source goes first to an agent you pick for a look. Whether it only reports back or opens a task to fix it, and whether it writes back to the original issue, is up to you.
 
 [Connect a source](docs/GETTING-STARTED.en.md#task-sources) · [Automation](docs/SOURCE-AUTO-INVESTIGATION.md) (Chinese) · [Writeback](docs/SOURCE-WRITEBACK.md) (Chinese)
 
@@ -76,7 +101,7 @@ A new task or bug in a source goes first to an agent you pick for a look. Whethe
 
 ### Colleagues ask in team chat, it answers for you
 
-Colleagues mention the agent in Feishu, Lark, DingTalk or Slack, and it reads the code to answer. It reads and never changes anything, sees only the projects you picked, and who asked what is on record.
+Colleagues mention the agent in Feishu, Lark, DingTalk, WeCom or Slack, and it reads the code to answer. By default it only reads, sees only the projects you picked, and who asked what is on record; on a connection you opened, it takes the work on.
 
 [Set it up](docs/GETTING-STARTED.en.md#let-colleagues-ask-on-slack-feishu-or-dingtalk) · [What it can reach](docs/CHANNELS.md#信任模型) (Chinese)
 
@@ -90,7 +115,7 @@ Colleagues mention the agent in Feishu, Lark, DingTalk or Slack, and it reads th
 
 ### Several agents on one job
 
-Type `@` to hand a piece of work to another agent; the result comes back to the main conversation on its own. Bigger work goes to a team, and a plan not yet settled starts in a group chat.
+Type `@` to hand a piece of work to another agent; the result comes back to the main conversation on its own, and a member unsure of something asks the main conversation first. Bigger work goes to a team, and a plan not yet settled starts in a group chat.
 
 [Delegation](docs/ARCHITECTURE.md#智能体与委派) · [Teams](docs/ARCHITECTURE.md#团队) · [Group chat](docs/ARCHITECTURE.md#群聊) · [Handoff](docs/GETTING-STARTED.en.md#handoff)
 
@@ -121,7 +146,7 @@ With another account, it switches and the same conversation carries on. Without 
 | | Delegation | Team | Group chat |
 |---|---|---|---|
 | **For** | A separate piece of work: a review, tests, a root cause | One job that needs splitting up | Talking the plan through before anyone builds |
-| **Start** | Type `@` in the composer and pick a ready agent or a saved one | Give the task to a team | New group chat, pick 2–5 members |
+| **Start** | Type `@` in the composer and pick a ready agent or a saved one | Give the task to a team | New group chat, pick 2–5 agent CLIs or saved agents |
 | **Changes code** | Read-only analysis, or development in its own worktree; both can run at once | Developers change it, a lead splits the work, a reviewer checks it | No one; discussion only |
 | **Result** | Comes back to the main conversation | All in one worktree, waiting for your review | The host sums up; you can start a task from the conclusion |
 
@@ -173,17 +198,20 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 Install and sign in to at least one agent CLI first. On first launch, Antumi checks whether each is installed and usable.
 
-1. **Give it a small task.** In the sidebar, open Tasks and click +, pick a project and an agent, write one line about what should change, and click Start. Antumi creates a worktree of its own; the agent proposes a plan first and changes code only after you approve it.
-2. **Go do something else.** A system notification arrives when it is done or waiting for you, and everything waiting on you is in the Overview.
-3. **Review.** In the inspector on the right, read the diff of the whole branch, run the project's checks, and have the agent open the page in the built-in browser. Merge when you are satisfied.
+1. **Make an agent.** In the sidebar, open Agents and click New agent, pick a template, the agent CLI and a permission mode, save, then right-click its card and choose Pin under Agents.
+2. **Give it a small task.** In the sidebar, open Tasks and click +, pick a project, choose the agent you just made to carry it out, write one line about what should change, and click Start. Antumi creates a worktree of its own; a plan comes first, and code changes only after you approve it.
+3. **Go do something else.** A system notification arrives when it is done or waiting for you, and everything waiting on you is in the Overview. You can keep giving it other work in its home conversation.
+4. **Review.** In the inspector on the right, read the diff of the whole branch, run the project's checks, and have it open the page in the built-in browser. Merge when you are satisfied.
 
-For what comes next, each has its own section: [connect an issue source](docs/GETTING-STARTED.en.md#task-sources) · [add accounts](docs/GETTING-STARTED.en.md#multiple-accounts) · [connect a chat platform](docs/GETTING-STARTED.en.md#let-colleagues-ask-on-slack-feishu-or-dingtalk) · [connect your phone](docs/GETTING-STARTED.en.md#on-your-phone) · [use a coding plan or custom endpoint](docs/GETTING-STARTED.en.md#model-providers). In the app it is also under Help → User guide.
+Next, let the agent stay on call: [what an agent can be set to do](docs/ARCHITECTURE.md#智能体与委派) (Chinese) · [connect an issue source](docs/GETTING-STARTED.en.md#task-sources) · [connect a chat platform](docs/GETTING-STARTED.en.md#let-colleagues-ask-on-slack-feishu-or-dingtalk) · [WeChat remote](docs/MOBILE.md#个人微信远程) (Chinese).
+
+Other setup: [add accounts](docs/GETTING-STARTED.en.md#multiple-accounts) · [connect your phone](docs/GETTING-STARTED.en.md#on-your-phone) · [use a coding plan or custom endpoint](docs/GETTING-STARTED.en.md#model-providers) · [connect OpenClaw](docs/OPENCLAW.md) (Chinese). In the app it is also under Help → User guide.
 
 Routines, scheduled sends, automation and chat-platform answers only run while the computer is awake; the coffee cup in the status bar keeps it awake.
 
 ## Supported agents
 
-Twenty: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global), Qoder CN and Kiro CLI. Use whichever you have installed; any of them can hand off to another, and any can be delegated to with `@`.
+Twenty-three: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global), Qoder CN, Kiro CLI, Doubao, SenseTime Raccoon and OpenClaw. Use whichever you have installed; any of them can be an agent's engine, hand off to another, and be delegated to with `@`.
 
 <details>
 <summary><b>Each agent's permission modes and what it supports</b></summary>
@@ -210,6 +238,9 @@ Twenty: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity,
 | [**Qoder (Global)**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
 | [**Qoder CN**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
 | [**Kiro CLI**](docs/KIRO.md) (3.0+) | Supervised · Autopilot | — | ✓ | ✓ | — |
+| **Doubao** | Always ask · Ask when risky · Allow all | — | — | — | — |
+| **SenseTime Raccoon** | Default · Any files · Full access | — | — | — | — |
+| [**OpenClaw**](docs/OPENCLAW.md) | Gateway default | — | — | — | — |
 
 - An agent marked — for read-only delegation can only be delegated work that may change code.
 - In conversations you run yourself, Allow everything is never selected by default. Unattended runs such as routines and scheduled sends always allow everything: they ask nothing, so a run can finish on its own.
@@ -224,9 +255,9 @@ You can also skip the official account: under Settings → Model providers, conn
 
 | | |
 |---|---|
-| **Phone app** | On an Android phone, read conversations, answer requests, send messages and images, create and start tasks. Agents still run on the computer. Off the same Wi‑Fi, go through Tailscale or your own server. [Docs](docs/GETTING-STARTED.en.md#on-your-phone) |
-| **Routines and scheduling** | Run daily, on weekdays or weekly, or hold a message until a set time. Cursor and Antigravity are not supported yet. [Docs](docs/GETTING-STARTED.en.md#scheduling-send-when-quota-resets-or-at-a-set-time) |
-| **Agents** | Save a role, a model, skills and MCP servers as one of My agents. Chat with it, delegate to it with `@`, add it to a team, or pin it to the sidebar. [Docs](docs/ARCHITECTURE.md#智能体与委派) (Chinese) |
+| **Phone app** | On an Android or HarmonyOS phone, read conversations, answer requests, send messages and files, create and start tasks; on Android, also handle work your agents handed out from the Agents screen. Agents still run on the computer. Off the same Wi‑Fi, go through Tailscale or your own server. [Docs](docs/GETTING-STARTED.en.md#on-your-phone) |
+| **WeChat remote** | Message an agent from personal WeChat: it lands in the agent's home conversation, and its replies and routine results come back to WeChat. [Docs](docs/MOBILE.md#个人微信远程) (Chinese) |
+| **Scheduling** | Hold a message, a task or a plan approval until quota resets or a set time. [Docs](docs/GETTING-STARTED.en.md#scheduling-send-when-quota-resets-or-at-a-set-time) |
 | **Split view** | Hold ⌘ and click another conversation: implement on one side, read another agent's advice on the other. [Docs](docs/GETTING-STARTED.en.md#split-view-two-conversations-side-by-side) |
 | **Files, terminal, browser** | Edit files, watch the dev server and check pages in the workspace. Agents can open pages and read the console themselves. Each panel can be dragged out into its own window. |
 | **Helper and translation** | Select a passage and hand it to the helper to explain, or translate a reply into your language. A lightweight model does it, outside the main conversation's context. [Docs](docs/GETTING-STARTED.en.md#helper-and-translation) |
@@ -243,11 +274,26 @@ Shortcuts you will use: <kbd>N</kbd> on the board to note a task, <kbd>⌘</kbd>
 - **All on your computer.** Tasks, conversations and settings are kept in `~/.antumi/`. The backend listens only on `127.0.0.1` and needs this machine's token to connect; only when you turn on phone access does it open a second port, for paired phones.
 - **Secrets are kept apart.** Task source tokens are stored in a file with mode 600 and handed only to their own source, never back to the interface and never to an agent.
 - **Phone to computer is end-to-end encrypted.** Through your own relay server, the server only forwards ciphertext it cannot read.
-- **The agent in team chat is read-only.** It can read only files in the projects you picked that `.gitignore` does not exclude, and nothing else on this computer.
+- **The agent in team chat is read-only by default.** It can read only files in the projects you picked that `.gitignore` does not exclude, and nothing else on this computer. Only on a connection you set to Open does it act with its own permissions.
+- **You decide how far an agent may go.** Permission modes are set per agent, and only you can answer what needs your approval, for delegated members too.
 
 Details are in [Architecture](docs/ARCHITECTURE.md), [Phone app](docs/MOBILE.md) and [Chat platforms](docs/CHANNELS.md#信任模型) (all Chinese).
 
 ## FAQ
+
+<details>
+<summary><b>How is an agent different from just opening a Claude Code conversation?</b></summary>
+
+The same CLI runs underneath. An agent adds a fixed identity: its instructions, model, skills, MCP servers, permissions and memory are kept together and brought to every start. It has a home conversation you can always find, and it can take tasks, run on a schedule and sit on a chat platform. For a one-off question, a plain conversation is enough.
+
+</details>
+
+<details>
+<summary><b>Is it safe to let it work while no one is watching?</b></summary>
+
+How far it goes is the permission mode you give it. With no mode set, unattended runs such as routines allow everything; with any other mode, a step that needs approval stops and waits for you, and no one approves it for you. Read-only and Coordinates only are kept by its instructions. A chat-platform connection is locked down by default and can only read the projects you picked.
+
+</details>
 
 <details>
 <summary><b>Do I need to buy an API or sign up for an account?</b></summary>
@@ -321,6 +367,11 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 
 Antumi is free and open source. If it helps you, consider sponsoring it. Sponsorship goes to Antumi's ongoing development, including relay services, plus development and certificates on every platform.
 
+### Thanks to our sponsors
+
+- **Financial support** — [聚天地之灵气](https://github.com/dashangxue), [侯明汕](https://aircompressor.work), 云, 深山鹧鸪, 铭川Milo, 小纽扣, and [Bone](https://github.com/Bone111)
+- **Relay service support** — [urzeye](https://github.com/urzeye)
+
 <table>
   <tr>
     <th>WeChat Reward</th>
@@ -344,4 +395,13 @@ Antumi keeps getting better as more people join in. You are welcome to help impr
 
 <a href="https://github.com/flyhero/antumi/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=flyhero/antumi" alt="Antumi contributors" />
+</a>
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=flyhero%2Fantumi&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date" alt="GitHub stars for Antumi over time" />
+  </picture>
 </a>

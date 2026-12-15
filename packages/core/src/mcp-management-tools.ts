@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import {
-  AgentProfileFields, ChatCommandFields, MANAGEMENT_EDIT_TOOLS, MANAGEMENT_READ_TOOLS, MANAGEMENT_TOOLS, MAX_SQUAD_MEMBERS, MIN_SQUAD_MEMBERS, SquadFields, rpcMethods,
-  type Conversation, type RpcConnection, type RpcMethod, type RpcParams
+  AgentProfileFields, ChatCommandFields, MANAGEMENT_EDIT_TOOLS, MANAGEMENT_READ_TOOLS, MANAGEMENT_TOOLS, MAX_SQUAD_MEMBERS, MIN_SQUAD_MEMBERS, RequestedTarget, RoutineSchedule, RoutineTarget, SquadFields, SquadMember, rpcMethods,
+  type Conversation, type RpcConnection, type RpcMethod, type RpcParams, type Squad
 } from '@antumi/protocol'
+import { mcpInputSchema } from './mcp-schema'
 
 type WithCore = <T>(action: (rpc: RpcConnection) => Promise<T>) => Promise<T>
 type Access = 'none' | 'readOnly' | 'write'
@@ -11,7 +12,7 @@ function managementAccess(conversation: Conversation, squad: boolean): Access {
   if (squad || conversation.parentConversationId || conversation.discussionId || conversation.squadRunId
     || conversation.routineId || conversation.helperOf || conversation.archivedAt != null) return 'none'
   return conversation.workspaceReadOnly || conversation.planOnly
-    || ['plan', 'readOnly'].includes(conversation.chatOptions?.permissionMode ?? '') ? 'readOnly' : 'write'
+    || ['plan', 'readOnly', 'read-only'].includes(conversation.chatOptions?.permissionMode ?? '') ? 'readOnly' : 'write'
 }
 
 async function scope(rpc: RpcConnection, id: string) {
@@ -34,17 +35,23 @@ function spec(name: string, description: string, input: z.ZodType) {
   const readOnly = MANAGEMENT_READ_TOOLS.includes(name)
   const edit = MANAGEMENT_EDIT_TOOLS.includes(name)
   return {
-    name, description, inputSchema: z.toJSONSchema(input),
+    name, description, inputSchema: mcpInputSchema(input),
     annotations: { readOnlyHint: readOnly, destructiveHint: edit, idempotentHint: readOnly || edit || name === MANAGEMENT_TOOLS.skillSetActivation, openWorldHint: name === MANAGEMENT_TOOLS.skillSearch || name === MANAGEMENT_TOOLS.skillInstall }
   }
 }
 
-// Reuse the RPC contracts, with create-only schemas for the two save methods.
-function tool<M extends RpcMethod>(name: string, feature: string, description: string, method: M, params: z.ZodType<RpcParams<M>>) {
+// Reuse the RPC contracts, with stricter or flatter MCP input schemas where needed; calls still
+// validate against the full `params` contract before reaching core.
+function tool<M extends RpcMethod>(name: string, feature: string, description: string, method: M, params: z.ZodType<RpcParams<M>>,
+  input?: z.ZodType) {
   return {
     feature,
-    spec: spec(name, description, params),
+    spec: spec(name, description, input ?? params),
     run: async (withCore: WithCore, raw: Record<string, unknown>) => {
+      if (input) {
+        const checked = input.safeParse(raw)
+        if (!checked.success) throw invalid(checked.error)
+      }
       const args = params.safeParse(raw)
       if (!args.success) throw invalid(args.error)
       return withCore((rpc) => rpc.call(method, args.data))
@@ -54,8 +61,9 @@ function tool<M extends RpcMethod>(name: string, feature: string, description: s
 
 // An edit where the RPC saves the whole item: the fields given go over what core has saved, so one
 // left out keeps its value rather than taking the default a new item would get.
-function editTool<M extends RpcMethod>(name: string, feature: string, description: string, input: z.ZodObject, what: string,
-  saved: (rpc: RpcConnection) => Promise<ReadonlyArray<{ id: string }>>, method: M, params: z.ZodType<RpcParams<M>>) {
+function editTool<M extends RpcMethod, T extends { id: string }>(name: string, feature: string, description: string, input: z.ZodObject, what: string,
+  saved: (rpc: RpcConnection) => Promise<ReadonlyArray<T>>, method: M, params: z.ZodType<RpcParams<M>>,
+  keep: (current: T, given: Record<string, unknown>) => Record<string, unknown> = (_current, given) => given) {
   return {
     feature,
     spec: spec(name, description, input),
@@ -66,7 +74,7 @@ function editTool<M extends RpcMethod>(name: string, feature: string, descriptio
       return withCore(async (rpc) => {
         const current = (await saved(rpc)).find((each) => each.id === given.id)
         if (!current) throw new Error(`找不到 ID 为 ${String(given.id)} 的${what}，先查询再修改`)
-        const merged = params.safeParse({ ...current, ...given })
+        const merged = params.safeParse({ ...current, ...keep(current, given) })
         if (!merged.success) throw invalid(merged.error)
         return rpc.call(method, merged.data)
       })
@@ -82,6 +90,41 @@ const EditId = z.object({ id: z.string().uuid() })
 // Nor whether it only coordinates: that is how far the user lets it go in the projects.
 // Nor its face, which the user rerolls. An edit keeps what the user set.
 const ProfileInput = AgentProfileFields.omit({ delegationMode: true, audience: true, permissions: true, projectPaths: true, coordinator: true, avatar: true })
+// A member's `profile` is a read-only snapshot filled by core from `profileId`, never supplied over MCP.
+// Nor its permission mode, which goes before the team's: an agent could have a member allow everything.
+const SquadMemberInput = SquadMember.omit({ profile: true, permissionMode: true }).strict()
+// A member list handed in whole keeps the mode the user picked for each member it still holds.
+function keepMemberModes(current: Squad, given: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(given.members)) return given
+  const modes = new Map(current.members.map((member) => [member.id, member.permissionMode ?? null]))
+  const withMode = (member: unknown) => {
+    const parsed = SquadMemberInput.safeParse(member)
+    return parsed.success ? { ...parsed.data, permissionMode: modes.get(parsed.data.id) ?? null } : member
+  }
+  return { ...given, members: given.members.map(withMode) }
+}
+const SquadCreateInput = z.object({ ...SquadFields.shape, members: z.array(SquadMemberInput).min(MIN_SQUAD_MEMBERS).max(MAX_SQUAD_MEMBERS) }).strict()
+const SquadUpdateInput = SquadCreateInput.partial().extend(EditId.shape).strict()
+// Desktop/core-internal conversation target fields (rich references, limit resume, plan approval) stay off MCP.
+const [ScheduleTaskTarget, ScheduleConversationTarget] = RequestedTarget.options
+const ScheduleCreateInput = rpcMethods['schedules.create'].params.extend({
+  target: z.discriminatedUnion('kind', [
+    ScheduleTaskTarget.strict(),
+    ScheduleConversationTarget.omit({ resumes: true, references: true, plan: true }).strict()
+  ])
+}).strict()
+// Every branch's fields in one object, all optional: MCP hosts count a union's branches in full.
+// Calls still pass the union itself (`params`) before they reach core.
+function flattened(options: readonly z.ZodObject[]) {
+  const fields = options.flatMap((option) => Object.entries(option.shape).filter(([key]) => key !== 'kind').map(([key, field]) => [key, field.optional()]))
+  return z.object({ kind: z.enum(options.map((option) => option.shape.kind.value)), ...Object.fromEntries(fields) }).strict()
+}
+const RoutineTargetInput = flattened(RoutineTarget.options).extend({ projectPaths: RoutineTarget.options[0].shape.projectPaths, text: RoutineTarget.options[0].shape.text })
+const RoutineCreateInput = rpcMethods['routines.create'].params.omit({ patrol: true }).extend({
+  schedule: flattened(RoutineSchedule.options),
+  target: RoutineTargetInput
+}).strict()
+const RoutineUpdateInput = RoutineCreateInput.partial().extend(EditId.shape).strict()
 
 const tools = [
   tool(MANAGEMENT_TOOLS.profileList, 'agent-profiles',
@@ -98,18 +141,18 @@ const tools = [
     '列出已保存的团队配置，包含 ID、归档状态、队长、成员和职责；不包含团队运行记录。只读。',
     'squads.list', rpcMethods['squads.list'].params),
   tool(MANAGEMENT_TOOLS.squadCreate, 'squads',
-    `创建团队配置，不会启动任务。提供 ${MIN_SQUAD_MEMBERS}–${MAX_SQUAD_MEMBERS} 名成员，成员 id 为各自唯一 UUID，leaderId 指向其中一名只读队长，至少一名成员 capability 为 develop。可用 profileId 引用已保存的智能体；先查询配置获取 ID。成功返回团队和 ID。`,
-    'squads.create', rpcMethods['squads.create'].params.strict()),
+    `创建团队配置，不启动任务。提供 ${MIN_SQUAD_MEMBERS}–${MAX_SQUAD_MEMBERS} 名成员（各自唯一 UUID id），leaderId 指向只读队长，至少一名 develop 成员；可用 profileId 引用已保存智能体（先查配置获取 ID）。成功返回团队和 ID。`,
+    'squads.create', rpcMethods['squads.create'].params.strict(), SquadCreateInput),
   editTool(MANAGEMENT_TOOLS.squadUpdate, 'squads',
-    '修改已保存的团队配置。id 必填，只传要改的字段，未传的字段保持原值；members 整体替换，修改成员时传完整成员列表，并保持 leaderId 指向只读成员、至少一名 develop 成员。先查询团队获取 ID 和当前成员；正在运行的团队任务不受影响。成功返回修改后的团队。',
-    z.object(SquadFields.shape).partial().extend(EditId.shape).strict(), '团队', (rpc) => rpc.call('squads.list', {}),
-    'squads.update', rpcMethods['squads.update'].params),
+    '修改团队配置。id 必填，仅传待改字段，其余保持原值；members 整体替换（传完整列表，leaderId 须指向只读成员且至少一名 develop）。先查团队获取 ID 和成员；不影响运行中的团队任务。',
+    SquadUpdateInput, '团队', (rpc) => rpc.call('squads.list', {}),
+    'squads.update', rpcMethods['squads.update'].params, keepMemberModes),
   tool(MANAGEMENT_TOOLS.scheduleList, 'schedules',
     '列出一次性预约及近期执行记录，包含 ID、目标、状态、计划时间和错误。只读。',
     'schedules.list', rpcMethods['schedules.list'].params),
   tool(MANAGEMENT_TOOLS.scheduleCreate, 'schedules',
-    '创建一次性预约：target.kind 为 task 时启动 taskId 指定的已有任务，为 conversation 时向 conversationId 指定的会话发送 text（空文本表示继续计划）。notBefore 是 Unix 毫秒时间戳，null 表示额度允许时尽快执行。目标 ID 须已知；周期重复执行使用 antumi_routine_create。成功返回预约和状态，表示已安排，未必已执行。',
-    'schedules.create', rpcMethods['schedules.create'].params.strict()),
+    '创建一次性预约：target.kind 为 task 启动已有任务（taskId），为 conversation 向会话（conversationId）发送 text（空文本表示继续计划）。notBefore 为 Unix 毫秒时间戳，null 表示额度允许时尽快执行；周期任务用 antumi_routine_create。',
+    'schedules.create', rpcMethods['schedules.create'].params.strict(), ScheduleCreateInput),
   tool(MANAGEMENT_TOOLS.scheduleUpdate, 'schedules',
     '修改还在等待的一次性预约。id 必填；notBefore 改执行时间（Unix 毫秒时间戳，null 表示额度允许时尽快执行）；text 改会话预约要发送的内容，任务预约不能改 text。已开始或已结束的预约不能修改。先查询预约获取 ID；成功返回修改后的预约。',
     'schedules.update', rpcMethods['schedules.update'].params.strict()),
@@ -117,11 +160,11 @@ const tools = [
     '列出周期例程，包含 ID、周期、任务指令、启用状态、下次执行时间及最近一次结果。只读。',
     'routines.list', rpcMethods['routines.list'].params),
   tool(MANAGEMENT_TOOLS.routineCreate, 'routines',
-    '创建例程，默认每次执行新开会话。schedule 支持 hourly、daily、weekdays、weekly 和 manual；hourly 可指定 minute（0 到 59 的整数，省略时在整点触发）。时刻按 Antumi core 所在机器的本地时区，weekly.days 中 0 是周日。target.kind 为 new，指定外部智能体 agent（或 auto）、项目绝对路径 projectPaths 和工作指令 text；kind 为 profile 时交给已保存的智能体 profileId 执行，into 取 new（每次新开会话）或 home（发到它的常驻会话，projectPaths 传空数组）。enabled 默认 true。返回例程和下次执行时间。',
-    'routines.create', rpcMethods['routines.create'].params.omit({ patrol: true }).strict()),
+    '创建周期例程（默认每次新开会话，按 core 本地时区）。schedule 按 kind 传参：hourly(every, 可选 minute 0–59 默认整点)、daily/weekdays(time HH:MM)、weekly(days 0=周日, time)、cron(expression 五段 Cron，如 0 9 1 * *)、manual。target 按 kind 传参：new(agent 或 auto, projectPaths, text, 可选 model/effort)、profile(profileId, into: new|home, projectPaths，home 传 [], text)。enabled 默认 true。',
+    'routines.create', rpcMethods['routines.create'].params.omit({ patrol: true }).strict(), RoutineCreateInput),
   tool(MANAGEMENT_TOOLS.routineUpdate, 'routines',
-    '修改例程。id 必填，只传要改的字段：title、schedule、target 或 enabled（false 暂停、true 恢复），未传的保持原值；schedule 和 target 整体替换，格式同 antumi_routine_create；替换 hourly 调度时省略 minute 会恢复整点触发。先查询例程获取 ID 和当前设置；正在执行的那次不受影响。返回修改后的例程和下次执行时间。',
-    'routines.update', rpcMethods['routines.update'].params.omit({ patrol: true }).strict()),
+    '修改例程。id 必填，仅传待改字段（title、schedule、target、enabled、conversationMode），其余保持原值；schedule/target 整体替换（格式同 antumi_routine_create，hourly 省略 minute 恢复整点）。先查例程获取 ID；不影响当次运行。',
+    'routines.update', rpcMethods['routines.update'].params.omit({ patrol: true }).strict(), RoutineUpdateInput),
   tool(MANAGEMENT_TOOLS.skillList, 'skills-library',
     '列出 Antumi 已安装的技能仓库、仓库 ID、可用技能和启用策略。安装前检查是否已有，启用前从结果选择技能名称。只读。',
     'skills.list', rpcMethods['skills.list'].params),

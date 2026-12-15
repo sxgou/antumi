@@ -5,8 +5,10 @@ import type { StateCreator } from 'zustand'
 import type { BackendLocationState, BackendProblem } from '../../../shared/backend-location'
 import { notStarted, sameLocation, useBackendLocation } from '../backend-location-state'
 import { setLocale } from '../i18n'
+import { usePreferences } from '../preferences'
 import { BackendLocationNotice } from './BackendLocationNotice'
-import { backendLocationOptions, BackendLocationSettings, confirmSwitch, sshLocation } from './BackendLocationSettings'
+import { BackendLocationMenu } from './BackendLocationMenu'
+import { backendLocationOptions, BackendLocationSettings, confirmSwitch, locationOfOption, sshLocation } from './BackendLocationSettings'
 
 vi.mock('zustand', async (original) => {
   const actual = await original<typeof import('zustand')>()
@@ -16,7 +18,8 @@ vi.mock('zustand', async (original) => {
   } }
 })
 const askConfirm = vi.hoisted(() => vi.fn(async () => false))
-vi.mock('../confirm-dialog', () => ({ askConfirm }))
+const askConfirmWithOption = vi.hoisted(() => vi.fn(async (): Promise<{ option: boolean } | null> => null))
+vi.mock('../confirm-dialog', () => ({ askConfirm, askConfirmWithOption }))
 
 const DISTROS = [
   { name: 'Ubuntu', version: 2 as const, isDefault: true },
@@ -33,7 +36,12 @@ const notice = (state: BackendLocationState | null) => {
   return renderToStaticMarkup(createElement(BackendLocationNotice))
 }
 
-beforeEach(() => useBackendLocation.setState(useBackendLocation.getInitialState(), true))
+beforeEach(() => {
+  useBackendLocation.setState(useBackendLocation.getInitialState(), true)
+  usePreferences.setState({ backendSwitchConfirm: true })
+  askConfirm.mockClear()
+  askConfirmWithOption.mockClear()
+})
 afterEach(() => setLocale('zh-CN'))
 
 describe('backend location settings', () => {
@@ -122,11 +130,21 @@ describe('backend location settings', () => {
   })
 
   it('asks before switching, saying the app restarts and the other place has its own data', async () => {
-    askConfirm.mockResolvedValueOnce(true)
+    askConfirmWithOption.mockResolvedValueOnce({ option: false })
     expect(await confirmSwitch({ kind: 'wsl', distro: 'Ubuntu' })).toBe(true)
+    askConfirmWithOption.mockResolvedValueOnce(null)
     expect(await confirmSwitch({ kind: 'local' })).toBe(false)
-    expect(askConfirm).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: expect.stringMatching(/^把后端换到 WSL 里的「Ubuntu」？ Antumi 会立即重启。那边有自己的一份任务、会话和设置/), confirm: '切换并重启' }))
-    expect(askConfirm).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: expect.stringMatching(/^把后端换到本机？/) }))
+    expect(askConfirmWithOption).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: expect.stringMatching(/^把后端换到 WSL 里的「Ubuntu」？ Antumi 会立即重启。那边有自己的一份任务、会话和设置/), confirm: '切换并重启', option: { label: '不再提醒', checked: false } }))
+    expect(askConfirmWithOption).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: expect.stringMatching(/^把后端换到本机？/) }))
+  })
+
+  it('stops asking once the user ticks 不再提醒', async () => {
+    askConfirmWithOption.mockResolvedValueOnce({ option: true })
+    expect(await confirmSwitch({ kind: 'ssh', host: 'dev@box' })).toBe(true)
+    expect(usePreferences.getState().backendSwitchConfirm).toBe(false)
+    askConfirmWithOption.mockClear()
+    expect(await confirmSwitch({ kind: 'local' })).toBe(true)
+    expect(askConfirmWithOption).not.toHaveBeenCalled()
   })
 })
 
@@ -135,33 +153,65 @@ const sshFailed = (problem: BackendProblem): BackendLocationState => ({ ...MAC, 
 
 describe('backend location on a server', () => {
   it('offers a server beside this machine where there is no WSL', () => {
-    expect(backendLocationOptions(MAC).map((option) => [option.value, option.label])).toEqual([['local', '本机'], ['ssh', '远程服务器（SSH）…']])
-    expect(backendLocationOptions({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' }).at(-1)?.label).toBe('服务器 dev@box')
+    expect(backendLocationOptions(MAC).map((option) => [option.value, option.label])).toEqual([['local', '本机'], ['ssh', '连接新的服务器']])
+    const running = backendLocationOptions({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })
+    expect(running.find((option) => option.value === 'current:dev@box')).toMatchObject({ label: '服务器 dev@box', description: '尚未保存' })
     const html = settings(MAC)
     expect(html).toContain('SSH 免密码登录')
     expect(html).not.toContain('WSL 发行版')
   })
 
-  it('lists saved servers in the picker, leaving out the chosen one', () => {
+  it('lists saved servers right after this machine, the chosen one among them', () => {
     const options = backendLocationOptions({
       ...MAC,
       chosen: { kind: 'ssh', host: 'dev@box' },
       servers: [{ host: 'dev@box', allowSharedStorage: true }, { host: 'other@box' }]
     })
-    expect(options.some((option) => option.value === 'saved:dev@box')).toBe(false)
+    expect(options.slice(0, 3).map((option) => option.value)).toEqual(['local', 'saved:dev@box', 'saved:other@box'])
     expect(options.find((option) => option.value === 'saved:other@box')).toMatchObject({ label: '服务器 other@box', description: '已保存' })
+    const add = options.at(-1)
+    expect(add).toMatchObject({ value: 'ssh', label: '连接新的服务器', outlined: true })
+    expect(add?.leading).toBeTruthy()
   })
 
-  it('offers to keep the chosen server after a restart', () => {
-    const html = settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh', servers: [{ host: 'dev@box' }] })
-    expect(html).toContain('保存这台服务器')
-    expect(html).toContain('重启后仍会出现在下拉栏里')
+  it('shows the name given to a saved server, with its destination underneath', () => {
+    const state: BackendLocationState = {
+      ...MAC,
+      servers: [{ host: 'dev@box', name: '生产机' }, { host: 'other@box', name: '测试机' }]
+    }
+    expect(backendLocationOptions(state).find((option) => option.value === 'saved:dev@box')).toMatchObject({ label: '生产机', description: 'dev@box' })
+    const chosen = { ...state, chosen: { kind: 'ssh' as const, host: 'dev@box' } }
+    expect(backendLocationOptions(chosen).find((option) => option.value === 'saved:dev@box')).toMatchObject({ label: '生产机', description: 'dev@box' })
+  })
+
+  it('renames a kept server from its row without switching', () => {
+    const state: BackendLocationState = { ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh', servers: [{ host: 'dev@box', name: '生产机' }] }
+    const html = settings(state)
+    expect(html).toContain('生产机')
+    expect(html).not.toContain('当前连接的服务器还没有保存')
+    const saved = backendLocationOptions(state, { rename: () => {} }).find((option) => option.value === 'saved:dev@box')
+    expect(saved?.edit).toMatchObject({ label: '重命名服务器「生产机」' })
+  })
+
+  it('saves the server in use without switching, with the name it will be listed under', () => {
+    const html = settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })
+    expect(html).toContain('当前连接的服务器还没有保存')
+    expect(html).toContain('给它起个名字')
+    expect(html).toContain('>名称<')
+    expect(html).toContain('aria-label="名称"')
+    expect(html).not.toContain('连接并重启')
+  })
+
+  it('offers to ask again after the user chose not to be reminded', () => {
+    usePreferences.setState({ backendSwitchConfirm: false })
+    const html = settings(MAC)
+    expect(html).toContain('切换前不再询问')
+    expect(html).toContain('恢复询问')
   })
 
   it('shows the server it runs on, with what it does not have yet', () => {
     const html = settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })
     expect(html).toContain('>服务器 dev@box</span>')
-    expect(html).toContain('value="dev@box"')
     expect(html).toContain('后端在服务器上时暂时没有')
   })
 
@@ -213,14 +263,49 @@ describe('backend location on a server', () => {
     // Moving the data to a local disk and restarting still works.
     expect(refused).toContain('重启 Antumi 再试')
     // The switch is off until the user accepts, and stays on once saved.
-    expect(refused).not.toMatch(/role="switch"[^>]*checked/)
-    expect(settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box', allowSharedStorage: true }, running: 'ssh' })).toMatch(/role="switch"[^>]*checked/)
+    const sharedSwitch = (html: string) => html.slice(html.indexOf('允许共享数据目录')).match(/role="switch"[^>]*checked/)
+    expect(sharedSwitch(refused)).toBeNull()
+    expect(sharedSwitch(settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box', allowSharedStorage: true }, running: 'ssh' }))).not.toBeNull()
   })
 
   it('asks before moving to a server', async () => {
-    askConfirm.mockResolvedValueOnce(true)
+    askConfirmWithOption.mockResolvedValueOnce({ option: false })
     expect(await confirmSwitch({ kind: 'ssh', host: 'dev@box' })).toBe(true)
-    expect(askConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringMatching(/^把后端换到服务器「dev@box」？ Antumi 会立即重启。/) }))
+    expect(askConfirmWithOption).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringMatching(/^把后端换到服务器「dev@box」？ Antumi 会立即重启。/) }))
+  })
+})
+
+describe('backend location menu', () => {
+  const menu = (state: BackendLocationState | null) => {
+    useBackendLocation.setState({ state })
+    return renderToStaticMarkup(createElement(BackendLocationMenu))
+  }
+
+  it('puts the location the app runs on at the top of the main menu', () => {
+    const html = menu({ ...MAC, servers: [{ host: 'dev@box', name: '生产机' }] })
+    expect(html).toContain('aria-label="切换位置：本机"')
+    expect(html).toContain('aria-haspopup="menu"')
+  })
+
+  it('stays away while there is nowhere else to go', () => {
+    expect(menu(MAC)).toBe('')
+    expect(menu(null)).toBe('')
+    expect(menu({ ...MAC, ssh: false })).toBe('')
+    expect(menu({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })).not.toBe('')
+  })
+
+  it('shows the name given to the chosen server', () => {
+    const html = menu({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh', servers: [{ host: 'dev@box', name: '生产机' }] })
+    expect(html).toContain('aria-label="切换位置：生产机"')
+    expect(html).toContain('生产机')
+  })
+
+  it('names the place a picker value stands for', () => {
+    const state: BackendLocationState = { ...MAC, servers: [{ host: 'other@box', allowSharedStorage: true }] }
+    expect(locationOfOption(state, 'local')).toEqual({ kind: 'local' })
+    expect(locationOfOption(state, 'saved:other@box')).toEqual({ kind: 'ssh', host: 'other@box', allowSharedStorage: true })
+    expect(locationOfOption({ ...state, chosen: { kind: 'ssh', host: 'other@box' } }, 'current:other@box')).toEqual({ kind: 'ssh', host: 'other@box' })
+    expect(locationOfOption(state, 'ssh')).toBeNull()
   })
 })
 
@@ -244,5 +329,6 @@ describe('backend location notice', () => {
 
   it('names the server when the one there did not start', () => {
     expect(notice(sshFailed({ kind: 'ssh-unreachable', detail: '' }))).toContain('服务器「dev@box」上的后端没能启动，现在显示的是本机的任务和会话。')
+    expect(notice({ ...sshFailed({ kind: 'ssh-unreachable', detail: '' }), servers: [{ host: 'dev@box', name: '生产机' }] })).toContain('服务器「生产机」上的后端没能启动，现在显示的是本机的任务和会话。')
   })
 })

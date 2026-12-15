@@ -1,4 +1,4 @@
-import { AGENT_KINDS, compareConversations, conversationAsking, conversationOrigin, conversationProject, conversationWaiting, nestByOrigin, taskOrigin, type AgentKind, type Conversation, type Discussion, type ItemOrigin, type LineageNode, type Task } from '@antumi/protocol'
+import { AGENT_KINDS, compareConversations, conversationAsking, conversationOrigin, conversationProject, conversationWaiting, nestByOrigin, taskOrigin, type AgentKind, type Conversation, type ConversationSort as SortBy, type Discussion, type ItemOrigin, type LineageNode, type Task } from '@antumi/protocol'
 import { getLocale, t } from './i18n'
 import { agentLabel } from './labels'
 import { conversationState, delegationNeedsInput } from './conversation-state'
@@ -6,7 +6,7 @@ import { primaryProjectName, projectName } from './components/ProjectPicker'
 import type { Preferences } from './preferences'
 
 type GroupBy = Preferences['conversationGroup']
-type SortBy = Preferences['conversationSort']
+
 export type ConversationKinds = Preferences['conversationKinds']
 
 // What the sidebar's conversation list holds: conversations, group chats and started tasks side by
