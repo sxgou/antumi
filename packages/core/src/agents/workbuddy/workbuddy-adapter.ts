@@ -17,6 +17,7 @@ import { checkinStatus, claimCheckin, workbuddyOrigin } from './workbuddy-credit
 import { workbuddyBrowserSignIn } from './workbuddy-signin'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
 import { prepareWorkbuddyProvider, workbuddyProviderModels } from './workbuddy-provider'
+import { withOpenHarmonyUserInfoEnv } from '../openharmony-user-info'
 
 const PROVIDER_HISTORY = 'model-provider'
 
@@ -121,6 +122,8 @@ export const workbuddy: AgentAdapter = {
         const history = launch.isolatedHistory ? await prepareCodebuddyHistory(stage.sessionsRoot, 'workbuddy', codebuddyHome(), PROVIDER_HISTORY) : {}
         base = { ...base, env: { ...base.env, ...history, ...provider.env }, unsetEnv: [...base.unsetEnv ?? [], ...provider.unsetEnv] }
       } else if (launch.isolatedHistory) base = { ...base, env: await workbuddyHistoryEnv(stage.sessionsRoot, launch.account) }
+      const env = withOpenHarmonyUserInfoEnv(base.env ?? {})
+      if (Object.keys(env).length > 0) base = { ...base, env }
       const dirs = launch.lockdown || !plugins ? [] : await plugins.dirs().catch(() => [])
       return dirs.length ? { ...base, args: [...(base.args ?? []), ...dirs.flatMap((dir) => ['--plugin-dir', dir])] } : base
     }

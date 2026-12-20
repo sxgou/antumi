@@ -6,6 +6,7 @@ import { codebuddyCatalog, codebuddyInstallation, detectCodebuddy, requireCodebu
 import { codebuddyHome, codebuddyTranscripts } from './codebuddy-transcripts'
 import { codebuddyAccounts, codebuddySignedIn } from './codebuddy-account'
 import { prepareCodebuddyHistory } from './codebuddy-history'
+import { withOpenHarmonyUserInfoEnv } from '../openharmony-user-info'
 
 // Its auto memory off (AgentLaunch.nativeMemory), as WorkBuddy's, which runs this command: the
 // variable it reads before its settings, so the user's memory folder is neither put in the prompt
@@ -55,9 +56,11 @@ export const codebuddy: AgentAdapter = {
     mcp: (server) => server,
     prepare: async (stage, _mcp, launch) => {
       const command = await requireCodebuddy()
-      if (!launch.isolatedHistory) return { command }
-      const source = launch.account?.env.CODEBUDDY_CONFIG_DIR ?? codebuddyHome()
-      return { command, env: await prepareCodebuddyHistory(stage.sessionsRoot, 'codebuddy', source, launch.account?.id ?? 'default') }
+      const history = launch.isolatedHistory
+        ? await prepareCodebuddyHistory(stage.sessionsRoot, 'codebuddy', launch.account?.env.CODEBUDDY_CONFIG_DIR ?? codebuddyHome(), launch.account?.id ?? 'default')
+        : {}
+      const env = withOpenHarmonyUserInfoEnv(history)
+      return Object.keys(env).length > 0 ? { command, env } : { command }
     },
     ready: async () => {}
   },
