@@ -40,7 +40,7 @@ const SUMMARY = { code: 0, data: { SubscriptionPackageName: 'Pro', IsPaidUser: t
 
 describe('WorkBuddy credits, read with a token the user gave', () => {
   it('names each site’s origin', () => {
-    expect(workbuddyOrigin('china')).toBe('https://copilot.tencent.com')
+    expect(workbuddyOrigin('china')).toBe('https://www.workbuddy.cn')
     expect(workbuddyOrigin('international')).toBe('https://www.workbuddy.ai')
     expect(workbuddyOrigin('ioa')).toBeNull()
   })

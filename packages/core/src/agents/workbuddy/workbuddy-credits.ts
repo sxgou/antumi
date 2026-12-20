@@ -8,8 +8,8 @@ import { record } from './workbuddy-api'
 // (billing/meter). Antumi makes them with a token the user gives it for an account (never one read out of the app's own
 // store, which that app keeps encrypted), and says what it read, or why it could not, rather than a number it guessed.
 
-// The billing service of each site, where the app's own client asks (the China one is its API host, copilot.tencent.com).
-const ORIGINS: Record<string, string> = { china: 'https://copilot.tencent.com', international: 'https://www.workbuddy.ai' }
+// The billing service of each site, where the app's own client asks.
+const ORIGINS: Record<string, string> = { china: 'https://www.workbuddy.cn', international: 'https://www.workbuddy.ai' }
 
 // The service an edition's account lives on; null for an edition that has none.
 export function workbuddyOrigin(edition: string | null | undefined): string | null {

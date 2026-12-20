@@ -9,7 +9,7 @@ export type SignInSite = { endpoint: string; platform: string; app: string; cli:
 
 // The two sites, as the app's product.json names them. The version is the app's own, which the sign-in page asks for.
 export const SIGN_IN_SITES: Record<string, SignInSite> = {
-  china: { endpoint: 'https://copilot.tencent.com', platform: 'workbuddy', app: '5.9.3', cli: '2.165.0', appName: 'WorkBuddy' },
+  china: { endpoint: 'https://www.workbuddy.cn', platform: 'workbuddy', app: '5.9.3', cli: '2.165.0', appName: 'WorkBuddy' },
   international: { endpoint: 'https://www.workbuddy.ai', platform: 'workbuddy-ai', app: '5.9.3', cli: '2.165.0', appName: 'workbuddy-ai' }
 }
 
